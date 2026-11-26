@@ -1,11 +1,19 @@
 #!/bin/bash
-# tts <out.ogg> < text — synthesize with piper, writes OGG/Opus (the Telegram voice-note format).
+# tts <out.ogg|-> < text — synthesize with piper, writes OGG/Opus (the Telegram voice-note format); `-` = stdout.
 # TTS_VOICE (default it_IT-paola-medium): piper-voices/$TTS_VOICE.onnx, fetched by setup.sh.
+# VOICE_REMOTE, VOICE_REMOTE_DIR, DOCKER: as in bin/stt.
 set -euo pipefail
 V=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 [ -f "$V/voice.env" ] && . "$V/voice.env"
-out=$(readlink -f "$1"); dir=$(dirname "$out"); base=$(basename "$out")
+. "$V/bin/remote.sh"
 voice=${TTS_VOICE:-it_IT-paola-medium}
-docker run --rm -i --user "$(id -u):$(id -g)" -v "$V/piper-voices:/v:ro" -v "$dir:/out" voice-piper bash -c "
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/text"
+if [ "$1" != - ] && remote tts < "$tmp/text" > "$tmp/r.ogg"; then
+  mv "$tmp/r.ogg" "$1"; exit 0
+fi
+${DOCKER:-docker} run --rm -i --user "$(id -u):$(id -g)" -v "$V/piper-voices:/v:ro" -v "$tmp:/out" \
+  voice-piper bash -c "
   python -m piper -m /v/$voice.onnx -f /tmp/a.wav 2>/dev/null &&
-  ffmpeg -nostdin -loglevel error -y -i /tmp/a.wav -c:a libopus -b:a 32k '/out/$base'"
+  ffmpeg -nostdin -loglevel error -y -i /tmp/a.wav -c:a libopus -b:a 32k /out/out.ogg" < "$tmp/text"
+if [ "$1" = - ]; then cat "$tmp/out.ogg"; else mv "$tmp/out.ogg" "$1"; fi

@@ -23,18 +23,19 @@ of the repo, every script reads it):
 | `TTS_VOICE` | `it_IT-paola-medium` | `piper-voices/$TTS_VOICE.onnx`, catalog at [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) |
 | `TG_TOKEN_FILE` | — | file holding only the bot token, for `tg-voice` |
 | `DOCKER` | `docker` | the docker binary, for a machine where it is not in `PATH` |
-| `VOICE_REMOTE` | — | `user@host` of a faster machine running pavarotti too: STT tried there first, over ssh |
+| `VOICE_REMOTE` | — | `user@host` of a faster machine running pavarotti too: tried first, over ssh |
 | `VOICE_REMOTE_DIR` | — | pavarotti's directory on that machine |
 
 ### A faster machine, when it is on
 
-With `VOICE_REMOTE` set, `bin/stt` first runs `$VOICE_REMOTE_DIR/bin/stt -` there over ssh, audio on stdin and
-the text on stdout, and transcribes locally when the machine is off, does not
-take a TCP connection on port 22 within 0.2 s (meant for a LAN) or the run fails. The remote result is held until
-the run succeeds, so a failure halfway never leaves half a transcript behind. The remote runs `./setup.sh` itself
-(its own images, its architecture) and must not set `VOICE_REMOTE`. `-` as the file name reads the audio from
-stdin, the form the remote is called with. Only STT goes remote: measured on a Pi 5 against a Ryzen 7 8845HS, a
-40 s note takes 46 s here and 5 s there, while piper synthesizes the same reply in 1.7 s on both.
+With `VOICE_REMOTE` set, `bin/stt` and `bin/tts` first run `$VOICE_REMOTE_DIR/bin/stt -` (or `tts -`) there over
+ssh, audio or text on stdin and the result on stdout (`STT_LANG`, `STT_MODEL`, `TTS_VOICE` passed along), and do
+the job locally when the machine does not take a TCP connection on port 22 within 0.2 s (meant for a LAN) or the
+run fails. The remote result is held until the run succeeds, so a failure halfway never leaves half a result
+behind. The remote runs `./setup.sh` itself (its own images, its architecture), must not set `VOICE_REMOTE`, and
+needs the voices in its own `piper-voices/`. `-` as the file name reads the audio from stdin (`stt`) or writes the
+OGG to stdout (`tts`), the form the remote is called with. Measured, Pi 5 against a Ryzen 7 8845HS over the LAN:
+a 40 s note transcribes in 46 s here and 5 s there; 40 s of reply synthesizes in 13-19 s here and 2.3 s there.
 
 `skill/SKILL.md` is the Claude Code skill: link it into `.claude/skills/voice/` of the bot's
 project.
