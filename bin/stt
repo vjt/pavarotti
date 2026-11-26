@@ -1,11 +1,17 @@
 #!/bin/bash
-# stt <audio> — transcribe, text on stdout. whisper.cpp in docker (image voice-whisper).
+# stt <audio|-> — transcribe, text on stdout. whisper.cpp in docker (image voice-whisper). `-` reads the audio on stdin.
 # STT_LANG (default it), STT_MODEL (default small: models/ggml-small.bin), STT_THREADS (4).
+# VOICE_REMOTE (user@host) + VOICE_REMOTE_DIR: try that machine's pavarotti first, over ssh, and fall back to the local
+# docker if it is off or unreachable. DOCKER: docker binary.
 set -euo pipefail
 V=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 [ -f "$V/voice.env" ] && . "$V/voice.env"
-in=$(readlink -f "$1"); dir=$(dirname "$in"); base=$(basename "$in")
+. "$V/bin/remote.sh"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+if [ "$1" = - ]; then cat > "$tmp/in"; in=$tmp/in; else in=$(readlink -f "$1"); fi
+remote stt < "$in" && exit 0
+dir=$(dirname "$in"); base=$(basename "$in")
 model=ggml-${STT_MODEL:-small}.bin
-docker run --rm --user "$(id -u):$(id -g)" -v "$V/models:/m:ro" -v "$dir:/in:ro" voice-whisper bash -c "
+${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" -v "$V/models:/m:ro" -v "$dir:/in:ro" voice-whisper bash -c "
   ffmpeg -nostdin -loglevel error -y -i '/in/$base' -ar 16000 -ac 1 /tmp/a.wav &&
   whisper-cli -m /m/$model -f /tmp/a.wav -l ${STT_LANG:-it} -t ${STT_THREADS:-4} -np -nt 2>/dev/null" | sed 's/^ *//'
