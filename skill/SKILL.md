@@ -47,4 +47,5 @@ The text to synthesize is written for the ear:
 - short, past a minute it becomes a drone;
 - numbers and dates spelled as spoken, if piper reads them wrong.
 
-The voice is `TTS_VOICE` (in `voice.env`): do not override it for a single reply.
+The voice is `TTS_VOICE` (in `voice.env`), `TTS_VOICE_REMOTE` when the faster machine synthesizes. A bot with a
+voice of its own sets both in its own instructions, on every call; never change them for a single reply.

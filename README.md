@@ -25,6 +25,10 @@ of the repo, every script reads it):
 | `DOCKER` | `docker` | the docker binary, for a machine where it is not in `PATH` |
 | `VOICE_REMOTE` | — | `user@host` of a faster machine running pavarotti too: tried first, over ssh |
 | `VOICE_REMOTE_DIR` | — | pavarotti's directory on that machine |
+| `TTS_VOICE_REMOTE` | `TTS_VOICE` | voice used when the remote synthesizes (a `-high` one, too slow locally) |
+| `VOICE_WAKE` | — | command that powers the remote on (Wake-on-LAN): run by `stt` for long audio when it is down |
+| `VOICE_WAKE_AFTER` | `180` | seconds of audio from which `stt` wakes the remote |
+| `VOICE_WAKE_WAIT` | `180` | how long `stt` keeps trying the woken remote before transcribing locally |
 
 ### A faster machine, when it is on
 
@@ -32,8 +36,8 @@ With `VOICE_REMOTE` set, `bin/stt` and `bin/tts` first run `$VOICE_REMOTE_DIR/bi
 ssh, audio or text on stdin and the result on stdout (`STT_LANG`, `STT_MODEL`, `TTS_VOICE` passed along), and do
 the job locally when the machine does not take a TCP connection on port 22 within 0.2 s (meant for a LAN) or the
 run fails. The remote result is held until the run succeeds, so a failure halfway never leaves half a result
-behind. The remote runs `./setup.sh` itself (its own images, its architecture), must not set `VOICE_REMOTE`, and
-needs the voices in its own `piper-voices/`. `-` as the file name reads the audio from stdin (`stt`) or writes the
+behind. `./remote-setup.sh user@host dir [docker]` installs it there: code, model and voices copied from here, its own
+`voice.env`, `./setup.sh` run there (images for its own architecture). The remote must not set `VOICE_REMOTE`. `-` as the file name reads the audio from stdin (`stt`) or writes the
 OGG to stdout (`tts`), the form the remote is called with. Measured, Pi 5 against a Ryzen 7 8845HS over the LAN:
 a 40 s note transcribes in 46 s here and 5 s there; 40 s of reply synthesizes in 13-19 s here and 2.3 s there.
 
