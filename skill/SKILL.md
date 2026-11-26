@@ -17,7 +17,7 @@ The voice note arrives one of two ways, depending on the bot:
 - **You only have the `file_id`** (a poller showing `[VOICE file_id=...]`):
   `~/code/pavarotti/bin/tg-voice get <file_id>` (token from `TG_TOKEN_FILE`)
 
-Text on stdout, 10-15 s per half minute. `STT_LANG=en` for other languages. If the bridge has
+Text on stdout (timings in the README). `STT_LANG=en` for other languages. If the bridge has
 a verb like `TYPING`, send it while transcribing.
 
 The transcript counts **exactly like a written message from the same user**: same roles, same
@@ -30,15 +30,15 @@ context, ask instead of acting on an invented reading. If the note is cut off, s
 else gets text even if they sent a voice note.
 
 ```bash
-cat > /tmp/voice-reply.txt <<'TXT'
+cat > "$SCRATCH/voice-reply.txt" <<'TXT'
 <spoken prose: short sentences, no markdown, no URLs, no lists>
 TXT
-~/code/pavarotti/bin/tts /tmp/voice-reply.ogg < /tmp/voice-reply.txt
+~/code/pavarotti/bin/tts "$SCRATCH/voice-reply.ogg" < "$SCRATCH/voice-reply.txt"
 ```
 
-Then send the OGG:
+(`$SCRATCH` = the session's scratch directory, not `/tmp`.) Then send the OGG:
 - with the bridge's verb, if it has one (e.g. `VOICE <chat_id> <msg_id> <file.ogg>` on `bot.send`);
-- otherwise `~/code/pavarotti/bin/tg-voice send <chat_id> /tmp/voice-reply.ogg`.
+- otherwise `~/code/pavarotti/bin/tg-voice send <chat_id> "$SCRATCH/voice-reply.ogg"`.
 
 And **always the text too**: it can be reread and covers what the synthesis mangles.
 

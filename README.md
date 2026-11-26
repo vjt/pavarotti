@@ -1,8 +1,8 @@
 # pavarotti — local voice notes for Telegram bots
 
 Speech-to-text (whisper.cpp) and text-to-speech (piper) in docker, all on the machine: no
-external services, and no third-party code on the host. Built for a Raspberry Pi 5: half a
-minute of voice note transcribes in 10-15 s with the small model, a reply synthesizes in ~5 s.
+external services, and no third-party code on the host. Built for a Raspberry Pi 5, with a faster
+machine on the LAN used when it is on (timings below).
 
 ```
 ./setup.sh                          # docker images + whisper model + piper voice
