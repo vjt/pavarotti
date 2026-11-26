@@ -30,7 +30,7 @@ of the repo, every script reads it):
 
 With `VOICE_REMOTE` set, `bin/stt` first runs `$VOICE_REMOTE_DIR/bin/stt -` there over ssh, audio on stdin and
 the text on stdout, and transcribes locally when the machine is off, does not
-answer within 2 s or the run fails. The remote result is held until
+take a TCP connection on port 22 within 0.5 s (meant for a LAN) or the run fails. The remote result is held until
 the run succeeds, so a failure halfway never leaves half a transcript behind. The remote runs `./setup.sh` itself
 (its own images, its architecture) and must not set `VOICE_REMOTE`. `-` as the file name reads the audio from
 stdin, the form the remote is called with. Only STT goes remote: measured on a Pi 5 against a Ryzen 7 8845HS, a
