@@ -37,8 +37,9 @@ TXT
 ```
 
 (`$SCRATCH` = the session's scratch directory, not `/tmp`.) Then send the OGG:
-- with the bridge's verb, if it has one (e.g. `VOICE <chat_id> <msg_id> <file.ogg>` on `bot.send`);
-- otherwise `~/code/pavarotti/bin/tg-voice send <chat_id> "$SCRATCH/voice-reply.ogg"`.
+- with `~/code/claude-tgbot/bin/tg-send --env <consumer>/.env --chat <chat_id> --voice "$SCRATCH/voice-reply.ogg"`;
+  it prints `sent id=N` only if the note left;
+- a bot without claude-tgbot: `~/code/pavarotti/bin/tg-voice send <chat_id> "$SCRATCH/voice-reply.ogg"`.
 
 And **always the text too**: it can be reread and covers what the synthesis mangles.
 
