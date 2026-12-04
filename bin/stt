@@ -5,20 +5,25 @@
 # docker if it is off or unreachable. VOICE_WAKE: a command that powers the remote on (Wake-on-LAN); when the remote
 # is down and the audio lasts VOICE_WAKE_AFTER seconds or more (default 180), stt runs it and keeps trying the remote
 # for VOICE_WAKE_WAIT seconds (default 180: boot, then docker) before transcribing here. DOCKER: docker binary.
+# STT_LOCAL=1: here only, never the remote. stderr says where it ran: `stt: remote` or `stt: local`.
 set -euo pipefail
 V=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 [ -f "$V/voice.env" ] && . "$V/voice.env"
 . "$V/bin/remote.sh"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ "$1" = - ]; then cat > "$tmp/in"; in=$tmp/in; else in=$(readlink -f "$1"); fi
-remote stt < "$in" && exit 0
+[ -z "${STT_LOCAL:-}" ] || VOICE_REMOTE=
+if remote stt < "$in"; then echo "stt: remote" >&2; exit 0; fi
 secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null | cut -d. -f1)
-if [ -n "${VOICE_WAKE:-}" ] && [ "${secs:-0}" -ge "${VOICE_WAKE_AFTER:-180}" ]; then
+if [ -n "${VOICE_REMOTE:-}" ] && [ -n "${VOICE_WAKE:-}" ] && [ "${secs:-0}" -ge "${VOICE_WAKE_AFTER:-180}" ]; then
   echo "stt: ${secs} s of audio and the remote is down: waking it" >&2
   eval "$VOICE_WAKE" >&2 || true
-  for (( t = 0; t < ${VOICE_WAKE_WAIT:-180}; t += 5 )); do sleep 5; remote stt < "$in" && exit 0; done
+  for (( t = 0; t < ${VOICE_WAKE_WAIT:-180}; t += 5 )); do
+    sleep 5; if remote stt < "$in"; then echo "stt: remote" >&2; exit 0; fi
+  done
   echo "stt: remote still down after ${VOICE_WAKE_WAIT:-180} s, transcribing here" >&2
 fi
+echo "stt: local" >&2
 dir=$(dirname "$in"); base=$(basename "$in")
 model=ggml-${STT_MODEL:-small}.bin
 # STT_IMAGE / STT_DOCKER_ARGS: a GPU build on a machine that has one, e.g. voice-whisper-vulkan + "--device /dev/dri".
