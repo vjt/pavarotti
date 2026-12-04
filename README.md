@@ -10,6 +10,7 @@ bin/stt note.oga                    # text on stdout
 bin/tts reply.ogg < text.txt        # OGG/Opus, the Telegram voice-note format
 bin/tg-voice get <file_id>          # download a voice note from the Bot API and transcribe it
 bin/tg-voice send <chat_id> r.ogg   # send it as a voice note
+bin/wake                            # power the remote below on if it is down (VOICE_WAKE)
 ```
 
 Settings come from environment variables, or from a `voice.env` next to this file (kept out
@@ -31,6 +32,7 @@ of the repo, every script reads it):
 | `VOICE_WAKE` | — | command that powers the remote on (Wake-on-LAN): run by `stt` for long audio when it is down |
 | `VOICE_WAKE_AFTER` | `180` | seconds of audio from which `stt` wakes the remote |
 | `VOICE_WAKE_WAIT` | `180` | how long `stt` keeps trying the woken remote before transcribing locally |
+| `STT_LOCAL` | — | `1`: `stt` never tries the remote. `stt` says on stderr where it ran: `stt: remote` / `stt: local` |
 
 ### A faster machine, when it is on
 
@@ -60,40 +62,51 @@ rebuilds them; models and voices already downloaded stay.
 
 ## web/ — voce: a spoken conversation from a phone, on the LAN
 
-A page (installable from the iPhone Home screen) that listens continuously with the phone's own speech
-recognition (`webkitSpeechRecognition`, it-IT) and speaks the replies with the phone's own synthesis
-(an Italian voice, «Alice» when there is one). Only text reaches the server: no audio, no whisper, no
-piper. Each final sentence goes to `POST /api/say`, which writes it as one JSON file into an inbox
-directory; a watcher hands each file to a Claude Code session and removes it; the session answers with
-`bin/voce-say`, and the page gets the reply over Server-Sent Events. While a reply is being spoken the
-recognition is paused, then resumes; «pausa» stops both.
+A page (installable from the iPhone Home screen) that records with the phone's microphone, transcribes
+on the host with `bin/stt`, and speaks the replies with the phone's own synthesis (an Italian voice,
+«Alice» when there is one). «parla» opens the microphone once (`getUserMedia`, echo cancellation, noise
+suppression and gain control on) and keeps it open until «pausa». A voice activity detector in the page
+(level over an adaptive noise floor; the constants are at the top of `app.js`) cuts the stream into
+utterances, each sent as a 16 kHz mono WAV to `POST /api/audio`, which writes it into an inbox directory
+with a JSON file next to it. A watcher transcribes it, hands the text to a Claude Code session and
+removes both files; the session answers with `bin/voce-say`, and the page gets the transcript and the
+reply over Server-Sent Events. While a reply is being spoken, and 600 ms after it, the detector ignores
+the microphone. Typed messages (`POST /api/say`) still work.
 
 ```
 cd web && cp .env.example .env     # fill in, chmod 600; mkdir data certs owned by VOCE_UID
 docker compose up -d --build       # certificate from the private CA's ACME provisioner on first start
 bin/voce-say < reply.txt           # prints `sent id=N pages=N`; --re <id> answers one message
 bin/voce-say --pending             # messages still without a reply, `MSG <id> "<text>"`
+bin/voce-say --heard <id> < text   # the watcher: the transcript of a spoken message, to the page
 ```
 
 - **Server** `web/server.py`, Python standard library only, in a container with its own LAN address
   (macvlan) and the [step](https://smallstep.com/docs/step-cli/) CLI, which gets the certificate over ACME
   (http-01 on port 80 for a few seconds), renews it daily and the server reloads it. HTTPS is mandatory:
   the microphone and the service worker need a secure context.
-- **Inbox** `$VOCE_DATA/inbox/<time>-<id>.json` = `{id, time, text}`, written atomically (rename).
+- **Inbox** `$VOCE_DATA/inbox/<time>-<id>.json`, written atomically (rename): `{id, time, text}` typed,
+  `{id, time, text: "", audio: true}` spoken, with `<time>-<id>.wav` written before it. A page opening the
+  event stream also drops a `{wake: true, time}` file, at most every 10 minutes: the watcher runs
+  `bin/wake`, which powers the remote on (`VOICE_WAKE`) if it is down, so that the transcriptions go to it.
   `$VOCE_DATA/history.json` keeps the last 100 messages, so a reloaded page shows them and
   `voce-say --pending` finds the ones never answered.
 - **Auth**: private addresses only. The page link carries `?t=<VOCE_TOKEN>`, turned into a cookie; add
   the page to the Home screen **from that link**, because the app has its own cookies and opens the URL
-  it was added from (the manifest has no `start_url` on purpose). Replies need `VOCE_REPLY_TOKEN` and must
-  come from an address in `VOCE_REPLY_FROM` (the host's own on that network). `bin/voce-say` reads
-  `VOCE_URL` and `VOCE_REPLY_TOKEN` from `~/.config/voce/env` (or `--env`).
+  it was added from (the manifest has no `start_url` on purpose). Replies and transcripts need
+  `VOCE_REPLY_TOKEN` and must come from an address in `VOCE_REPLY_FROM` (the host's own on that network).
+  `bin/voce-say` reads `VOCE_URL` and `VOCE_REPLY_TOKEN` from `~/.config/voce/env` (or `--env`).
 - **Watcher**: anything that turns each new inbox file into a message to the session and then deletes
-  it, e.g. `inotifywait -m -e close_write -e moved_to` and `jq '"MSG \(.id) \(.text|tojson)"'`.
+  it, e.g. `inotifywait -m -e close_write -e moved_to`, `bin/stt` on the WAV, `voce-say --heard`, and
+  `jq '"MSG \(.id) \(.text|tojson)"'`. On noise or silence whisper writes stock phrases («Grazie.»):
+  drop those rather than hand them over.
+- **Trace**: the page posts its microphone, utterance, upload and voice events to `POST /api/trace`,
+  logged by the server (names and numbers, never words): `docker logs voce | grep page:`.
 
-`web/speech-test.html` stays as a diagnostic: it shows which recognition and synthesis the phone has,
-with timings, independent of the server.
+`web/speech-test.html` stays as a diagnostic of the phone's own recognition and synthesis.
 
-Measured on an iPhone (Safari and Home-screen app): a final result ~1 s after the end of speech;
-`continuous` is ignored, so the page restarts recognition after every sentence; the microphone
-permission is asked once per origin (again for the Home-screen app). iOS closes the microphone of a
-page in the background or behind a locked screen: the page keeps the screen on while listening.
+Measured on an iPhone with the phone's own recognition (the first version): once a reply had been
+spoken, every new recognition was deaf for minutes, which is why the page now records instead. iOS
+closes the microphone of a page in the background or behind a locked screen: the page keeps the screen
+on while listening. Measured on the Pi 5, from the POST of a 3-5 s WAV to the session's message: ~2.2 s
+with the remote's GPU, ~12 s on the Pi's CPU.
