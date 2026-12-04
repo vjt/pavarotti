@@ -32,7 +32,7 @@ of the repo, every script reads it):
 | `VOICE_WAKE` | — | command that powers the remote on (Wake-on-LAN): run by `stt` for long audio when it is down |
 | `VOICE_WAKE_AFTER` | `180` | seconds of audio from which `stt` wakes the remote |
 | `VOICE_WAKE_WAIT` | `180` | how long `stt` keeps trying the woken remote before transcribing locally |
-| `STT_LOCAL` | — | `1`: `stt` never tries the remote. `stt` says on stderr where it ran: `stt: remote` / `stt: local` |
+| `STT_LOCAL`, `TTS_LOCAL` | — | `1`: `stt` / `tts` never try the remote. Both say on stderr where they ran: `stt: remote`, `tts: local`… |
 
 ### A faster machine, when it is on
 
@@ -63,20 +63,24 @@ rebuilds them; models and voices already downloaded stay.
 ## web/ — voce: a spoken conversation from a phone, on the LAN
 
 A page (installable from the iPhone Home screen) that records with the phone's microphone, transcribes
-on the host with `bin/stt`, and speaks the replies with the phone's own synthesis (an Italian voice,
-«Alice» when there is one). «parla» opens the microphone once (`getUserMedia`, echo cancellation, noise
-suppression and gain control on) and keeps it open until «pausa». A voice activity detector in the page
+on the host with `bin/stt`, and plays the replies synthesized on the host with `bin/tts`. «parla» opens
+the microphone once (`getUserMedia`, echo cancellation, noise suppression and gain control on) and keeps
+it open until «pausa». A voice activity detector in the page
 (level over an adaptive noise floor; the constants are at the top of `app.js`) cuts the stream into
 utterances, each sent as a 16 kHz mono WAV to `POST /api/audio`, which writes it into an inbox directory
 with a JSON file next to it. A watcher transcribes it, hands the text to a Claude Code session and
 removes both files; the session answers with `bin/voce-say`, and the page gets the transcript and the
-reply over Server-Sent Events. While a reply is being spoken, and 600 ms after it, the detector ignores
-the microphone. Typed messages (`POST /api/say`) still work.
+reply over Server-Sent Events. `voce-say` then synthesizes the reply (`bin/tts`, the remote when it
+answers), converts it to WAV and posts it (`POST /api/voice/<id>`); the page fetches it
+(`GET /api/voice/<id>`, cookie) and plays it through the same AudioContext that records, so a single
+audio session records and plays, and the end of the reply is known exactly. While a reply plays, and
+600 ms after it, the detector ignores the microphone. A microphone track that goes mute, ends, or sends
+only zeros is opened again. Typed messages (`POST /api/say`) still work.
 
 ```
 cd web && cp .env.example .env     # fill in, chmod 600; mkdir data certs owned by VOCE_UID
 docker compose up -d --build       # certificate from the private CA's ACME provisioner on first start
-bin/voce-say < reply.txt           # prints `sent id=N pages=N`; --re <id> answers one message
+bin/voce-say < reply.txt           # `sent id=N pages=N`, then `voiced …`; --re <id> answers one message
 bin/voce-say --pending             # messages still without a reply, `MSG <id> "<text>"`
 bin/voce-say --heard <id> < text   # the watcher: the transcript of a spoken message, to the page
 ```
@@ -105,8 +109,10 @@ bin/voce-say --heard <id> < text   # the watcher: the transcript of a spoken mes
 
 `web/speech-test.html` stays as a diagnostic of the phone's own recognition and synthesis.
 
-Measured on an iPhone with the phone's own recognition (the first version): once a reply had been
-spoken, every new recognition was deaf for minutes, which is why the page now records instead. iOS
-closes the microphone of a page in the background or behind a locked screen: the page keeps the screen
-on while listening. Measured on the Pi 5, from the POST of a 3-5 s WAV to the session's message: ~2.2 s
-with the remote's GPU, ~12 s on the Pi's CPU.
+Measured on an iPhone: with the phone's own recognition, once a reply had been spoken, every new
+recognition was deaf for minutes; with the phone's own synthesis (`speechSynthesis`), the microphone
+track went mute when a reply started and never came back, and the utterance never ended. Hence the
+host does both. iOS closes the microphone of a page in the background or behind a locked screen: the
+page keeps the screen on while listening. Measured on the Pi 5: from the POST of a 3-5 s WAV to the
+session's message, ~2.2 s with the remote's GPU, ~12 s on the Pi's CPU; an 8 s reply synthesizes in
+~0.9 s on the remote, ~6.5 s on the Pi.
