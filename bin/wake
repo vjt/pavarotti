@@ -1,0 +1,11 @@
+#!/bin/bash
+# wake — power the remote on (VOICE_WAKE) unless it already answers, for a caller that will need it soon.
+# Prints one word: `up` (answers, nothing done), `woken` (VOICE_WAKE ran), `off` (no VOICE_REMOTE or VOICE_WAKE).
+# VOICE_WAKE's own output is discarded: it may name the machine. Exit status 1 when VOICE_WAKE fails.
+set -uo pipefail
+V=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+[ -f "$V/voice.env" ] && . "$V/voice.env"
+. "$V/bin/remote.sh"
+if [ -z "${VOICE_REMOTE:-}" ] || [ -z "${VOICE_WAKE:-}" ]; then echo off; exit 0; fi
+if remote_up; then echo up; exit 0; fi
+if eval "$VOICE_WAKE" >/dev/null 2>&1; then echo woken; else echo "wake failed"; exit 1; fi
