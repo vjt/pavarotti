@@ -5,6 +5,15 @@
 // iOS, measured: `continuous` is ignored, recognition ends after the first final result, so it is started
 // again on `end` (not while a reply is being spoken, not after «pausa»). Two start() in a row fail with
 // "aborted: Another request is started": `st.listening` guards it.
+//
+// Seen on an iPhone: after a reply was spoken the page stayed «ascolto», microphone on, nothing heard
+// ever again. So the page lets go of the recognition when it starts speaking (no waiting for an `end`
+// that may not come), waits a little after speaking, and drops a recognition that has heard nothing for
+// DEAF_MS. Every microphone and voice event goes to the server
+// log (/api/trace, names and numbers only): what the phone does is otherwise invisible.
+
+const AFTER_TTS_MS = 800;
+const DEAF_MS = 8000;
 
 const $ = (id) => document.getElementById(id);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -22,9 +31,18 @@ const st = {
   conv: "",          // last thing that happened to the conversation
   bad: false,
   loaded: false,     // history shown once: later loads (reconnections) speak what they bring
+  heard: 0,          // when the current recognition started or last gave a result
+  n: 0,              // recognitions started, to tell their events apart in the trace
 };
 const msgs = new Map();  // id → {e, el, state}
 const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, risposta: 3 };
+
+function trace(ev) {
+  fetch("/api/trace", {
+    method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
+    body: JSON.stringify({ ev: `${(performance.now() / 1000).toFixed(2)} ${ev}` }),
+  }).catch(() => {});
+}
 
 // ---- status line: «microphone · conversation»
 
@@ -150,25 +168,29 @@ function enqueue(text) {
 function pump() {
   if (!st.on || st.speaking || !st.queue.length || st.interim) return;  // never over a sentence being said
   st.speaking = true;
-  if (st.listening && st.rec) st.rec.abort();  // the microphone must not hear the reply
+  // the microphone must not hear the reply. Let go of the recognition here rather than wait for its
+  // `end`: an aborted one does not always send it, and `listening` would then block every restart
+  if (st.rec) { const r = st.rec; st.rec = null; st.listening = false; trace(`rec${st.n} abort: speaking`); r.abort(); }
   const u = new SpeechSynthesisUtterance(st.queue.shift());
   u.lang = "it-IT";
   const v = voice();
   if (v) u.voice = v;
   let done = false, quiet = 0, guard = 0;
-  const finish = () => {
+  const finish = (how) => {
     if (done) return;
     done = true;
+    trace(`tts ${how}`);
     clearInterval(guard);
     st.speaking = false;
     render();
-    if (st.queue.length) pump(); else listen();
+    if (st.queue.length) pump(); else setTimeout(listen, AFTER_TTS_MS);
   };
-  u.onend = finish;
-  u.onerror = finish;
+  u.onend = () => finish("end");
+  u.onerror = (ev) => finish(`error ${ev.error}`);
   // `end` does not always come on iOS: stop waiting once the synthesis has been quiet for a second
-  guard = setInterval(() => { quiet = tts.speaking || tts.pending ? 0 : quiet + 1; if (quiet >= 2) finish(); }, 500);
+  guard = setInterval(() => { quiet = tts.speaking || tts.pending ? 0 : quiet + 1; if (quiet >= 2) finish("quiet"); }, 500);
   render();
+  trace(`tts speak voice=${v ? v.name : "-"}`);
   tts.speak(u);
 }
 
@@ -177,22 +199,29 @@ function pump() {
 function listen() {
   if (!st.on || st.speaking || st.listening || !SR) return render();
   const r = new SR();
+  const n = ++st.n;
+  for (const e of ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend"]) {
+    r.addEventListener(e, () => trace(`rec${n} ${e}${r === st.rec ? "" : " (old)"}`));
+  }
   r.lang = "it-IT";
   r.continuous = true;
   r.interimResults = true;
   r.onresult = (ev) => {
-    if (r !== st.rec) return;
+    if (r !== st.rec) return trace(`rec${n} result (old)`);
     st.errors = 0;
+    st.heard = Date.now();
     let interim = "";
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
       const res = ev.results[i];
       if (res.isFinal) send(res[0].transcript);
       else interim += res[0].transcript;
     }
+    trace(`rec${n} result final=${ev.results[ev.results.length - 1].isFinal} interim=${interim.length}`);
     setInterim(interim);
     if (!interim) pump();
   };
   r.onerror = (ev) => {
+    trace(`rec${n} error ${ev.error}${r === st.rec ? "" : " (old)"}`);
     if (r !== st.rec) return;
     if (["not-allowed", "service-not-allowed", "audio-capture"].includes(ev.error)) {
       setOn(false);
@@ -201,6 +230,7 @@ function listen() {
     if (ev.error !== "no-speech" && ev.error !== "aborted") { st.errors++; conv(`riconoscimento: ${ev.error}`, true); }
   };
   r.onend = () => {
+    trace(`rec${n} end${r === st.rec ? "" : " (old)"}`);
     if (r !== st.rec) return;
     st.listening = false;
     setInterim("");
@@ -211,6 +241,8 @@ function listen() {
   };
   st.rec = r;
   st.listening = true;
+  st.heard = Date.now();
+  trace(`rec${n} listen`);
   try {
     r.start();
   } catch (err) {
@@ -221,6 +253,18 @@ function listen() {
   }
   render();
 }
+
+// A recognition that hears nothing for DEAF_MS is let go (its late events are ignored) and a new one
+// started. Not while words are coming in: those reset `heard`.
+setInterval(() => {
+  if (!st.on || st.speaking || !st.listening || !st.rec || st.interim || Date.now() - st.heard < DEAF_MS) return;
+  const r = st.rec;
+  trace(`rec${st.n} deaf: restart`);
+  st.rec = null;
+  st.listening = false;
+  r.abort();
+  listen();
+}, 1000);
 
 async function wakeLock() {
   try {

@@ -215,7 +215,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---- plumbing
 
     def log_request(self, code="-", size="-"):
-        # never the query string: the page link carries the token
+        # never the query string: the page link carries the token. A trace logs itself.
+        if urlsplit(self.path).path == "/api/trace" and code == 204:
+            return
         log(f"{self.client_address[0]} {self.command} {urlsplit(self.path).path} {code}")
 
     def log_error(self, fmt, *args):
@@ -324,6 +326,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, "re")
             entry, pages = self.server.hub.reply(text.strip(), re)
             return self.send(200, {"id": entry["id"], "pages": pages})
+        if path == "/api/trace":
+            # the page's microphone and voice events, to the log: what the phone does is otherwise
+            # invisible. Event names and numbers only, never what was said.
+            if not self.cookie_ok():
+                return self.fail(401, "token")
+            obj, err = self.body()
+            ev = obj.get("ev") if obj else None
+            if not isinstance(ev, str) or not ev or len(ev) > 200:
+                return self.fail(400, err or "ev")
+            log(f"{self.client_address[0]} page: {ev.encode('unicode_escape').decode()}")
+            return self.send(204)
         self.fail(404, "not found")
 
     def static(self, url):
