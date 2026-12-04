@@ -20,6 +20,8 @@ of the repo, every script reads it):
 | `STT_LANG` | `it` | whisper language |
 | `STT_MODEL` | `small` | `models/ggml-$STT_MODEL.bin` |
 | `STT_THREADS` | `4` | |
+| `STT_IMAGE` | `voice-whisper` | whisper image: `voice-whisper-vulkan` for the GPU build below |
+| `STT_DOCKER_ARGS` | — | extra `docker run` flags, e.g. `--device /dev/dri` for the GPU build |
 | `TTS_VOICE` | `it_IT-paola-medium` | `piper-voices/$TTS_VOICE.onnx`, catalog at [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) |
 | `TG_TOKEN_FILE` | — | file holding only the bot token, for `tg-voice` |
 | `DOCKER` | `docker` | the docker binary, for a machine where it is not in `PATH` |
@@ -40,6 +42,14 @@ behind. `./remote-setup.sh user@host dir [docker]` installs it there: code, mode
 `voice.env`, `./setup.sh` run there (images for its own architecture). The remote must not set `VOICE_REMOTE`. `-` as the file name reads the audio from stdin (`stt`) or writes the
 OGG to stdout (`tts`), the form the remote is called with. Measured, Pi 5 against a Ryzen 7 8845HS over the LAN:
 a 40 s note transcribes in 46 s here and 5 s there; 40 s of reply synthesizes in 13-19 s here and 2.3 s there.
+
+### GPU (Vulkan)
+
+The whisper image is CPU only by default. For a machine with a Vulkan GPU (Mesa RADV), the build args
+`WHISPER_GPU=vulkan` and `BASE=debian:trixie-slim` (bookworm's Vulkan headers are too old) add whisper.cpp's
+Vulkan backend: `docker build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debian:trixie-slim -t
+voice-whisper-vulkan docker-whisper` (`setup.sh` builds only the CPU image). `bin/stt` uses it with
+`STT_IMAGE=voice-whisper-vulkan` and `STT_DOCKER_ARGS="--device /dev/dri"` in that machine's `voice.env`.
 
 `skill/SKILL.md` is the Claude Code skill: link it into `.claude/skills/voice/` of the bot's
 project.
