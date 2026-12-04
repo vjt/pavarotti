@@ -29,7 +29,9 @@
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
   .msg.claude { align-self: flex-start; background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: .2rem; }
   .msg small { display: block; color: var(--dim); font-size: .75rem; margin-top: .15rem; }
-  #interim { min-height: 1.6em; padding: 0 1rem; color: var(--dim); font-style: italic; }
+  .msg.dim { color: var(--dim); font-style: italic; }
+  #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #meter { height: 100%; width: 0; background: var(--on); }
   footer { padding: .6rem 1rem .9rem; display: flex; flex-direction: column; gap: .5rem; }
   #toggle {
     font: 600 1.3rem/1 system-ui, sans-serif; padding: 1.2rem; border: 0; border-radius: 1rem; width: 100%;
@@ -44,7 +46,7 @@
 <body>
 <header><h1>Voce</h1><span id="status">…</span></header>
 <main id="log" aria-live="polite"></main>
-<div id="interim"></div>
+<div id="level"><div id="meter"></div></div>
 <footer>
   <button id="toggle" type="button">parla</button>
   <form id="type"><input id="text" autocomplete="off" placeholder="oppure scrivi"><button>invia</button></form>

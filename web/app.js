@@ -1,39 +1,48 @@
 "use strict";
-// voce — the page. It listens with the phone's own speech recognition (it-IT), sends each final sentence
-// to the server as text, and speaks the replies with the phone's own synthesis. No audio reaches the server.
+// voce — the page. The phone records: one microphone stream, opened by «parla» and kept open until «pausa».
+// A voice activity detector cuts it into utterances; each one goes to the server as a 16 kHz mono WAV, the
+// host transcribes it (whisper) and the transcript comes back over the event stream. Replies are spoken by
+// the phone's own synthesis. Nothing goes to the phone's speech recognition: on an iPhone, once a reply had
+// been spoken, every new recognition was deaf for minutes (measured), and a page cannot fix that.
 //
-// iOS, measured: `continuous` is ignored, recognition ends after the first final result, so it is started
-// again on `end` (not while a reply is being spoken, not after «pausa»). Two start() in a row fail with
-// "aborted: Another request is started": `st.listening` guards it.
-//
-// Measured on an iPhone (trace): once a reply has been spoken, a recognition that ran through it is deaf,
-// microphone on and no event at all; one started after it is deaf at times too, even from a tap, and a
-// new one a few seconds later hears. So the recognition is stopped for the reply (let go at once: an
-// aborted one does not always send `end`), a new one starts AFTER_TTS_MS after it, and deaf and silent
-// looking the same from here (iOS sends no `soundstart`), one with no speech for DEAF_MS is replaced. Every microphone and voice event goes to the server
-// log (/api/trace, names and numbers only): what the phone does is otherwise invisible.
+// While a reply is being spoken, and AFTER_TTS_MS after it, the detector ignores the microphone: the
+// phone's own voice must not become a message. Every microphone, utterance, upload and voice event goes to
+// the server log (/api/trace): names and numbers, never words.
 
-const AFTER_TTS_MS = 800;
-const DEAF_MS = 4000;
+// Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
+// floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
+const FRAME = 2048;
+const OVER_DB = 10;          // speech: this far over the noise floor ...
+const MIN_DB = -55;          // ... and over this level
+const START_MS = 150;        // over for this long: an utterance starts
+const END_MS = 900;          // under for this long: it ends
+const PREROLL_MS = 300;      // audio kept from before the start
+const MAX_MS = 30000;        // an utterance is cut here
+const MIN_SPEECH_MS = 250;   // less time over than this: a noise, dropped
+const AFTER_TTS_MS = 600;
+const RATE = 16000;          // what is sent
+const LEVEL_EVERY_MS = 5000; // a level line in the trace, while on: shows whether the microphone still hears
 
 const $ = (id) => document.getElementById(id);
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const AC = window.AudioContext || window.webkitAudioContext;
 const tts = "speechSynthesis" in window ? window.speechSynthesis : null;
 
 const st = {
-  on: false,         // «parla» pressed and not paused
-  rec: null,         // the current recognition object; events from older ones are ignored
-  listening: false,  // start() called, `end` not seen yet
-  interim: "",       // words heard, not final yet
-  speaking: false,   // a reply is being spoken
-  queue: [],         // replies waiting to be spoken
-  errors: 0,         // recognition errors in a row: the restart backs off
-  wake: null,        // screen wake lock: a locked screen closes the microphone
-  conv: "",          // last thing that happened to the conversation
+  on: false,        // «parla» pressed and not paused
+  ctx: null,        // AudioContext, made and resumed inside the first tap
+  sink: null,       // a silent node: the processor must lead somewhere to run
+  stream: null,     // the open microphone
+  nodes: null,      // [source, processor]
+  speaking: false,  // a reply is being spoken
+  quietUntil: 0,    // performance.now() until which the microphone is ignored
+  queue: [],        // replies waiting to be spoken
+  wake: null,       // screen wake lock: a locked screen closes the microphone
+  conv: "",         // last thing that happened to the conversation
   bad: false,
-  loaded: false,     // history shown once: later loads (reconnections) speak what they bring
-  heard: 0,          // when the current recognition started or last gave a result
-  n: 0,              // recognitions started, to tell their events apart in the trace
+  loaded: false,    // history shown once: later loads (reconnections) speak what they bring
+  // detector
+  floor: null, pre: [], preMs: 0, overMs: 0, utt: null,
+  frames: 0, peak: -100,  // since the last level line
 };
 const msgs = new Map();  // id → {e, el, state}
 const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, risposta: 3 };
@@ -48,13 +57,12 @@ function trace(ev) {
 // ---- status line: «microphone · conversation»
 
 function render() {
-  const mic = !st.on ? "pausa" : st.speaking ? "risposta" : st.listening ? "ascolto" : "…";
+  const mic = !st.on ? "pausa" : st.speaking ? "risposta" : !st.stream ? "…" : st.utt ? "sento…" : "ascolto";
   const s = $("status");
   s.textContent = st.conv ? `${mic} · ${st.conv}` : mic;
   s.classList.toggle("bad", st.bad);
 }
 function conv(text, bad = false) { st.conv = text; st.bad = bad; render(); }
-function setInterim(text) { st.interim = text; $("interim").textContent = text; }
 
 // ---- conversation
 
@@ -64,51 +72,79 @@ function stamp(m) {
   m.el.querySelector("small").textContent = t + state;
 }
 
-// Shows a message once (it can come from the POST, the event stream and the history); true if new.
+// What a bubble says: a spoken message is «…» until its transcript comes.
+function words(e) {
+  if (!e.audio) return e.text;
+  return !e.heard ? "…" : e.text || "non capito";
+}
+
+// Shows a message once (it can come from the POST, the event stream and the history), or updates its
+// words (a transcript); true if new.
 function upsert(e, state) {
   let m = msgs.get(e.id);
   const isNew = !m;
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
-    el.append(document.createTextNode(e.text), document.createElement("small"));
+    el.append(document.createTextNode(""), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
     msgs.set(e.id, m);
     $("log").append(el);
-    $("log").scrollTop = $("log").scrollHeight;
+  } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
+    m.e = { ...m.e, ...e };
   }
+  m.el.firstChild.textContent = words(m.e);
+  m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
+  if (isNew) $("log").scrollTop = $("log").scrollHeight;
   return isNew;
 }
 
-function failed(text) {
+function failed(label, retry) {
   const el = document.createElement("div");
   el.className = "msg user";
-  el.append(document.createTextNode(text), document.createElement("small"));
+  el.append(document.createTextNode(label), document.createElement("small"));
   el.querySelector("small").textContent = "non inviato · tocca per riprovare";
-  el.onclick = () => { el.remove(); send(text); };
+  el.onclick = () => { el.remove(); retry(); };
   $("log").append(el);
   $("log").scrollTop = $("log").scrollHeight;
 }
 
 function unauthorized() { conv("serve il link con la chiave", true); }
 
+async function post(path, ctype, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": ctype }, body });
+  if (r.status === 401) { unauthorized(); throw Object.assign(new Error("chiave"), { quiet: true }); }
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return (await r.json()).entry;
+}
+
 async function send(text) {
   text = text.trim();
   if (!text) return;
   conv("invio…");
   try {
-    const r = await fetch("/api/say", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
-    });
-    if (r.status === 401) { unauthorized(); failed(text); return; }
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    upsert((await r.json()).entry, "inviato");
+    upsert(await post("/api/say", "application/json", JSON.stringify({ text })), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
-    conv(`invio fallito: ${err.message}`, true);
-    failed(text);
+    if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
+    failed(text, () => send(text));
+  }
+}
+
+async function sendAudio(wav, ms) {
+  conv("invio…");
+  const t0 = performance.now();
+  try {
+    const e = await post("/api/audio", "audio/wav", wav);
+    trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
+    upsert(e, "inviato");
+    if (!msgs.get(e.id).e.heard) conv("trascrivo…");
+  } catch (err) {
+    trace(`upload fail ${err.message} bytes=${wav.size} ms=${Math.round(performance.now() - t0)}`);
+    if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
+    failed("(voce)", () => sendAudio(wav, ms));
   }
 }
 
@@ -136,11 +172,19 @@ function connect() {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") { conv("risposta"); enqueue(e.text); }
   });
+  es.addEventListener("heard", (ev) => {
+    const h = JSON.parse(ev.data);
+    const m = msgs.get(h.id);
+    if (m) upsert({ ...m.e, text: h.text, heard: true });
+    trace(`heard id=${h.id} chars=${h.text.length}`);
+    conv(h.text ? "capito" : "non capito", !h.text);
+  });
   es.addEventListener("status", (ev) => {
     const s = JSON.parse(ev.data);
     const m = msgs.get(s.id);
     if (m) upsert(m.e, s.state);
-    if (s.state !== "risposta") conv(s.state);
+    if (s.state === "risposta") return;
+    conv(s.state === "inviato" && m && m.e.audio && !m.e.heard ? "trascrivo…" : s.state);
   });
   es.onopen = () => { if (st.bad) conv(""); load(); };  // fills in what came while disconnected
   es.onerror = async () => {
@@ -167,104 +211,162 @@ function enqueue(text) {
 }
 
 function pump() {
-  if (!st.on || st.speaking || !st.queue.length || st.interim) return;  // never over a sentence being said
+  if (!st.on || st.speaking || !st.queue.length || st.utt) return;  // never over a sentence being said
   st.speaking = true;
-  if (st.rec) { const r = st.rec; st.rec = null; st.listening = false; trace(`rec${st.n} abort: speaking`); r.abort(); }
+  vadReset();
   const u = new SpeechSynthesisUtterance(st.queue.shift());
   u.lang = "it-IT";
   const v = voice();
   if (v) u.voice = v;
   let done = false, quiet = 0, guard = 0;
+  const t0 = performance.now();
   const finish = (how) => {
     if (done) return;
     done = true;
-    trace(`tts ${how}`);
+    trace(`tts ${how} ms=${Math.round(performance.now() - t0)}`);
     clearInterval(guard);
     st.speaking = false;
+    st.quietUntil = performance.now() + AFTER_TTS_MS;
     render();
-    if (st.queue.length) pump(); else setTimeout(listen, AFTER_TTS_MS);
+    pump();
   };
   u.onend = () => finish("end");
   u.onerror = (ev) => finish(`error ${ev.error}`);
   // `end` does not always come on iOS: stop waiting once the synthesis has been quiet for a second
   guard = setInterval(() => { quiet = tts.speaking || tts.pending ? 0 : quiet + 1; if (quiet >= 2) finish("quiet"); }, 500);
   render();
-  trace(`tts speak voice=${v ? v.name : "-"}`);
+  trace(`tts start voice=${v ? v.name : "-"}`);
   tts.speak(u);
 }
 
 // ---- listening
 
-function listen() {
-  if (!st.on || st.speaking || st.listening || !SR) return render();
-  const r = new SR();
-  const n = ++st.n;
-  for (const e of ["start", "audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend"]) {
-    r.addEventListener(e, () => trace(`rec${n} ${e}${r === st.rec ? "" : " (old)"}`));
-  }
-  r.addEventListener("speechstart", () => { if (r === st.rec) st.heard = Date.now(); });
-  r.lang = "it-IT";
-  r.continuous = true;
-  r.interimResults = true;
-  r.onresult = (ev) => {
-    if (r !== st.rec) return trace(`rec${n} result (old)`);
-    st.errors = 0;
-    st.heard = Date.now();
-    let interim = "";
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const res = ev.results[i];
-      if (res.isFinal) send(res[0].transcript);
-      else interim += res[0].transcript;
-    }
-    trace(`rec${n} result final=${ev.results[ev.results.length - 1].isFinal} interim=${interim.length}`);
-    setInterim(interim);
-    if (!interim) pump();
-  };
-  r.onerror = (ev) => {
-    trace(`rec${n} error ${ev.error}${r === st.rec ? "" : " (old)"}`);
-    if (r !== st.rec) return;
-    if (["not-allowed", "service-not-allowed", "audio-capture"].includes(ev.error)) {
-      setOn(false);
-      return conv(`microfono: ${ev.error}`, true);
-    }
-    if (ev.error !== "no-speech" && ev.error !== "aborted") { st.errors++; conv(`riconoscimento: ${ev.error}`, true); }
-  };
-  r.onend = () => {
-    trace(`rec${n} end${r === st.rec ? "" : " (old)"}`);
-    if (r !== st.rec) return;
-    st.listening = false;
-    setInterim("");
-    render();
-    if (!st.on) return;
-    pump();
-    setTimeout(listen, Math.min(5000, 250 * 2 ** st.errors));
-  };
-  st.rec = r;
-  st.listening = true;
-  st.heard = Date.now();
-  trace(`rec${n} listen`);
-  try {
-    r.start();
-  } catch (err) {
-    st.listening = false;
-    st.errors++;
-    conv(`microfono: ${err.message}`, true);
-    setTimeout(listen, Math.min(5000, 250 * 2 ** st.errors));
-  }
-  render();
+function vadReset() {
+  st.pre = []; st.preMs = 0; st.overMs = 0;
+  if (st.utt) { trace(`utt cut ms=${Math.round(st.utt.ms)}`); st.utt = null; render(); }
 }
 
-// A recognition that hears nothing for DEAF_MS is let go (its late events are ignored) and a new one
-// started. Not while words are coming in: those reset `heard`.
+function frame(x, rate) {
+  const fms = (x.length / rate) * 1000;
+  let sum = 0;
+  for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+  const db = Math.max(-100, 10 * Math.log10(sum / x.length + 1e-12));
+  st.frames++;
+  st.peak = Math.max(st.peak, db);
+  $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 60) * 100))}%`;
+  if (!st.on || st.speaking || performance.now() < st.quietUntil) {
+    if (st.pre.length || st.utt) vadReset();
+    return;
+  }
+  if (st.floor === null) st.floor = db;
+  const over = db > Math.max(st.floor + OVER_DB, MIN_DB);
+  if (!st.utt) {
+    st.floor += (db - st.floor) * (db < st.floor ? 0.3 : 0.02);
+    st.pre.push(x);
+    st.preMs += fms;
+    while (st.preMs - fms > PREROLL_MS + START_MS) st.preMs -= (st.pre.shift().length / rate) * 1000;
+    st.overMs = over ? st.overMs + fms : 0;
+    if (st.overMs >= START_MS) {
+      st.utt = { chunks: st.pre, ms: st.preMs, speech: st.overMs, under: 0, t0: performance.now() };
+      st.pre = []; st.preMs = 0; st.overMs = 0;
+      trace(`utt start floor=${st.floor.toFixed(0)} db=${db.toFixed(0)}`);
+      render();
+    }
+    return;
+  }
+  const u = st.utt;
+  u.chunks.push(x);
+  u.ms += fms;
+  if (over) { u.under = 0; u.speech += fms; } else u.under += fms;
+  if (u.under >= END_MS || u.ms >= MAX_MS) {
+    st.utt = null;
+    render();
+    const why = u.ms >= MAX_MS ? "cap" : "end";
+    if (u.speech < MIN_SPEECH_MS) {
+      trace(`utt drop ms=${Math.round(u.ms)} speech=${Math.round(u.speech)}`);
+    } else {
+      const wav = toWav(u.chunks, rate);
+      trace(`utt ${why} ms=${Math.round(u.ms)} speech=${Math.round(u.speech)} bytes=${wav.size}`);
+      sendAudio(wav, Math.round(u.ms));
+    }
+    pump();
+  }
+}
+
+// Mono float chunks at `rate` → 16-bit WAV at RATE, each output sample the mean of the input samples it
+// covers (a box filter: enough against aliasing for speech).
+function toWav(chunks, rate) {
+  const n = chunks.reduce((a, c) => a + c.length, 0);
+  const x = new Float32Array(n);
+  let o = 0;
+  for (const c of chunks) { x.set(c, o); o += c.length; }
+  const ratio = rate / RATE;
+  const m = Math.floor(n / ratio);
+  const v = new DataView(new ArrayBuffer(44 + m * 2));
+  const str = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + m * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, m * 2, true);
+  for (let i = 0; i < m; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+    let s = 0;
+    for (let j = a; j < b; j++) s += x[j];
+    const y = Math.max(-1, Math.min(1, s / (b - a)));
+    v.setInt16(44 + i * 2, y < 0 ? y * 0x8000 : y * 0x7fff, true);
+  }
+  return new Blob([v.buffer], { type: "audio/wav" });
+}
+
+async function openMic() {
+  if (st.stream) return;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (!st.on || st.stream) { s.getTracks().forEach((t) => t.stop()); return; }  // paused meanwhile
+    const track = s.getAudioTracks()[0];
+    for (const e of ["mute", "unmute", "ended"]) {
+      track.addEventListener(e, () => {
+        trace(`track ${e}`);
+        if (e !== "ended" || st.stream !== s) return;
+        closeMic();
+        if (st.on) { setOn(false, "track ended:"); conv("microfono chiuso: tocca parla", true); }
+      });
+    }
+    const src = st.ctx.createMediaStreamSource(s);
+    const proc = st.ctx.createScriptProcessor(FRAME, 1, 1);
+    const rate = st.ctx.sampleRate;
+    proc.onaudioprocess = (ev) => frame(new Float32Array(ev.inputBuffer.getChannelData(0)), rate);
+    src.connect(proc);
+    proc.connect(st.sink);
+    st.stream = s;
+    st.nodes = [src, proc];
+    st.floor = null;
+    const t = track.getSettings ? track.getSettings() : {};
+    trace(`mic open rate=${rate} track=${t.sampleRate ?? "-"} ec=${t.echoCancellation ?? "-"} ` +
+          `ns=${t.noiseSuppression ?? "-"} agc=${t.autoGainControl ?? "-"} ctx=${st.ctx.state}`);
+    render();
+  } catch (err) {
+    setOn(false, `mic error ${err.name}:`);
+    conv(`microfono: ${err.name}`, true);
+  }
+}
+
+function closeMic() {
+  if (st.nodes) { for (const n of st.nodes) n.disconnect(); st.nodes = null; }
+  if (st.stream) { st.stream.getTracks().forEach((t) => t.stop()); st.stream = null; trace("mic close"); }
+  vadReset();
+}
+
 setInterval(() => {
-  if (!st.on || st.speaking || !st.listening || !st.rec || st.interim || Date.now() - st.heard < DEAF_MS) return;
-  const r = st.rec;
-  trace(`rec${st.n} deaf: restart`);
-  st.rec = null;
-  st.listening = false;
-  r.abort();
-  listen();
-}, 1000);
+  if (!st.on) return;
+  trace(`lvl floor=${st.floor === null ? "-" : st.floor.toFixed(0)} peak=${st.peak.toFixed(0)} ` +
+        `frames=${st.frames} ctx=${st.ctx ? st.ctx.state : "-"} tts=${st.speaking ? 1 : 0}`);
+  if (st.stream && !st.frames) conv("il microfono non manda niente: pausa e parla", true);
+  st.frames = 0;
+  st.peak = -100;
+}, LEVEL_EVERY_MS);
 
 async function wakeLock() {
   try {
@@ -275,27 +377,34 @@ async function wakeLock() {
   } catch { /* not granted: the screen may lock, and iOS then closes the microphone */ }
 }
 
-function setOn(on) {
-  trace(on ? "tap parla" : "tap pausa");
+// Everything here runs inside the tap: iOS lets a page start audio, and speak, only from one.
+function setOn(on, why = "tap") {
+  trace(`${why} ${on ? "parla" : "pausa"}`);
   st.on = on;
   $("toggle").textContent = on ? "pausa" : "parla";
   $("toggle").classList.toggle("on", on);
   if (on) {
-    // iOS lets a page speak only after a first speak() inside a tap: this one, empty
-    if (tts) tts.speak(new SpeechSynthesisUtterance(""));
-    if (!SR) conv("questo browser non riconosce la voce: scrivi", true);
-    st.errors = 0;
+    if (tts) tts.speak(new SpeechSynthesisUtterance(""));  // unlocks the synthesis: an empty one
+    if (!AC || !navigator.mediaDevices) {
+      setOn(false, "no audio:");
+      return conv("questo browser non registra: scrivi", true);
+    }
+    if (!st.ctx) {
+      st.ctx = new AC();
+      st.sink = st.ctx.createGain();
+      st.sink.gain.value = 0;
+      st.sink.connect(st.ctx.destination);
+      st.ctx.onstatechange = () => trace(`ctx ${st.ctx.state}`);
+    }
+    st.ctx.resume().catch((err) => trace(`ctx resume ${err.name}`));
     wakeLock();
-    listen();
+    openMic();
   } else {
     st.queue = [];
     if (tts) tts.cancel();
     st.speaking = false;
-    const r = st.rec;
-    st.rec = null;
-    st.listening = false;
-    if (r) r.abort();
-    setInterim("");
+    closeMic();
+    if (st.ctx) st.ctx.suspend().catch(() => {});
     if (st.wake) st.wake.release().catch(() => {});
   }
   render();
@@ -310,9 +419,13 @@ $("type").onsubmit = (ev) => {
   $("text").value = "";
 };
 document.addEventListener("visibilitychange", () => {
+  trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}`);
   if (document.visibilityState !== "visible") return;
   if (es && es.readyState === EventSource.CLOSED) connect();
-  if (st.on) { wakeLock(); setTimeout(listen, 300); }
+  if (!st.on) return;
+  wakeLock();
+  if (st.ctx.state !== "running") st.ctx.resume().catch((err) => trace(`ctx resume ${err.name}`));
+  if (!st.stream) openMic();
 });
 if (tts) tts.onvoiceschanged = () => {};  // some engines load the voice list only once asked
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
