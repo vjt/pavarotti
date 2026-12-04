@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""voce-say — send a reply to the voce page (web/), which shows it and speaks it on the phone.
+
+    voce-say < text                  prints `sent id=<id> pages=<n>`: n pages were open to hear it
+    voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
+    voce-say --pending               the messages still without a reply, oldest first, one
+                                     `MSG <id> "<text>"` line each (the watcher's format)
+
+No `sent` line = it did NOT leave, and the exit status is non-zero. Network errors and 5xx are retried
+for about 20 seconds; a 4xx is final. Settings from --env (default ~/.config/voce/env, keep it 600):
+VOCE_URL (the page's https address, its CA trusted by the system), VOCE_REPLY_TOKEN.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def load_env(path):
+    out = {}
+    with open(path) as f:
+        for raw in f:
+            line = raw.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def call(env, method, path, body=None):
+    req = urllib.request.Request(
+        env["VOCE_URL"].rstrip("/") + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {env['VOCE_REPLY_TOKEN']}", "Content-Type": "application/json"})
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace").strip()
+            if e.code < 500 or time.monotonic() > deadline:
+                sys.exit(f"voce-say: HTTP {e.code} {detail}")
+        except (urllib.error.URLError, OSError) as e:
+            if time.monotonic() > deadline:
+                sys.exit(f"voce-say: {e}")
+        time.sleep(2)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
+    ap.add_argument("--re", help="id of the message this answers")
+    ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
+    a = ap.parse_args()
+    env = load_env(a.env)
+    for k in ("VOCE_URL", "VOCE_REPLY_TOKEN"):
+        if not env.get(k):
+            sys.exit(f"voce-say: {k} missing in {a.env}")
+
+    if a.pending:
+        for e in call(env, "GET", "/api/history")["entries"]:
+            if e["who"] == "user" and not e.get("answered"):
+                print(f"MSG {e['id']} {json.dumps(e['text'], ensure_ascii=False)}")
+        return
+
+    text = sys.stdin.read().strip()
+    if not text:
+        sys.exit("voce-say: empty text on stdin")
+    body = {"text": text}
+    if a.re:
+        body["re"] = a.re
+    r = call(env, "POST", "/api/reply", body)
+    print(f"sent id={r['id']} pages={r['pages']}")
+
+
+if __name__ == "__main__":
+    main()
