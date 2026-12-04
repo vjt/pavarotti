@@ -1,0 +1,29 @@
+# voce. Every host-specific value comes from .env (gitignored, see .env.example).
+name: voce
+services:
+  voce:
+    build: .
+    container_name: voce
+    restart: unless-stopped   # also what brings it back to re-issue a certificate that lapsed
+    init: true
+    hostname: voce
+    user: "${VOCE_UID}:${VOCE_GID}"   # host owner of the data and certs dirs: the inbox watcher removes its files
+    environment:
+      - VOCE_DOMAIN
+      - VOCE_CA_URL
+      - VOCE_CA_PROVISIONER
+      - VOCE_TOKEN
+      - VOCE_REPLY_TOKEN
+      - VOCE_REPLY_FROM
+    volumes:
+      - ${VOCE_DATA}:/data
+      - ${VOCE_CERTS}:/certs
+      - ${VOCE_CA_ROOT}:/ca-root.crt:ro
+    networks:
+      lan:
+        ipv4_address: ${VOCE_IP}
+
+networks:
+  lan:
+    name: ${VOCE_NETWORK}
+    external: true
