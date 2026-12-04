@@ -345,12 +345,18 @@ async function openMic() {
     st.floor = null;
     const t = track.getSettings ? track.getSettings() : {};
     trace(`mic open rate=${rate} track=${t.sampleRate ?? "-"} ec=${t.echoCancellation ?? "-"} ` +
-          `ns=${t.noiseSuppression ?? "-"} agc=${t.autoGainControl ?? "-"} ctx=${st.ctx.state}`);
+          `ns=${t.noiseSuppression ?? "-"} agc=${t.autoGainControl ?? "-"} ctx=${st.ctx.state} ` +
+          `session=${navigator.audioSession ? navigator.audioSession.type : "-"}`);
+    if (st.ctx.state !== "running") resume();
     render();
   } catch (err) {
     setOn(false, `mic error ${err.name}:`);
     conv(`microfono: ${err.name}`, true);
   }
+}
+
+function resume() {
+  st.ctx.resume().then(() => trace(`ctx resume: ${st.ctx.state}`), (err) => trace(`ctx resume ${err.name}`));
 }
 
 function closeMic() {
@@ -394,9 +400,13 @@ function setOn(on, why = "tap") {
       st.sink = st.ctx.createGain();
       st.sink.gain.value = 0;
       st.sink.connect(st.ctx.destination);
-      st.ctx.onstatechange = () => trace(`ctx ${st.ctx.state}`);
+      // iOS interrupts a context (the microphone opening, a call): no frames until it runs again
+      st.ctx.onstatechange = () => {
+        trace(`ctx ${st.ctx.state}`);
+        if (st.on && st.ctx.state !== "running") resume();
+      };
     }
-    st.ctx.resume().catch((err) => trace(`ctx resume ${err.name}`));
+    resume();
     wakeLock();
     openMic();
   } else {
@@ -424,7 +434,7 @@ document.addEventListener("visibilitychange", () => {
   if (es && es.readyState === EventSource.CLOSED) connect();
   if (!st.on) return;
   wakeLock();
-  if (st.ctx.state !== "running") st.ctx.resume().catch((err) => trace(`ctx resume ${err.name}`));
+  if (st.ctx.state !== "running") resume();
   if (!st.stream) openMic();
 });
 if (tts) tts.onvoiceschanged = () => {};  // some engines load the voice list only once asked
