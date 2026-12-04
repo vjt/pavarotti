@@ -73,8 +73,10 @@ removes both files; the session answers with `bin/voce-say`, and the page gets t
 reply over Server-Sent Events. `voce-say` then synthesizes the reply (`bin/tts`, the remote when it
 answers), converts it to WAV and posts it (`POST /api/voice/<id>`); the page fetches it
 (`GET /api/voice/<id>`, cookie) and plays it through the same AudioContext that records, so a single
-audio session records and plays, and the end of the reply is known exactly. While a reply plays, and
-600 ms after it, the detector ignores the microphone. A microphone track that goes mute, ends, or sends
+audio session records and plays, and the end of the reply is known exactly. While a reply plays the
+detector keeps listening behind a stricter gate (over -30 dB and 10 dB over the reply's echo measured in
+its first second, for 450 ms): talking over the reply stops it (barge-in), and that utterance is sent
+as usual; the reply's own echo, after the phone's echo cancellation, stays under the gate. A microphone track that goes mute, ends, or sends
 only zeros is opened again. Typed messages (`POST /api/say`) still work.
 
 ```
