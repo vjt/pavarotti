@@ -13,6 +13,9 @@ moves files and text, with the standard library alone:
                                    page connecting puts a {wake: true} file in the inbox, at most
                                    every WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST /api/reply  {text, re?}   from VOCE_REPLY_FROM with the reply token (bin/voce-say) → the pages
+    POST /api/voice/<id> (wav)     reply side: the reply <id> spoken (bin/voce-say synthesizes it), kept
+                                   in $VOCE_DATA/voice while the reply is in the history → the pages get
+                                   its URL, GET /api/voice/<id> (cookie), and play it
     GET  /api/history              the last messages, for a reloaded page or a session that lost its own
 
 Auth: the page link carries ?t=<VOCE_TOKEN>, which becomes a cookie; the API wants that cookie. The
@@ -29,6 +32,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import secrets
 import signal
 import ssl
@@ -55,6 +59,8 @@ CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' dat
 COOKIE = "voce"
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
+MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
+VOICE_PATH = re.compile(r"/api/voice/([0-9a-f]{8})")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
 MAX_SAY = 4000
@@ -84,7 +90,9 @@ class Hub:
         self.inbox = os.path.join(data, "inbox")
         self.history_file = os.path.join(data, "history.json")
         self.keep = keep
+        self.voice_dir = os.path.join(data, "voice")
         os.makedirs(self.inbox, exist_ok=True)
+        os.makedirs(self.voice_dir, exist_ok=True)
         self.lock = threading.Lock()
         self.pages = set()
         self.waiting = {}  # inbox path → message id
@@ -104,6 +112,28 @@ class Hub:
     def _save(self):
         self.history = self.history[-self.keep:]
         write_atomic(self.history_file, json.dumps(self.history, ensure_ascii=False, indent=0))
+        kept = {e["id"] + ".wav" for e in self.history if e.get("voice")}
+        for name in os.listdir(self.voice_dir):  # a reply's audio goes with it
+            if name not in kept and not name.startswith(".tmp-"):
+                os.unlink(os.path.join(self.voice_dir, name))
+
+    def voice(self, mid, wav):
+        with self.lock:
+            for e in reversed(self.history):
+                if e["id"] == mid and e["who"] == "claude":
+                    write_atomic(os.path.join(self.voice_dir, mid + ".wav"), wav)
+                    e["voice"] = f"/api/voice/{mid}"
+                    self._save()
+                    self._broadcast("voice", {"id": mid, "url": e["voice"]})
+                    return len(self.pages)
+        return None
+
+    def voice_file(self, mid):
+        try:
+            with open(os.path.join(self.voice_dir, mid + ".wav"), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
 
     def _name(self, tag):
         t = time.time()  # names sort by time: the watcher takes what it finds oldest first
@@ -309,6 +339,21 @@ class Handler(BaseHTTPRequestHandler):
             return None, "bad json"
         return (obj, None) if isinstance(obj, dict) else (None, "bad json")
 
+    def wav(self, cap):
+        """The request body, if it is a WAV of at most `cap` bytes; else None, the error already sent."""
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() not in AUDIO_TYPES:
+            return self.fail(400, "wav only")
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.fail(411, "length required")
+        if n > cap:
+            return self.fail(413, "audio too large")
+        wav = self.rfile.read(n) if n > 44 else b""
+        if len(wav) != n or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+            return self.fail(400, "not a wav")
+        return wav
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
@@ -326,6 +371,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in STATIC:
             return self.static(url)
+        m = VOICE_PATH.fullmatch(url.path)
+        if m:
+            if not (self.cookie_ok() or self.reply_ok()):
+                return self.fail(401, "token")
+            wav = self.server.hub.voice_file(m[1])
+            return self.send(200, wav, "audio/wav") if wav else self.fail(404, "no such voice")
         if url.path == "/api/history":
             if not (self.cookie_ok() or self.reply_ok()):
                 return self.fail(401, "token")
@@ -352,19 +403,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/audio":
             if not self.cookie_ok():
                 return self.fail(401, "token")
-            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() not in AUDIO_TYPES:
-                return self.fail(400, "wav only")
-            try:
-                n = int(self.headers.get("Content-Length", ""))
-            except ValueError:
-                return self.fail(411, "length required")
-            if n > MAX_AUDIO:
-                return self.fail(413, "audio too large")
-            wav = self.rfile.read(n) if n > 44 else b""
-            if len(wav) != n or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
-                return self.fail(400, "not a wav")
+            wav = self.wav(MAX_AUDIO)
+            if wav is None:
+                return
             entry = self.server.hub.say("", wav)
             return self.send(202, {"id": entry["id"], "entry": entry})
+        m = VOICE_PATH.fullmatch(path)
+        if m:
+            if self.peer() not in self.server.reply_from:
+                return self.fail(403, "not from the host")
+            if not self.reply_ok():
+                return self.fail(401, "token")
+            wav = self.wav(MAX_VOICE)
+            if wav is None:
+                return
+            pages = self.server.hub.voice(m[1], wav)
+            if pages is None:
+                return self.fail(404, "no such reply")
+            return self.send(200, {"id": m[1], "pages": pages})
         if path in ("/api/reply", "/api/heard"):
             if self.peer() not in self.server.reply_from:
                 return self.fail(403, "not from the host")
