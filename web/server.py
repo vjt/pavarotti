@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """voce — the phone's side of a spoken conversation with a Claude Code session.
 
-The phone does the listening and the speaking (Web Speech API); this server only moves text, and only
-the standard library:
+The phone records and speaks; the transcription happens on the host, outside this server, which only
+moves files and text, with the standard library alone:
 
     POST /api/say    {text}        page → one JSON file in the inbox, which a watcher hands to the
                                    session and then removes → 202 {id}
-    GET  /api/events               Server-Sent Events to every open page: messages and their state
+    POST /api/audio  (audio/wav)   page → <name>.wav and <name>.json {id, time, text: "", audio: true}
+                                   in the inbox: the watcher transcribes it, then as above → 202 {id}
+    POST /api/heard  {id, text}    reply side: the transcript of an audio message → the pages
+    GET  /api/events               Server-Sent Events to every open page: messages and their state. A
+                                   page connecting puts a {wake: true} file in the inbox, at most
+                                   every WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST /api/reply  {text, re?}   from VOCE_REPLY_FROM with the reply token (bin/voce-say) → the pages
     GET  /api/history              the last messages, for a reloaded page or a session that lost its own
 
 Auth: the page link carries ?t=<VOCE_TOKEN>, which becomes a cookie; the API wants that cookie. The
-reply side wants `Authorization: Bearer <VOCE_REPLY_TOKEN>` from an address in VOCE_REPLY_FROM. Every
-request must come from a private address. Static files carry no secret and need no auth.
+reply side (/api/reply, /api/heard) wants `Authorization: Bearer <VOCE_REPLY_TOKEN>` from an address in
+VOCE_REPLY_FROM. Every request must come from a private address. Static files carry no secret and need
+no auth.
 
 Environment: VOCE_TOKEN, VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default
 loopback), VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/certs/cert.pem, key.pem; an
@@ -48,6 +54,9 @@ CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' dat
        "base-uri 'none'; frame-ancestors 'none'")
 COOKIE = "voce"
 MAX_BODY = 64 * 1024
+MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
+AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
+WAKE_EVERY = 600
 MAX_SAY = 4000
 MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
@@ -63,8 +72,8 @@ def log(msg):
 
 def write_atomic(path, data):
     tmp = os.path.join(os.path.dirname(path), f".tmp-{os.path.basename(path)}")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(data)
+    with open(tmp, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
     os.replace(tmp, path)
 
 
@@ -79,6 +88,7 @@ class Hub:
         self.lock = threading.Lock()
         self.pages = set()
         self.waiting = {}  # inbox path → message id
+        self.woke = None   # time.monotonic() of the last wake file
         try:
             with open(self.history_file, encoding="utf-8") as f:
                 self.history = json.load(f)
@@ -95,20 +105,46 @@ class Hub:
         self.history = self.history[-self.keep:]
         write_atomic(self.history_file, json.dumps(self.history, ensure_ascii=False, indent=0))
 
-    def say(self, text):
-        t = time.time()
+    def _name(self, tag):
+        t = time.time()  # names sort by time: the watcher takes what it finds oldest first
+        return os.path.join(self.inbox, time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)) + f"{int(t * 1000) % 1000:03d}-{tag}")
+
+    def say(self, text, wav=None):
+        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard)."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False}
-        name = time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)) + f"{int(t * 1000) % 1000:03d}-{mid}.json"
-        path = os.path.join(self.inbox, name)
+        msg = {"id": mid, "time": entry["time"], "text": text}
+        if wav is not None:
+            entry.update(audio=True, heard=False)
+            msg["audio"] = True
+        base = self._name(mid)
         with self.lock:
-            write_atomic(path, json.dumps({"id": mid, "time": entry["time"], "text": text}, ensure_ascii=False))
-            self.waiting[path] = mid
+            if wav is not None:
+                write_atomic(base + ".wav", wav)  # before the .json, which is what the watcher acts on
+            write_atomic(base + ".json", json.dumps(msg, ensure_ascii=False))
+            self.waiting[base + ".json"] = mid
             self.history.append(entry)
             self._save()
             self._broadcast("msg", entry)
             self._broadcast("status", {"id": mid, "state": "inviato"})
         return entry
+
+    def heard(self, mid, text):
+        with self.lock:
+            for e in reversed(self.history):
+                if e["id"] == mid and e.get("audio"):
+                    e["text"], e["heard"] = text, True
+                    self._save()
+                    self._broadcast("heard", {"id": mid, "text": text})
+                    return len(self.pages)
+        return None
+
+    def wake(self):
+        with self.lock:
+            if self.woke is not None and time.monotonic() - self.woke < WAKE_EVERY:
+                return
+            self.woke = time.monotonic()
+            write_atomic(self._name("wake.json"), json.dumps({"wake": True, "time": now()}))
 
     def reply(self, text, re):
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
@@ -313,12 +349,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, err or "text")
             entry = self.server.hub.say(" ".join(text.split()))
             return self.send(202, {"id": entry["id"], "entry": entry})
-        if path == "/api/reply":
+        if path == "/api/audio":
+            if not self.cookie_ok():
+                return self.fail(401, "token")
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() not in AUDIO_TYPES:
+                return self.fail(400, "wav only")
+            try:
+                n = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self.fail(411, "length required")
+            if n > MAX_AUDIO:
+                return self.fail(413, "audio too large")
+            wav = self.rfile.read(n) if n > 44 else b""
+            if len(wav) != n or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+                return self.fail(400, "not a wav")
+            entry = self.server.hub.say("", wav)
+            return self.send(202, {"id": entry["id"], "entry": entry})
+        if path in ("/api/reply", "/api/heard"):
             if self.peer() not in self.server.reply_from:
                 return self.fail(403, "not from the host")
             if not self.reply_ok():
                 return self.fail(401, "token")
             obj, err = self.body()
+            if path == "/api/heard":
+                mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
+                if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:
+                    return self.fail(400, err or "id, text")
+                pages = self.server.hub.heard(mid, " ".join(text.split()))
+                if pages is None:
+                    return self.fail(404, "no such audio message")
+                return self.send(200, {"id": mid, "pages": pages})
             text, re = (obj.get("text"), obj.get("re")) if obj else (None, None)
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_REPLY:
                 return self.fail(400, err or "text")
@@ -356,6 +416,7 @@ class Handler(BaseHTTPRequestHandler):
         q = hub.join()
         if q is None:
             return self.fail(503, "too many pages")
+        hub.wake()
         self.close_connection = True
         try:
             self.send_response(200)
