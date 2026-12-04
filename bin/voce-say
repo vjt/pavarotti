@@ -4,7 +4,10 @@
     voce-say < text                  prints `sent id=<id> pages=<n>`: n pages were open to hear it
     voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> "<text>"` line each (the watcher's format)
+                                     `MSG <id> "<text>"` line each (the watcher's format); a spoken
+                                     one counts once transcribed, and not when nothing was understood
+    voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
+                                     nothing was understood; prints `heard id=<id> pages=<n>`
 
 No `sent` line = it did NOT leave, and the exit status is non-zero. Network errors and 5xx are retried
 for about 20 seconds; a 4xx is final. Settings from --env (default ~/.config/voce/env, keep it 600):
@@ -55,6 +58,7 @@ def main():
     ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
     ap.add_argument("--re", help="id of the message this answers")
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
+    ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
     a = ap.parse_args()
     env = load_env(a.env)
     for k in ("VOCE_URL", "VOCE_REPLY_TOKEN"):
@@ -63,11 +67,15 @@ def main():
 
     if a.pending:
         for e in call(env, "GET", "/api/history")["entries"]:
-            if e["who"] == "user" and not e.get("answered"):
+            if e["who"] == "user" and not e.get("answered") and e.get("text"):
                 print(f"MSG {e['id']} {json.dumps(e['text'], ensure_ascii=False)}")
         return
 
     text = sys.stdin.read().strip()
+    if a.heard:
+        r = call(env, "POST", "/api/heard", {"id": a.heard, "text": text})
+        print(f"heard id={r['id']} pages={r['pages']}")
+        return
     if not text:
         sys.exit("voce-say: empty text on stdin")
     body = {"text": text}
