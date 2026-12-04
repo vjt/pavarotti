@@ -10,9 +10,9 @@
 //
 // While a reply plays, and AFTER_PLAY_MS after it, the detector keeps listening behind a stricter gate
 // (PLAY_*): the phone's own voice, what is left of it after echo cancellation, must not become a message,
-// but vjt talking over the reply stops it (barge-in) and becomes one. A microphone track that goes mute, ends, or sends only zeros is opened
-// again (no tap needed once allowed). Every microphone, utterance, upload and playback event goes to the
-// server log (/api/trace): names and numbers, never words.
+// but someone talking over the reply stops it (barge-in) and becomes one. A microphone track that goes
+// mute, ends, or sends only zeros is opened again (no tap needed once allowed). Every microphone,
+// utterance, upload and playback event goes to the server log (/api/trace): names and numbers, never words.
 
 // Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
 // floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
@@ -52,7 +52,7 @@ const st = {
   playT0: 0,        // performance.now() when it was asked for, then when it started
   playAt: 0,        // ctx.currentTime when it started
   playPeak: -100,   // loudest frame while it played, outside an utterance: for tuning
-  barged: false,    // it was stopped by vjt talking
+  barged: false,    // it was stopped by someone talking
   strictUntil: 0,   // performance.now() until which the stricter gate stays after a reply
   queue: [],        // {id, url} of replies waiting to be played
   played: new Set(),// replies already played or skipped: each one at most once
@@ -261,7 +261,7 @@ async function pump() {
           `ctx=${st.ctx.state} mic=${micState()}`);
     st.speaking = false;
     st.playing = null;
-    st.strictUntil = barged ? 0 : performance.now() + AFTER_PLAY_MS;  // after a barge-in vjt is talking
+    st.strictUntil = barged ? 0 : performance.now() + AFTER_PLAY_MS;  // after a barge-in someone is talking
     render();
     setTimeout(() => checkMic("after reply"), AFTER_PLAY_MS);
     pump();
@@ -291,8 +291,8 @@ async function pump() {
   }
 }
 
-// vjt talks over the reply: it stops at once, the rest of the queue with it (he moved on); its text stays,
-// marked. The utterance goes on as an ordinary one.
+// Someone talks over the reply: it stops at once, the rest of the queue with it (the talk moved on); its
+// text stays, marked. The utterance goes on as an ordinary one.
 function bargeIn(db, u) {
   trace(`barge-in at s=${(st.ctx.currentTime - st.playAt).toFixed(1)} db=${db.toFixed(0)} ` +
         `speech=${Math.round(u.speech)} echo=${st.echo === null ? "-" : st.echo.toFixed(0)} peak=${st.playPeak.toFixed(0)}`);
