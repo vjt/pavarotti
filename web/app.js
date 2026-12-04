@@ -6,14 +6,15 @@
 // again on `end` (not while a reply is being spoken, not after «pausa»). Two start() in a row fail with
 // "aborted: Another request is started": `st.listening` guards it.
 //
-// Seen on an iPhone: after a reply was spoken the page stayed «ascolto», microphone on, nothing heard
-// ever again. So the page lets go of the recognition when it starts speaking (no waiting for an `end`
-// that may not come), waits a little after speaking, and drops a recognition that has heard nothing for
-// DEAF_MS. Every microphone and voice event goes to the server
+// Measured on an iPhone (trace): a recognition started in the ~15 s after a reply was spoken comes up deaf,
+// microphone on and no event, even when started from a tap. So the recognition is not stopped for the
+// reply: it keeps running, and what it hears while the reply is spoken (and MUTE_MS after) is dropped.
+// One that has heard nothing for DEAF_MS is let go and started again. Every microphone and voice event goes to the server
 // log (/api/trace, names and numbers only): what the phone does is otherwise invisible.
 
 const AFTER_TTS_MS = 800;
 const DEAF_MS = 8000;
+const MUTE_MS = 1000;
 
 const $ = (id) => document.getElementById(id);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -32,6 +33,7 @@ const st = {
   bad: false,
   loaded: false,     // history shown once: later loads (reconnections) speak what they bring
   heard: 0,          // when the current recognition started or last gave a result
+  mute: 0,           // results before this time are the reply heard by the microphone: dropped
   n: 0,              // recognitions started, to tell their events apart in the trace
 };
 const msgs = new Map();  // id → {e, el, state}
@@ -168,9 +170,8 @@ function enqueue(text) {
 function pump() {
   if (!st.on || st.speaking || !st.queue.length || st.interim) return;  // never over a sentence being said
   st.speaking = true;
-  // the microphone must not hear the reply. Let go of the recognition here rather than wait for its
-  // `end`: an aborted one does not always send it, and `listening` would then block every restart
-  if (st.rec) { const r = st.rec; st.rec = null; st.listening = false; trace(`rec${st.n} abort: speaking`); r.abort(); }
+  st.mute = Infinity;  // the microphone stays open (see the top) and must not take the reply for the user
+  setInterim("");
   const u = new SpeechSynthesisUtterance(st.queue.shift());
   u.lang = "it-IT";
   const v = voice();
@@ -182,6 +183,8 @@ function pump() {
     trace(`tts ${how}`);
     clearInterval(guard);
     st.speaking = false;
+    st.mute = Date.now() + MUTE_MS;
+    st.heard = Date.now();
     render();
     if (st.queue.length) pump(); else setTimeout(listen, AFTER_TTS_MS);
   };
@@ -208,6 +211,7 @@ function listen() {
   r.interimResults = true;
   r.onresult = (ev) => {
     if (r !== st.rec) return trace(`rec${n} result (old)`);
+    if (Date.now() < st.mute) return trace(`rec${n} result muted`);
     st.errors = 0;
     st.heard = Date.now();
     let interim = "";
@@ -276,6 +280,7 @@ async function wakeLock() {
 }
 
 function setOn(on) {
+  trace(on ? "tap parla" : "tap pausa");
   st.on = on;
   $("toggle").textContent = on ? "pausa" : "parla";
   $("toggle").classList.toggle("on", on);
