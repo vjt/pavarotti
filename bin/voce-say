@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """voce-say — send a reply to the voce page (web/), which shows it and speaks it on the phone.
 
-    voce-say < text                  prints `sent id=<id> pages=<n>`: n pages were open to hear it
+    voce-say < text                  prints `sent id=<id> pages=<n>` as soon as the text is on the
+                                     pages (n were open), then synthesizes it with bin/tts and posts
+                                     the audio, which the pages play: `voiced id=<id> where=remote|local
+                                     ms=<synthesis> bytes=<n> pages=<n>`, or `voice: none (<why>)`
     voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
     voce-say --pending               the messages still without a reply, oldest first, one
                                      `MSG <id> "<text>"` line each (the watcher's format); a spoken
@@ -9,14 +12,19 @@
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
-No `sent` line = it did NOT leave, and the exit status is non-zero. Network errors and 5xx are retried
+    voce-say --no-voice < text       the text only
+
+No `sent` line = it did NOT leave, and the exit status is non-zero. A failed voice leaves the text
+shown, and the exit status 0: the reply did go out. Network errors and 5xx are retried
 for about 20 seconds; a 4xx is final. Settings from --env (default ~/.config/voce/env, keep it 600):
 VOCE_URL (the page's https address, its CA trusted by the system), VOCE_REPLY_TOKEN.
 """
 import argparse
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -33,11 +41,15 @@ def load_env(path):
     return out
 
 
-def call(env, method, path, body=None):
+PAV = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def call(env, method, path, body=None, ctype="application/json"):
+    if body is not None and not isinstance(body, bytes):
+        body = json.dumps(body).encode()
     req = urllib.request.Request(
-        env["VOCE_URL"].rstrip("/") + path, method=method,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Bearer {env['VOCE_REPLY_TOKEN']}", "Content-Type": "application/json"})
+        env["VOCE_URL"].rstrip("/") + path, method=method, data=body,
+        headers={"Authorization": f"Bearer {env['VOCE_REPLY_TOKEN']}", "Content-Type": ctype})
     deadline = time.monotonic() + 20
     while True:
         try:
@@ -53,12 +65,35 @@ def call(env, method, path, body=None):
         time.sleep(2)
 
 
+def voice(env, rid, text):
+    """bin/tts (the remote when it answers), then a WAV for the page: every browser decodes WAV."""
+    with tempfile.TemporaryDirectory() as d:
+        t0 = time.monotonic()
+        p = subprocess.run([os.path.join(PAV, "bin", "tts"), os.path.join(d, "r.ogg")], input=text.encode(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+        ms = int((time.monotonic() - t0) * 1000)
+        where = next((w.split(": ", 1)[1] for w in p.stderr.decode(errors="replace").splitlines()
+                      if w in ("tts: remote", "tts: local")), "?")
+        if p.returncode:
+            return print(f"voice: none (tts failed, exit {p.returncode}, {where}, {ms} ms)")
+        wav = os.path.join(d, "r.wav")
+        p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "r.ogg"),
+                            "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", wav], stderr=subprocess.PIPE)
+        if p.returncode:
+            return print(f"voice: none (ffmpeg failed: {p.stderr.decode(errors='replace').strip()[:200]})")
+        with open(wav, "rb") as f:
+            data = f.read()
+    r = call(env, "POST", f"/api/voice/{rid}", data, "audio/wav")
+    print(f"voiced id={rid} where={where} ms={ms} bytes={len(data)} pages={r['pages']}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
     ap.add_argument("--re", help="id of the message this answers")
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
+    ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
     a = ap.parse_args()
     env = load_env(a.env)
     for k in ("VOCE_URL", "VOCE_REPLY_TOKEN"):
@@ -82,7 +117,14 @@ def main():
     if a.re:
         body["re"] = a.re
     r = call(env, "POST", "/api/reply", body)
-    print(f"sent id={r['id']} pages={r['pages']}")
+    print(f"sent id={r['id']} pages={r['pages']}", flush=True)
+    if not a.no_voice:
+        try:
+            voice(env, r["id"], text)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"voice: none ({e})")
+        except SystemExit as e:  # the audio POST failed: the text is out all the same
+            print(f"voice: none ({e.code})")
 
 
 if __name__ == "__main__":
