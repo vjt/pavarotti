@@ -6,10 +6,17 @@ cd "$(dirname "$(readlink -f "$0")")"
 [ -f voice.env ] && . ./voice.env
 ${DOCKER:-docker} build --network host -t voice-whisper docker-whisper
 ${DOCKER:-docker} build --network host -t voice-piper docker-piper
+imgs="voice-whisper voice-piper"
+# WHISPER_GPU=vulkan (voice.env): also the GPU whisper image, which bin/stt uses through STT_IMAGE.
+if [ "${WHISPER_GPU:-}" = vulkan ]; then
+  ${DOCKER:-docker} build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debian:trixie-slim \
+    -t voice-whisper-vulkan docker-whisper
+  imgs="$imgs voice-whisper-vulkan"
+fi
 
 # `docker image prune -a` drops every image no container refers to. A created, never-started
 # container per image pins it at zero cost; recreated so it points at the image just built.
-for i in voice-whisper voice-piper; do
+for i in $imgs; do
   ${DOCKER:-docker} rm -f "$i-pin" >/dev/null 2>&1 || true
   ${DOCKER:-docker} create --name "$i-pin" "$i" true >/dev/null
 done
