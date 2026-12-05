@@ -307,6 +307,10 @@ const decode = (buf) => new Promise((ok, ko) => st.ctx.decodeAudioData(buf, ok, 
 
 async function pump() {
   if (!st.ctx || st.speaking || !st.queue.length || st.utt) return;  // never over a sentence being said
+  // Only on a running context, in front: a source started on a suspended one plays whenever the context
+  // runs again, past its guard, where neither barge-in nor «pausa» can stop it. The reply waits in the
+  // queue; the context's `running` and the page's return call here again.
+  if (document.hidden || st.ctx.state !== "running") return resume();
   st.speaking = true;
   vadReset();
   render();
@@ -314,11 +318,12 @@ async function pump() {
   const t0 = performance.now(), me = ++st.playN;
   st.playId = id;
   st.playPeak = -100;
-  let done = false, guard = 0;
+  let done = false, guard = 0, src = null;
   const finish = (how) => {
     if (done) return;
     done = true;
     clearTimeout(guard);
+    if (src) try { src.stop(); } catch { /* not started */ }  // a timeout must not leave it playing
     if (me !== st.playN) return trace(`play ${how} (old)`);
     const barged = st.barged;
     st.barged = false;
@@ -336,8 +341,8 @@ async function pump() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const buf = await decode(await r.arrayBuffer());
     if (me !== st.playN) return finish("dropped");  // «pausa» meanwhile: playN moved on
-    if (st.ctx.state !== "running") resume();
-    const src = st.ctx.createBufferSource();
+    if (document.hidden || st.ctx.state !== "running") { st.queue.unshift({ id, url }); return finish("wait"); }
+    src = st.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(st.ctx.destination);
     src.onended = () => finish("end");
@@ -505,7 +510,10 @@ async function openMic() {
   }
 }
 
+// Never in the background: iOS refuses it there (InvalidStateError), and after such a refusal the next
+// «parla» got a context that said running but gave the microphone no frames until a «pausa» and «parla».
 function resume() {
+  if (document.hidden) return;
   st.ctx.resume().then(() => trace(`ctx resume: ${st.ctx.state}`), (err) => trace(`ctx resume ${err.name}`));
 }
 
@@ -534,8 +542,10 @@ function closeMic() {
 
 setInterval(() => {
   if (!st.on) return;
+  // clock: the context's own time; if it stands still between two lines the context does not render at all
   trace(`lvl floor=${st.floor === null ? "-" : st.floor.toFixed(0)} peak=${st.peak.toFixed(0)} ` +
-        `frames=${st.frames} ctx=${st.ctx ? st.ctx.state : "-"} mic=${micState()} play=${st.speaking ? 1 : 0}`);
+        `frames=${st.frames} ctx=${st.ctx ? st.ctx.state : "-"} clock=${st.ctx ? st.ctx.currentTime.toFixed(1) : "-"} ` +
+        `mic=${micState()} play=${st.speaking ? 1 : 0}`);
   if (st.stream && !st.frames) conv("il microfono non manda niente: pausa e parla", true);
   st.silent = st.stream && st.frames && st.peak <= -99 && !st.speaking ? st.silent + 1 : 0;
   if (st.silent >= 2) { st.silent = 0; checkMic("only zeros", true); }
@@ -571,11 +581,14 @@ function setOn(on, why = "tap") {
       // iOS interrupts a context (the microphone opening, a call): no frames until it runs again
       st.ctx.onstatechange = () => {
         trace(`ctx ${st.ctx.state}`);
-        if (st.on && st.ctx.state !== "running") resume();
+        if (st.ctx.state === "running") pump();  // a reply that waited for it
+        else if (st.on) resume();
       };
     }
     // one session that records and plays (iOS 17+); the microphone would make it so anyway
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch { /* older iOS */ }
+    st.frames = 0;  // the first level line counts this microphone only, not what came before «pausa»
+    st.peak = -100;
     resume();
     wakeLock();
     openMic();
@@ -650,7 +663,7 @@ $("type").onsubmit = (ev) => {
   $("text").value = "";
 };
 // In the background iOS leaves the microphone stuck: «pausa», and back in front a tap on «parla», which
-// iOS needs to open audio again anyway.
+// iOS needs to open audio again anyway. A reply that came meanwhile plays then, as in any «pausa».
 document.addEventListener("visibilitychange", () => {
   trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}`);
   if (document.visibilityState !== "visible") {
@@ -658,6 +671,7 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (es && es.readyState === EventSource.CLOSED) connect();
+  pump();
 });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
