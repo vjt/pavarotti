@@ -103,13 +103,21 @@ function words(e) {
 
 // The conversation stays pinned to its end while the reader is there: a bubble that grows (a transcript
 // arriving) or a rotated screen would otherwise leave the last lines under the bottom edge. Scrolled up to
-// read, it is left alone.
+// read, it is left alone. A turn of the screen moves the scroll position too, and that scroll event comes
+// before the resize: one that comes with a change of the log's size is the layout's, not the reader's,
+// and does not count as scrolling up.
 const log = $("log");
-let atEnd = true;
-log.addEventListener("scroll", () => { atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40; });
-const toEnd = () => { if (atEnd) log.scrollTop = log.scrollHeight; };
+let atEnd = true, box = "";
+const size = () => `${log.clientWidth}x${log.clientHeight}`;
+log.addEventListener("scroll", () => {
+  if (size() !== box) return;  // the layout moved it
+  atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+});
+const toEnd = () => { box = size(); if (atEnd) log.scrollTop = log.scrollHeight; };
 new ResizeObserver(toEnd).observe(log);
 new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, characterData: true });
+// iOS settles the layout of a turned screen in steps, some after the last resize
+window.addEventListener("orientationchange", () => setTimeout(toEnd, 400));
 
 // Shows a message once (it can come from the POST, the event stream and the history), or updates its
 // words (a transcript); true if new.
