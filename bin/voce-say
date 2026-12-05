@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""voce-say — send a reply to the voce page (web/), which shows it and speaks it on the phone.
+"""voce-say — send a reply to an agent's voce page (web/), which shows it and speaks it on the phone.
 
     voce-say < text                  prints `sent id=<id> pages=<n>` as soon as the text is on the
                                      pages (n were open), then synthesizes it with bin/tts and posts
@@ -13,6 +13,8 @@
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
     voce-say --no-voice < text       the text only
+    --agent <id>                     the agent (session) whose page this is: default $VOCE_AGENT, else
+                                     claude
 
 No `sent` line = it did NOT leave, and the exit status is non-zero. A failed voice leaves the text
 shown, and the exit status 0: the reply did go out. Network errors and 5xx are retried
@@ -45,6 +47,7 @@ PAV = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 def call(env, method, path, body=None, ctype="application/json"):
+    path = f"/a/{env['agent']}/api/{path}"
     if body is not None and not isinstance(body, bytes):
         body = json.dumps(body).encode()
     req = urllib.request.Request(
@@ -83,32 +86,34 @@ def voice(env, rid, text):
             return print(f"voice: none (ffmpeg failed: {p.stderr.decode(errors='replace').strip()[:200]})")
         with open(wav, "rb") as f:
             data = f.read()
-    r = call(env, "POST", f"/api/voice/{rid}", data, "audio/wav")
+    r = call(env, "POST", f"voice/{rid}", data, "audio/wav")
     print(f"voiced id={rid} where={where} ms={ms} bytes={len(data)} pages={r['pages']}")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
+    ap.add_argument("--agent", default=os.environ.get("VOCE_AGENT") or "claude")
     ap.add_argument("--re", help="id of the message this answers")
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
     a = ap.parse_args()
     env = load_env(a.env)
+    env["agent"] = a.agent
     for k in ("VOCE_URL", "VOCE_REPLY_TOKEN"):
         if not env.get(k):
             sys.exit(f"voce-say: {k} missing in {a.env}")
 
     if a.pending:
-        for e in call(env, "GET", "/api/history")["entries"]:
+        for e in call(env, "GET", "history")["entries"]:
             if e["who"] == "user" and not e.get("answered") and e.get("text"):
                 print(f"MSG {e['id']} {json.dumps(e['text'], ensure_ascii=False)}")
         return
 
     text = sys.stdin.read().strip()
     if a.heard:
-        r = call(env, "POST", "/api/heard", {"id": a.heard, "text": text})
+        r = call(env, "POST", "heard", {"id": a.heard, "text": text})
         print(f"heard id={r['id']} pages={r['pages']}")
         return
     if not text:
@@ -116,7 +121,7 @@ def main():
     body = {"text": text}
     if a.re:
         body["re"] = a.re
-    r = call(env, "POST", "/api/reply", body)
+    r = call(env, "POST", "reply", body)
     print(f"sent id={r['id']} pages={r['pages']}", flush=True)
     if not a.no_voice:
         try:
