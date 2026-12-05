@@ -34,7 +34,7 @@ Under /a/<id>/:
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
                                  what), its running and just finished subagents, the models it may be
-                                 switched to, the subscription's budget {at, level, lines, week?, today?} → the pages (event
+                                 switched to, the subscription's budget {at, level, lines, week?, today?, chart?} → the pages (event
                                  `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
@@ -214,6 +214,16 @@ def subscription(obj):
     return sub if ok else None
 
 
+def chart_ok(c):
+    """The budget's week drawn: reset an epoch, hourly the percents of the week's hours so far (null for an hour
+    without a sample), line the budget line at the week's start and at the reset."""
+    def pct(x):
+        return type(x) in (int, float) and abs(x) <= 1000  # NaN fails the bound
+    return (type(c["reset"]) is int and c["reset"] > 0 and isinstance(c["hourly"], list) and len(c["hourly"]) <= 170
+            and all(x is None or pct(x) for x in c["hourly"])
+            and isinstance(c["line"], list) and len(c["line"]) == 2 and all(pct(x) for x in c["line"]))
+
+
 def state_ok(st):
     """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
     used, window, model, busy."""
@@ -234,7 +244,8 @@ def state_ok(st):
                      and len(st["budget"]["lines"]) <= 6 and all(isinstance(x, str) for x in st["budget"]["lines"])
                      # week {pct, line}, today {spent, budget}: numbers, percents of the week (NaN fails the bound)
                      and all(type(x) in (int, float) and abs(x) <= 1000
-                             for k in ("week", "today") for x in (st["budget"].get(k) or {}).values()))
+                             for k in ("week", "today") for x in (st["budget"].get(k) or {}).values())
+                     and (st["budget"].get("chart") is None or chart_ok(st["budget"]["chart"])))
                 and len(json.dumps(st)) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False

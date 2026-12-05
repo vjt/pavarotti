@@ -868,6 +868,7 @@ let pop = null, popTick = null;
 function openPop(kind) {
   pop = kind;
   $("pop").replaceChildren(...(kind === "state" ? stateLines() : modelChoice()));
+  $("pop").className = kind;
   $("pop").hidden = false;
   clearInterval(popTick);
   if (kind === "state") popTick = setInterval(() => openPop("state"), 1000);
@@ -875,21 +876,120 @@ function openPop(kind) {
 function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
 const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 
+// The state, in blocks: what the session does (the verb of Claude Code's spinner, read from its pane), its context
+// (a dot in the bar's colour), its subagents (one block each, running then finished), the subscription's budget.
 function stateLines() {
   const s = sess, out = [];
-  out.push(para(s.work ? `al lavoro da ${ago(s.work.since)}` : s.busy ? "al lavoro" : "in attesa"));
-  if (s.work && s.work.what) out.push(para(s.work.what, true));
-  out.push(para(`contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
-  const subs = s.subs || [];
-  if (subs.length) out.push(para(subs.length === 1 ? "1 subagente:" : `${subs.length} subagenti:`));
-  for (const a of subs) {
-    out.push(para(a.desc));
-    out.push(para(`${a.model} · da ${ago(a.start)}${a.tool ? ` · ${a.tool} ${ago(a.last)} fa` : ""}`, true));
+  out.push(para(s.work || s.busy ? ["⚙️ lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`]
+    .filter(Boolean).join(" · ") : "💤 in attesa"));
+  const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
+  out.push(para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
+  const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
+  if (subs.length || done.length) {
+    const box = document.createElement("section");
+    box.append(para(`subagenti: ${[subs.length && `${subs.length} al lavoro`,
+                                   done.length && `${done.length} ${done.length === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
+    for (const a of subs) box.append(subBlock(a.desc, `${a.model} · da ${ago(a.start)}${a.tool ? ` · ${a.tool} ${ago(a.last)} fa` : ""}`));
+    for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
+    out.push(box);
   }
-  for (const a of (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600)) out.push(para(`${a.desc} · finito ${ago(a.at)} fa`, true));
-  // the subscription's budget, as claude-tgbot's /bolletta words it, from its newest sample (every 10 min)
-  if (s.budget) out.push(...s.budget.lines.map((l) => para(l)), para(`bolletta di ${ago(s.budget.at)} fa`, true));
+  if (s.budget) out.push(budgetBlock(s.budget));
   return out;
+}
+function subBlock(desc, what, done) {
+  const d = document.createElement("div");
+  d.className = done ? "sub done" : "sub";
+  d.append(para(desc, done), para(what, true));
+  return d;
+}
+
+// The subscription's budget, as claude-tgbot's /bolletta words it, from its newest sample (every 10 min). With the
+// week drawn (chart, from usage.py): its numbers over the chart, the reset under it, and the lines after the week's
+// (the first, which the chart replaces): today's, the warning, Anthropic's status.
+function budgetBlock(b) {
+  const box = document.createElement("section");
+  let lines = b.lines;
+  if (b.chart && b.week) {
+    const key = document.createElement("p");
+    key.className = "key";
+    const k = (cls) => { const i = document.createElement("i"); i.className = `k ${cls}`; return i; };
+    key.append(k("spent"), `settimana ${Math.round(b.week.pct)}% · `, k("ceil"), `linea ${Math.round(b.week.line)}%`);
+    box.append(key);
+    lines = lines.slice(1);
+  }
+  if (b.chart) box.append(weekChart(b.chart, b.at), para(`reset ${resetWhen(b.chart.reset)}`, true));
+  box.append(...lines.map((l) => para(l)), para(`bolletta di ${ago(b.at)} fa`, true));
+  return box;
+}
+
+const DAYS = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
+const two = (n) => String(n).padStart(2, "0");
+// "mer 15:00, tra 3g 22h", on the phone's clock, as usage.py words it
+function resetWhen(t) {
+  const d = new Date(t * 1000), left = Math.max(0, Math.floor(t - Date.now() / 1000));
+  const g = Math.floor(left / 86400), h = Math.floor((left % 86400) / 3600), m = Math.floor((left % 3600) / 60);
+  return `${DAYS[d.getDay()]} ${two(d.getHours())}:${two(d.getMinutes())}, tra ${g ? `${g}g ${h}h` : h ? `${h}h${two(m)}m` : `${m}m`}`;
+}
+
+// The week drawn, 0-100%: spent (solid, the newest sample of each hour, the last at `at`) against the budget line
+// (dashed), the phone's midnights marked. The week starts at 0; an hour without a sample (the bridge was down, or
+// had not kept the week) is bridged by a dotted stretch, never drawn as measured.
+function svgEl(tag, attrs, parent) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  if (parent) parent.append(e);
+  return e;
+}
+function weekChart(c, at) {
+  const HOURS = 168, W = 300, H = 100, L = 2, R = 268, T = 6, B = 84, start = c.reset - HOURS * 3600;
+  const x = (h) => (L + ((R - L) * Math.min(HOURS, Math.max(0, h))) / HOURS).toFixed(1);
+  const y = (p) => (B - ((B - T) * Math.min(100, Math.max(0, p))) / 100).toFixed(1);
+  const hr = (t) => (t - start) / 3600;
+  const g = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "la settimana: spesa e linea" });
+  for (const p of [0, 50, 100]) {
+    svgEl("line", { x1: x(0), x2: x(HOURS), y1: y(p), y2: y(p), class: "grid" }, g);
+    svgEl("text", { x: R + 4, y: Number(y(p)) + 3, class: "lab" }, g).textContent = p ? `${p}%` : "0";
+  }
+  const midnights = [], d = new Date(start * 1000);
+  d.setHours(24, 0, 0, 0);  // the first midnight after the start, then one a day (a DST day too)
+  for (; d.getTime() / 1000 < c.reset; d.setDate(d.getDate() + 1)) midnights.push(d.getTime() / 1000);
+  const edges = [start, ...midnights, c.reset];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    if (i) svgEl("line", { x1: x(hr(edges[i])), x2: x(hr(edges[i])), y1: y(100), y2: y(0), class: "grid" }, g);
+    const a = Number(x(hr(edges[i]))), b = Number(x(hr(edges[i + 1])));
+    if (b - a >= 22) {  // a day's name where it fits: not on the week's first and last few hours
+      svgEl("text", { x: ((a + b) / 2).toFixed(1), y: H - 4, class: "lab mid" }, g).textContent = DAYS[new Date(edges[i] * 1000).getDay()];
+    }
+  }
+  // the budget line: an anchored one (usage.py's ceiling) may start below 0 mid-week, from where it crosses 0
+  let [h0, v0] = [0, c.line[0]];
+  const [h1, v1] = [HOURS, c.line[1]];
+  if (v0 < 0 && v1 > v0) [h0, v0] = [(HOURS * -v0) / (v1 - v0), 0];
+  svgEl("line", { x1: x(h0), y1: y(v0), x2: x(h1), y2: y(v1), class: "ceil" }, g);
+  // spent: runs of consecutive hours, the stretches between them dotted
+  const now = hr(at), runs = [];
+  let prev = { h: 0, p: 0, i: -1 }, run = [prev];
+  c.hourly.forEach((p, i) => {
+    if (p === null) return;
+    const pt = { h: Math.min(i + 1, now), p, i };
+    if (i - prev.i > 1) {
+      if (run.length > 1) runs.push(run);
+      svgEl("line", { x1: x(prev.h), y1: y(prev.p), x2: x(pt.h), y2: y(pt.p), class: "gap" }, g);
+      run = [pt];
+    } else run.push(pt);
+    prev = pt;
+  });
+  if (run.length > 1) runs.push(run);
+  for (const r of runs) {
+    const pts = r.map((q) => `${x(q.h)},${y(q.p)}`).join(" ");
+    svgEl("polygon", { points: `${x(r[0].h)},${y(0)} ${pts} ${x(r[r.length - 1].h)},${y(0)}`, class: "area" }, g);
+    svgEl("polyline", { points: pts, class: "spent" }, g);
+  }
+  if (prev.i >= 0) {  // now: where the week is, and where the line is
+    svgEl("circle", { cx: x(prev.h), cy: y(c.line[0] + ((c.line[1] - c.line[0]) * prev.h) / HOURS), r: 2.5, class: "dot ceil" }, g);
+    svgEl("circle", { cx: x(prev.h), cy: y(prev.p), r: 3, class: "dot spent" }, g);
+  }
+  return g;
 }
 
 function modelChoice() {
