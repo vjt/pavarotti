@@ -3,8 +3,8 @@
 
 The phone records and plays; transcription and synthesis happen on the host, outside this server, which
 only moves files and text, with the standard library alone, Web Push aside. Each agent (a session) has its
-own page, cookie, history, inbox and audio, all under /a/<id>/; one agent's page or token never reaches
-another's.
+own page, history, inbox and audio, all under /a/<id>/. A user's token opens the agents of that user's list,
+and no other: one page can switch among them.
 Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
@@ -22,7 +22,9 @@ Under /a/<id>/:
                                  <name>.json {id, time, text, file: "<name>.<ext>", filename, size} in the inbox
                                  → 202 {id}; GET api/file/<name>.<ext> gives it back
     POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
-    GET  api/events              Server-Sent Events to the agent's open pages: messages and their state.
+    GET  api/events              Server-Sent Events to the agent's open pages: messages and their state;
+                                 and `peer` {id, busy, last} for each other agent the user opens: whether
+                                 its session works, the time of its newest reply (the page's unread dot).
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
@@ -30,7 +32,9 @@ Under /a/<id>/:
                                  files/ as the page's → the pages (an image shown, anything else a card)
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
-    GET  api/history             the last messages, for a reloaded page or a session that lost its own
+    GET  api/history             the last messages, for a reloaded page or a session that lost its own;
+                                 for a page, also `agents` [{id, title, icon, busy, last}]: those its user
+                                 opens, this one included (the page's switcher)
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
                                  what), its running and just finished subagents, the models it may be
@@ -44,18 +48,23 @@ Under /a/<id>/:
     POST api/trace  {ev}         the page's microphone and playback events, to the log
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
-                                 kept in push.json. A reply that comes while no page of the agent has its
-                                 event stream open (a page closes it when hidden) is pushed to each one,
-                                 {title, body}, and the service worker shows it. 404/410 drops it
+                                 kept in push.json. A reply that comes while no page shows the agent with
+                                 its event stream open (a page closes it when hidden; one showing another
+                                 agent only peeks) is pushed to each one, {title, body, agent}, and the
+                                 service worker shows it. 404/410 drops it
     icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
                                  (bin/voce-agent icon): index.html and the manifest name them only then
 
-/ redirects to the first agent. Agents are $VOCE_DATA/agents.json, {"agents": [{id, title,
-token_sha256}]}, written by bin/voce-agent and re-read when it changes; each one's data is in
-$VOCE_DATA/<id>/.
+/ redirects to the first agent. Agents and users are $VOCE_DATA/agents.json, {"agents": [{id, title}],
+"users": [{id, token_sha256, agents: [<agent id>...]}]}, written by bin/voce-agent and re-read when it
+changes; each agent's data is in $VOCE_DATA/<id>/. In a file from before users, an agent's own
+token_sha256 is a user who opens that agent alone.
 
-Auth: the page link carries ?t=<token>, which becomes a cookie voce_<id> with Path=/a/<id>/; the API
-wants that cookie, whose SHA-256 must be the agent's. The reply side wants `Authorization: Bearer
+Auth: the page link /a/<id>/?t=<token> carries a user's token once. If that user opens agent <id>, it becomes
+a cookie voce_<id> with Path=/a/<id>/, and, for a user who opens more than one agent, a cookie voce with
+Path=/a/ too, which the page's requests to its other agents carry. Every request under /a/<id>/ that needs
+a page's auth wants one of those two cookies, of a user whose list has <id>: checked here, on each request,
+never only in the page. The reply side wants `Authorization: Bearer
 <VOCE_REPLY_TOKEN>` (one for every agent: the sessions run on the host) from an address in
 VOCE_REPLY_FROM. Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade
 NAT, which some VPNs hand out: not routed on the Internet either).
@@ -119,7 +128,8 @@ PAGE = {  # under /a/<id>/; index.html gets the agent's title and its own CSP
     "rnnoise/rnnoise.wasm": ("rnnoise/rnnoise.wasm", "application/wasm"),
     "rnnoise/rnnoise_simd.wasm": ("rnnoise/rnnoise_simd.wasm", "application/wasm"),
 }
-AGENT_PATH = re.compile(r"/a/([a-z][a-z0-9-]{0,31})(/.*)?")
+AGENT_ID = r"[a-z][a-z0-9-]{0,31}"
+AGENT_PATH = re.compile(rf"/a/({AGENT_ID})(/.*)?")
 # wasm-unsafe-eval: the noise filter compiles its WebAssembly (served from here) in the page's worklet
 # blob: the thumbnail of a file waiting to be sent (URL.createObjectURL), refused without it
 CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
@@ -275,6 +285,7 @@ class Hub:
 
     def __init__(self, data, keep):
         self.data = data
+        self.id = os.path.basename(data)
         self.inbox = os.path.join(data, "inbox")
         self.history_file = os.path.join(data, "history.json")
         self.keep = keep
@@ -285,6 +296,10 @@ class Hub:
             os.makedirs(d, exist_ok=True)
         self.lock = threading.Lock()
         self.pages = set()
+        # the event streams of pages showing another agent of the same user: they get this one's `peer` only, and do
+        # not count as pages (a reply is pushed to the phone while nobody has this agent in front)
+        self.peeks = set()
+        self.told = None  # the last `peer` sent to them
         self.waiting = {}  # inbox path → message id
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
@@ -295,12 +310,33 @@ class Hub:
                 self.history = json.load(f)
         except FileNotFoundError:
             self.history = []
+        self.last = next((e["time"] for e in reversed(self.history) if e["who"] == "claude"), None)  # newest reply
         threading.Thread(target=self._watch_inbox, daemon=True).start()
 
     def _broadcast(self, event, obj):
         data = f"event: {event}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
         for q in self.pages:
             q.put(data)
+
+    def peer(self):
+        """What a page showing another agent knows of this one: whether it works, the time of its newest reply."""
+        return {"id": self.id, "busy": bool((self.state or {}).get("busy")), "last": self.last}
+
+    def _tell_peeks(self, reply=False):
+        p = self.peer()
+        if reply or p != self.told:  # the watcher posts its state every minute: told only when it changes
+            self.told = p
+            for q in self.peeks:
+                q.put(f"event: peer\ndata: {json.dumps(p)}\n\n".encode())
+
+    def peek(self, q):
+        with self.lock:
+            self.peeks.add(q)
+            q.put(f"event: peer\ndata: {json.dumps(self.peer())}\n\n".encode())
+
+    def unpeek(self, q):
+        with self.lock:
+            self.peeks.discard(q)
 
     def _save(self):
         self.history = self.history[-self.keep:]
@@ -394,6 +430,7 @@ class Hub:
         with self.lock:
             self.state = state
             self._broadcast("agent", state)
+            self._tell_peeks()
             return len(self.pages)
 
     def reply(self, text, re, kept=None):
@@ -413,6 +450,8 @@ class Hub:
             self._broadcast("msg", entry)
             for mid in answered:
                 self._broadcast("status", {"id": mid, "state": "risposta"})
+            self.last = entry["time"]
+            self._tell_peeks(reply=True)
             return entry, len(self.pages)
 
     def subscribe(self, sub, keep=True):
@@ -452,16 +491,17 @@ class Hub:
 
 
 class Agents:
-    """agents.json, re-read when it changes (checked at most every 2 s), and one Hub per agent."""
+    """agents.json, re-read when it changes (checked at most every 2 s): the agents, the users and the agents each
+    one opens; and one Hub per agent."""
 
     def __init__(self, data, keep):
         self.data, self.keep = data, keep
         self.file = os.path.join(data, "agents.json")
         self.lock = threading.Lock()
-        self.list, self.stamp, self.checked = [], None, 0.0
+        self.list, self.users, self.stamp, self.checked = [], [], None, 0.0
         self.hubs = {}
         self.get(None)
-        log(f"agents: {', '.join(a['id'] for a in self.list) or 'none'}")
+        log(f"agents: {', '.join(a['id'] for a in self.list) or 'none'}; users: {len(self.users)}")
 
     def _load(self):
         if time.monotonic() - self.checked < 2:
@@ -471,12 +511,18 @@ class Agents:
             stamp = os.stat(self.file).st_mtime_ns
             if stamp != self.stamp:
                 with open(self.file, encoding="utf-8") as f:
-                    agents = json.load(f)["agents"]
-                self.list = [a for a in agents if AGENT_PATH.fullmatch(f"/a/{a['id']}")
-                             and re.fullmatch(r"[0-9a-f]{64}", a.get("token_sha256", ""))]
-                self.stamp = stamp
+                    data = json.load(f)
+                agents = [a for a in data["agents"] if re.fullmatch(AGENT_ID, a["id"])]
+                ids = {a["id"] for a in agents}
+                # a file from before users: an agent's own token opens that agent alone
+                users = data.get("users", []) + [{"id": a["id"], "token_sha256": a["token_sha256"], "agents": [a["id"]]}
+                                                 for a in agents if "token_sha256" in a]
+                self.users = [{"id": u["id"], "token_sha256": u["token_sha256"], "agents": [x for x in u["agents"] if x in ids]}
+                              for u in users if isinstance(u["token_sha256"], str)
+                              and re.fullmatch(r"[0-9a-f]{64}", u["token_sha256"]) and isinstance(u["agents"], list)]
+                self.list, self.stamp = agents, stamp
         except FileNotFoundError:
-            self.list, self.stamp = [], None
+            self.list, self.users, self.stamp = [], [], None
         except (OSError, ValueError, KeyError, TypeError) as e:
             log(f"agents.json not loaded, keeping the previous list: {e}")
 
@@ -484,6 +530,18 @@ class Agents:
         with self.lock:
             self._load()
             return next((a for a in self.list if a["id"] == aid), None)
+
+    def all(self):
+        with self.lock:
+            self._load()
+            return list(self.list)
+
+    def user(self, token):
+        """The user whose token this is, with the agents it opens; None for no user's."""
+        h = hashlib.sha256(token.encode()).hexdigest()
+        with self.lock:
+            self._load()
+            return next((u for u in self.users if hmac.compare_digest(h, u["token_sha256"])), None)
 
     def first(self):
         with self.lock:
@@ -518,7 +576,8 @@ class Push:
 
     def send(self, hub, title, text):
         if hub.subs:
-            body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…"}
+            body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…",
+                    "agent": hub.id}  # a tap opens that agent, also in a page whose own agent is another
             threading.Thread(target=self._send, args=(hub, json.dumps(body, ensure_ascii=False).encode()),
                              daemon=True).start()
 
@@ -635,18 +694,29 @@ class Handler(BaseHTTPRequestHandler):
     def peer(self):
         return ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
 
-    @staticmethod
-    def token_ok(agent, token):
-        return bool(token) and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), agent["token_sha256"])
-
-    def cookie_ok(self, agent):
+    def users(self, agent):
+        """The users whose tokens this request carries, as the page's own cookie voce_<id> or as voce (a user of several
+        agents), and whose list has this agent. Every page route checks it, on every request."""
         c = SimpleCookie()
         try:
             c.load(self.headers.get("Cookie", ""))
         except Exception:
-            return False
-        name = f"voce_{agent['id']}"
-        return name in c and self.token_ok(agent, c[name].value)
+            return []
+        found = []
+        for name in (f"voce_{agent['id']}", "voce"):
+            u = self.server.agents.user(c[name].value) if name in c and c[name].value else None
+            if u and agent["id"] in u["agents"]:
+                found.append(u)
+        return found
+
+    def cookie_ok(self, agent):
+        return bool(self.users(agent))
+
+    def opens(self, agent):
+        """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
+        the agents its event stream peeks at. A user of one agent gets that one alone."""
+        ids = {x for u in self.users(agent) for x in u["agents"]}
+        return [a for a in self.server.agents.all() if a["id"] in ids]
 
     def reply_ok(self):
         auth = self.headers.get("Authorization", "")
@@ -760,8 +830,10 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "api/history":
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
+            hubs = [(a, self.server.agents.hub(a["id"])) for a in self.opens(agent)]  # none for the reply side
+            agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer()} for a, h in hubs]
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
-                                   "state": hub.state, "entries": hub.snapshot()})
+                                   "state": hub.state, "entries": hub.snapshot(), "agents": agents})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -920,9 +992,11 @@ class Handler(BaseHTTPRequestHandler):
         name, ctype = PAGE[rest]
         headers = []
         token = parse_qs(urlsplit(self.path).query).get("t", [""])[0]
-        if token and self.token_ok(agent, token):
-            headers.append(("Set-Cookie", f"voce_{agent['id']}={token}; Path=/a/{agent['id']}/; Max-Age=31536000; "
-                                          "HttpOnly; Secure; SameSite=Strict"))
+        user = self.server.agents.user(token) if token else None
+        if user and agent["id"] in user["agents"]:
+            # the page's own agent; and every agent of a user who opens several: the page switches among them
+            for cookie, path in [(f"voce_{agent['id']}", f"/a/{agent['id']}/")] + ([("voce", "/a/")] if len(user["agents"]) > 1 else []):
+                headers.append(("Set-Cookie", f"{cookie}={token}; Path={path}; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict"))
         with open(os.path.join(HERE, name), "rb") as f:
             body = f.read()
         if name == "index.html":
@@ -949,6 +1023,10 @@ class Handler(BaseHTTPRequestHandler):
         q = hub.join()
         if q is None:
             return self.fail(503, "too many pages")
+        # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
+        others = [self.server.agents.hub(a["id"]) for a in self.opens(agent) if a["id"] != agent["id"]]
+        for h in others:
+            h.peek(q)
         hub.mark("wake", WAKE_EVERY)
         self.close_connection = True
         t0 = time.monotonic()
@@ -981,6 +1059,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             hub.leave(q)
+            for h in others:
+                h.unpeek(q)
             log(f"{self.client_address[0]} {agent['id']} events end after {time.monotonic() - t0:.1f} s")
 
     def chunk(self, data):

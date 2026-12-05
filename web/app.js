@@ -21,6 +21,10 @@
 //
 // «muto» leaves the microphone open and throws away what it hears: no utterance, no barge-in, nothing sent, and the
 // replies play as while listening. Closing it, as «pausa» does, lets iOS ask for it again from a minute later.
+//
+// One page, several agents: a tap on the name lists the other agents its link opens (the server's list: a link that
+// opens one agent gets no list), and a tap on one switches the page to it in place. Only the agent in front gets
+// what the microphone hears and speaks its replies; the others show a dot when they reply, and push as usual.
 
 // Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
 // floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
@@ -49,6 +53,12 @@ const RATE = 16000;          // what is sent
 const LEVEL_EVERY_MS = 5000; // a level line in the trace, while on: shows whether the microphone still hears
 
 const $ = (id) => document.getElementById(id);
+// The agent in front: at first the page's own (its address, /a/<id>/), then the one picked from the list. Every
+// request goes under its path, with the cookie that opens it.
+const home = location.pathname.split("/")[2];
+let cur = { id: home, title: $("title").textContent, icon: Boolean($("avatar")) };
+let agents = [];  // [{id, title, icon, busy, last}]: the agents this page's link opens, from api/history
+const at = (p, a = cur.id) => `/a/${a}/${p}`;
 // Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
 // api/file (a FILE line); 50 MB at most, the server's cap. Of the files, the page shows as pictures those the
 // server stored as one (it names them by their bytes); the others are cards.
@@ -96,7 +106,7 @@ const msgs = new Map();  // id → {e, el, state}
 const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, risposta: 3 };
 
 function trace(ev) {
-  fetch("api/trace", {
+  fetch(at("api/trace"), {
     method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
     body: JSON.stringify({ ev: `${(performance.now() / 1000).toFixed(2)} ${ev}` }),
   }).catch(() => {});
@@ -187,7 +197,7 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
-    const pic = e.image ? `api/image/${e.image}` : e.file && PICTURE.test(e.file) ? `api/file/${e.file}` : null;
+    const pic = e.image ? at(`api/image/${e.image}`) : e.file && PICTURE.test(e.file) ? at(`api/file/${e.file}`) : null;
     if (pic) {
       const img = document.createElement("img");
       img.src = pic;
@@ -209,6 +219,7 @@ function upsert(e, state) {
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
+  if (e.who === "claude") saw(cur.id, e.time);  // shown: the agent in front has nothing unread
   // the log follows (toEnd) while the reader is at its end, or when the message is the reader's own
   if (isNew && e.who === "user") atEnd = true;
   else if (isNew && !atEnd) $("down").classList.add("new");
@@ -227,8 +238,12 @@ function failed(label, retry) {
 
 function unauthorized() { conv("serve il link con la chiave", true); }
 
+// To the agent in front when called: an answer that comes after a switch is that agent's, in its history, and never
+// shown here (gone: no bubble, no retry, which would go to the agent now in front).
 async function post(path, ctype, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": ctype }, body });
+  const a = cur.id;
+  const r = await fetch(at(path, a), { method: "POST", headers: { "Content-Type": ctype }, body });
+  if (a !== cur.id) throw Object.assign(new Error(`${r.status} after the switch`), { quiet: true, gone: true });
   if (r.status === 401) { unauthorized(); throw Object.assign(new Error("chiave"), { quiet: true }); }
   if (r.status === 413) throw new Error("troppo grande, al massimo 50 MB");
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -244,6 +259,7 @@ async function send(text) {
     upsert(await post("api/say", "application/json", JSON.stringify({ text })), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
+    if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
     failed(text, () => send(text));
   }
@@ -259,6 +275,7 @@ async function sendFile(f, text) {
                       f.type || "application/octet-stream", f), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
+    if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
     failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text));
   }
@@ -305,7 +322,7 @@ async function openFile(e) {
   try {
     let f = fetched.get(e.file);
     if (!f) {
-      const r = await fetch(`api/file/${e.file}`);
+      const r = await fetch(at(`api/file/${e.file}`));
       if (r.status === 401) return unauthorized();
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const blob = await r.blob();
@@ -330,25 +347,30 @@ async function openFile(e) {
 
 async function sendAudio(wav, ms, q) {
   conv("invio…");
-  const t0 = performance.now();
+  const t0 = performance.now(), a = cur.id;
   try {
     const e = await post(`api/audio?${q}`, "audio/wav", wav);
     trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
     upsert(e, "inviato");
     if (!msgs.get(e.id).e.heard) conv("trascrivo…");
   } catch (err) {
-    trace(`upload fail ${err.message} bytes=${wav.size} ms=${Math.round(performance.now() - t0)}`);
+    trace(`upload fail ${err.message} bytes=${wav.size} ms=${Math.round(performance.now() - t0)}${err.gone ? ` to=${a}` : ""}`);
+    if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
     failed("(voce)", () => sendAudio(wav, ms, q));
   }
 }
 
 async function load() {
+  const a = cur.id;
   try {
-    const r = await fetch("api/history");
+    const r = await fetch(at("api/history"));
+    if (a !== cur.id) return;  // switched meanwhile: that agent loads its own
     if (r.status === 401) return unauthorized();
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = await r.json();
+    if (a !== cur.id) return;
+    if (h.agents) showAgents(h.agents);
     if (h.state) showState(h.state);
     for (const e of h.entries) {
       upsert(e);
@@ -357,7 +379,7 @@ async function load() {
     st.loaded = true;
     if (st.bad) conv("");
   } catch (err) {
-    conv(`storia: ${err.message}`, true);
+    if (a === cur.id) conv(`storia: ${err.message}`, true);
   }
 }
 
@@ -368,7 +390,10 @@ async function load() {
 let es = null;
 function connect() {
   if (document.hidden) return;  // the return to the front connects
-  es = new EventSource("api/events");
+  const a = cur.id, me = new EventSource(at("api/events"));
+  es = me;
+  // the user's other agents: busy, and the time of their newest reply (the dot)
+  es.addEventListener("peer", (ev) => peer(JSON.parse(ev.data)));
   es.addEventListener("msg", (ev) => {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") conv("risposta");
@@ -399,12 +424,13 @@ function connect() {
   });
   es.onopen = () => { if (st.bad) conv(""); load(); };  // fills in what came while disconnected
   es.onerror = async () => {
-    if (es.readyState !== EventSource.CLOSED) return conv("riconnessione…", true);
+    if (me.readyState !== EventSource.CLOSED) return conv("riconnessione…", true);
     // closed for good: the server said no, or it is down
-    const r = await fetch("api/history").catch(() => null);
+    const r = await fetch(at("api/history", a)).catch(() => null);
+    if (a !== cur.id) return;  // switched meanwhile: the new agent has its own stream
     if (r && r.status === 401) return unauthorized();  // no use retrying without the key
     conv("collegamento perso", true);
-    setTimeout(connect, 5000);
+    setTimeout(() => { if (es === me) connect(); }, 5000);
   };
 }
 
@@ -414,7 +440,7 @@ function enqueue(id, url) {
   if (st.played.has(id)) return;
   st.played.add(id);
   if (!st.ctx) return;  // before the first «parla» the replies are only shown; in pausa they play too:
-  st.queue.push({ id, url });  // «pausa» stops what plays then, not the answer to what was just said
+  st.queue.push({ id, url: at(url) });  // «pausa» stops what plays then, not the answer to what was just said
   pump();
 }
 
@@ -484,7 +510,8 @@ async function pump() {
 
 // A new message from the page stops the reply at once, playing or on its way, and the rest of the queue with it
 // (the talk moved on); a reply that played keeps its text, marked. why: barge (talked over it), typed, file,
-// utterance (one heard as words, barge-in or not). Replies that come after it play as usual.
+// utterance (one heard as words, barge-in or not), switch (another agent in front). Replies that come after it play
+// as usual.
 function stopReply(why) {
   if (st.queue.length) trace(`queue dropped ${why} n=${st.queue.length}`);
   st.queue = [];
@@ -867,7 +894,7 @@ function para(text, dim) {
 let pop = null, popTick = null;
 function openPop(kind) {
   pop = kind;
-  $("pop").replaceChildren(...(kind === "state" ? stateLines() : modelChoice()));
+  $("pop").replaceChildren(...(kind === "state" ? stateLines() : kind === "agents" ? agentChoice() : modelChoice()));
   $("pop").className = kind;
   $("pop").hidden = false;
   clearInterval(popTick);
@@ -1006,7 +1033,7 @@ function modelChoice() {
 // and answers with an event `model`. The header's model is the last reply's: it changes with the next one.
 async function setModel(name) {
   closePop();
-  const r = await fetch("api/model", { method: "POST", headers: { "Content-Type": "application/json" },
+  const r = await fetch(at("api/model"), { method: "POST", headers: { "Content-Type": "application/json" },
                                        body: JSON.stringify({ name }) }).catch(() => null);
   trace(`model ${name} ${r ? r.status : "fail"}`);
   if (r && r.status === 202) conv(`modello ${name} chiesto`);
@@ -1027,6 +1054,101 @@ function modelDone(m) {
   else conv(`modello ${m.name}: ${MODEL_SAYS[m.result] || m.result}`, true);
 }
 
+// ---- the agents: a tap on the name lists the others this page's link opens; a tap on one puts it in front
+
+// seen: agent → the time of its newest reply shown on this page (kept by this browser); an agent whose newest reply
+// is later has a dot, in the list and by the name. An agent met for the first time starts as seen.
+let seen = {};
+try { seen = JSON.parse(localStorage.getItem("voce-seen")) || {}; } catch { /* no storage: dots for this page only */ }
+function saw(id, t) {
+  if (typeof t !== "string" || (seen[id] || "") >= t) return;
+  seen[id] = t;
+  try { localStorage.setItem("voce-seen", JSON.stringify(seen)); } catch { /* for this page only */ }
+}
+const isUnread = (a) => a.id !== cur.id && Boolean(a.last) && a.last > (seen[a.id] || "");
+const others = () => agents.filter((a) => a.id !== cur.id);
+
+function showAgents(list) {
+  agents = list;
+  const met = agents.filter((a) => seen[a.id] === undefined);
+  for (const a of met) seen[a.id] = a.last || "";
+  if (met.length) try { localStorage.setItem("voce-seen", JSON.stringify(seen)); } catch { /* for this page only */ }
+  renderAgents();
+}
+// the name is dotted (it can be switched) only when the link opens another agent, as the model's
+function renderAgents() {
+  $("title").classList.toggle("pick", others().length > 0);
+  $("unread").hidden = !others().some(isUnread);
+  if (pop === "agents") openPop("agents");
+}
+function peer(p) {
+  const a = agents.find((x) => x.id === p.id);
+  if (a) { Object.assign(a, p); renderAgents(); }
+}
+function agentChoice() {
+  return others().map((a) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "agent";
+    if (a.icon) b.append(Object.assign(document.createElement("img"), { src: at("icon-180.png", a.id), alt: "" }));
+    b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
+             Object.assign(document.createElement("small"), { textContent: a.busy ? "⚙️" : "💤", title: a.busy ? "al lavoro" : "in attesa" }));
+    if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
+    b.onclick = () => switchTo(a.id);
+    return b;
+  });
+}
+function pickAgent() { if (others().length) togglePop("agents"); }
+$("title").onclick = $("unread").onclick = pickAgent;
+if ($("avatar")) $("avatar").onclick = pickAgent;
+
+// The header shows the agent in front: its name, its avatar, the page's title.
+function showAgent() {
+  $("title").textContent = cur.title;
+  document.title = `Voce · ${cur.title}`;
+  let img = $("avatar");
+  if (cur.icon && !img) {
+    img = Object.assign(document.createElement("img"), { id: "avatar", alt: "", onclick: pickAgent });
+    document.querySelector("header").prepend(img);
+  }
+  if (img) {
+    img.hidden = !cur.icon;
+    if (cur.icon) img.src = at("icon-180.png");
+  }
+}
+
+// Another agent in front, in place. What is being said goes to the agent it was said to, and its answer stays in that
+// agent's history; the reply playing or on its way stops, the queue goes. The microphone stays as it is: from now on
+// what it hears goes to the new agent, whose history, state and stream replace the old one's.
+function switchTo(id) {
+  closePop();
+  const a = agents.find((x) => x.id === id);
+  if (!a || id === cur.id) return;
+  trace(`switch to=${id}`);
+  const u = st.utt;
+  st.utt = null;
+  if (u && !u.barge && st.ctx) uttSend(u, st.ctx.sampleRate, "switch");
+  vadReset();
+  stopReply("switch");
+  if (es) { es.close(); es = null; }
+  cur = a;
+  try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }
+  showAgent();
+  msgs.clear();
+  log.replaceChildren();
+  atEnd = true;
+  showDown();
+  sess = null;
+  $("session").hidden = $("model").hidden = $("gear").hidden = true;
+  showBudget(null);
+  st.loaded = false;  // its history is shown, not played
+  conv("");
+  renderAgents();
+  load();
+  connect();
+  unnotify();
+}
+
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
 // page). Only the log scrolls, and the box once its lines overflow: a drag anywhere else is no scroll, and
 // neither is one that pushes either of them past its end, which iOS would hand on to the app.
@@ -1042,12 +1164,13 @@ document.addEventListener("touchmove", (ev) => {
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
 $("model").onclick = () => { if (models().length) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
-document.addEventListener("pointerdown", (ev) => { if (pop && !ev.target.closest("#pop, #session, #model, #day")) closePop(); });
+document.addEventListener("pointerdown", (ev) => {
+  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread")) closePop();
+});
 
 $("clear").onclick = async () => {
-  const title = document.querySelector("h1").textContent;
-  if (!confirm(`Il contesto di ${title} si azzera. Continuo?`)) return;
-  const r = await fetch("api/clear", { method: "POST" }).catch(() => null);
+  if (!confirm(`Il contesto di ${cur.title} si azzera. Continuo?`)) return;
+  const r = await fetch(at("api/clear"), { method: "POST" }).catch(() => null);
   trace(`clear ${r ? r.status : "fail"}`);
   if (r && r.status === 202) conv("clear chiesto");
   else if (r && r.status === 429) conv("clear già chiesto da meno di un minuto", true);
@@ -1129,11 +1252,14 @@ $("text").addEventListener("keydown", (ev) => {
 
 const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
+// The device's subscription goes to every agent this page opens: a reply of one not in front comes as a notification.
 async function keepSub(sub) {
-  const r = await fetch("api/push", { method: "POST", headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify(sub.toJSON()) });
-  trace(`push sub ${r.status}`);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  for (const a of agents.length ? agents.map((x) => x.id) : [cur.id]) {
+    const r = await fetch(at("api/push", a), { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify(sub.toJSON()) });
+    trace(`push sub ${r.status}${a === cur.id ? "" : ` ${a}`}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  }
 }
 
 // At the start: a subscription is posted again (the server may have lost it); without one, «notifiche», once
@@ -1146,17 +1272,30 @@ async function pushCheck() {
   trace(`push ${Notification.permission} sub=${sub ? 1 : 0}`);
   if (sub) return keepSub(sub);
   if (Notification.permission === "denied") return;
-  const r = await fetch("api/push");
+  const r = await fetch(at("api/push"));
   if (!r.ok) return;
   const key = (await r.json()).key.replace(/-/g, "+").replace(/_/g, "/");
   [pushReg, pushKey] = [reg, Uint8Array.from(atob(key), (c) => c.charCodeAt(0))];
   $("notify").hidden = false;
 }
 
-// In front, the agent's notifications are read: they go, as Telegram's do.
+// In front, the agent's notifications are read: they go, as Telegram's do; the other agents' stay, and so does their
+// count on the app's icon.
 function unnotify() {
   if (canPush) navigator.serviceWorker.ready.then((reg) => reg.getNotifications())
-    .then((ns) => ns.forEach((n) => n.close())).catch(() => {});
+    .then((ns) => ns.forEach((n) => { if (!(n.data && n.data.agent) || n.data.agent === cur.id) n.close(); })).catch(() => {});
+  unbadge().catch(() => {});
+}
+
+// The app icon's badge (sw.js counts the pushed replies per agent): the agent in front has none left, nor has an agent
+// this page no longer opens; the badge is the rest, or nothing. Where there is no Badging API, nothing.
+async function unbadge() {
+  if (!navigator.setAppBadge || !window.caches) return;
+  const store = await caches.open("voce-badge"), r = await store.match("counts"), n = r ? await r.json() : {};
+  for (const id of Object.keys(n)) if (id === cur.id || (agents.length && !agents.some((a) => a.id === id))) delete n[id];
+  await store.put("counts", new Response(JSON.stringify(n)));
+  const sum = Object.values(n).reduce((a, b) => a + b, 0);
+  await (sum ? navigator.setAppBadge(sum) : navigator.clearAppBadge());
 }
 
 // subscribe() asks for the permission itself
@@ -1186,10 +1325,28 @@ document.addEventListener("visibilitychange", () => {
   unnotify();
   pump();
 });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  // a tap on another agent's notification, with this page open: that agent in front
+  navigator.serviceWorker.addEventListener("message", (ev) => { if (ev.data && ev.data.agent) switchTo(ev.data.agent); });
+}
 
+// In front at the start: the agent of a notification's tap (#<id>), else the one in front last time, if this page's link
+// opens it; else the page's own. The subscription is posted once the list is known: it goes to every agent of it.
+async function start() {
+  let want = location.hash.slice(1);
+  if (want) history.replaceState(null, "", location.pathname + location.search);
+  try { want ||= localStorage.getItem(`voce-agent-${home}`) || ""; } catch { /* no storage: the page's own */ }
+  if (want && want !== home) {
+    // the list alone first: the page's own agent shown on the way would count its replies as seen
+    const r = await fetch(at("api/history")).catch(() => null);
+    const h = r && r.ok ? await r.json().catch(() => null) : null;
+    if (h && h.agents) showAgents(h.agents);
+    if (agents.some((a) => a.id === want)) return switchTo(want);
+  }
+  connect();
+  await load();
+  unnotify();  // after the list: the badge forgets the agents this page no longer opens
+}
 render();
-load();
-connect();
-pushCheck().catch(() => {});
-unnotify();
+start().then(() => pushCheck()).catch(() => {});
