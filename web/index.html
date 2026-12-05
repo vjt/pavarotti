@@ -11,9 +11,9 @@
 {{icon}}
 <title>{{name}}</title>
 <style>
-  :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; }
+  :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; --send: #2481cc; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111; --fg: #eee; --dim: #999; --me: #1d3550; --it: #222; --line: #fff2; --bad: #ff6b5b; --on: #2fbf6c; }
+    :root { --bg: #111; --fg: #eee; --dim: #999; --me: #1d3550; --it: #222; --line: #fff2; --bad: #ff6b5b; --on: #2fbf6c; --send: #3e8ee0; }
   }
   * { box-sizing: border-box; }
   /* An app, not a page: the document never scrolls or bounces (only the log does), so a drag at the end of
@@ -42,7 +42,7 @@
   /* a line of its own under the title row: an error is read whole, never cut by the bar */
   #status { order: 1; flex: 1 0 100%; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #gear { display: inline-block; color: var(--dim); animation: spin 2s linear infinite; }
+  #gear { display: inline-block; font-size: 1.7rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
   #gear[hidden], #session[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
@@ -73,13 +73,19 @@
   #attach img { display: block; height: 4.5rem; max-width: 60vw; object-fit: cover; border-radius: .6rem; }
   #attach button { position: absolute; top: .25rem; right: .25rem; width: 1.6rem; height: 1.6rem; padding: 0; border: 0;
                    border-radius: 50%; background: #000a; color: #fff; font: .9rem/1 system-ui, sans-serif; touch-action: manipulation; }
+  /* as Telegram: a pill growing with its lines (app.js) up to 4, then it scrolls; the clip and the arrow are
+     round, as tall as one line of the box, and stay at its bottom while it grows. Sizes in em: the box and
+     the buttons share the body's font size, so one line of box and a button match on any font size. */
   form { display: flex; align-items: flex-end; gap: .4rem; }
-  /* one line, growing with its lines (app.js) up to 4, then it scrolls */
-  form textarea { flex: 1; font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: .6rem;
-                  background: var(--it); color: var(--fg); resize: none; overflow-y: auto; max-height: calc(5.6em + .9rem + 2px); }
-  form button { font: inherit; padding: .45rem 1.2rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--it);
-                color: var(--fg); touch-action: manipulation; }
-  form svg { display: block; width: 1.4em; height: 1.4em; }
+  form textarea { flex: 1; font: inherit; line-height: 1.35; padding: .6em .9em; border: 1px solid var(--line);
+                  border-radius: 1.3em; background: var(--it); color: var(--fg); resize: none; outline: none;
+                  overflow-y: auto; scrollbar-width: none; max-height: calc(6.6em + 2px); }
+  form textarea:focus { border-color: var(--dim); }
+  form button { flex: none; font: inherit; width: calc(2.55em + 2px); height: calc(2.55em + 2px); padding: 0; border: 0;
+                border-radius: 50%; display: grid; place-items: center; background: none; color: var(--dim);
+                touch-action: manipulation; }
+  #send { background: var(--send); color: #fff; }
+  form svg { width: 1.35em; height: 1.35em; }
 </style>
 </head>
 <body>
