@@ -253,7 +253,7 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 | `WATCHD_DIR` | `voce-watch` | the session's working directory (claude-watchd sets it). It is used to find the session's transcripts and its tmux pane |
 | `VOCE_TRANSCRIPTS` | `voce-watch` | the transcript directory, instead of the Claude Code project directory of `WATCHD_DIR` |
 | `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window posted with the state, `1000000` (the page shows tokens) |
-| `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
+| `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?, chart?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
 
 ### Agents: `bin/voce-agent`
 
@@ -417,11 +417,13 @@ downloads the file.
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
 - **The model**: the model of the last reply.
 - **A gear**: shown while the session works.
-- **A tap on the bar** opens a panel: working since when and at what (the spinner's text) or idle; the
-  context and model; the running subagents, each with its description, model, start, last tool and when;
-  those finished in the last 10 minutes; and, with `voce-agent budget <id> on`, the subscription's budget as
-  claude-tgbot's `/bolletta` words it (the week, today's share, when the tokens run out at this pace if they
-  do before the reset, Anthropic's status), with the age of its sample.
+- **A tap on the bar** opens a panel, in blocks: working (⚙️, with the spinner's verb and since when) or idle
+  (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
+  (description, then model, start, last tool and when), the running ones and those finished in the last 10
+  minutes; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
+  hour, against the budget line), the reset under it, then the rest of claude-tgbot's `/bolletta` lines
+  (today's share, when the tokens run out at this pace if they do before the reset, Anthropic's status), with
+  the age of its sample.
 - **The budget, drawn** (same agents): ⚠ left of the bar when the verdict is at risk (yellow), over or the
   tokens gone (red); at the end of the status line, today's spend against today's budget (the week against
   its line when there is no sample near midnight), in the verdict's colour; both dim when the sample is over
