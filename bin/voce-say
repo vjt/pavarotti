@@ -15,6 +15,8 @@
                                      "<caption>"` or `FILE …` line each (the watcher's format, FROM/ROLE only on
                                      messages that have them); a spoken one counts once transcribed, and not when
                                      nothing was understood
+    voce-say --show <id>             one message of the history, as `<id> <who> <time> "<text>"` (who: claude, or
+                                     the sender's name): the one a RE=<id> answers
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
@@ -130,6 +132,7 @@ def main():
     ap.add_argument("--re", help="id of the message this answers")
     ap.add_argument("--file", metavar="PATH", help="send this file; stdin: its caption, may be empty")
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
+    ap.add_argument("--show", metavar="ID", help="print one message of the history")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
     ap.add_argument("--state", action="store_true", help="the session's state, JSON on stdin")
@@ -141,6 +144,14 @@ def main():
         if not env.get(k):
             sys.exit(f"voce-say: {k} missing in {a.env}")
 
+    if a.show:
+        e = next((e for e in call(env, "GET", "history")["entries"] if e["id"] == a.show), None)
+        if not e:
+            sys.exit(f"voce-say: no message {a.show} in the history")
+        who = "claude" if e["who"] == "claude" else e.get("from") or "user"
+        what = (f"📄 {e['filename']} " if e.get("filename") else "📷 " if e.get("image") else "") + (e.get("text") or "")
+        print(f"{e['id']} {who} {e['time']} {json.dumps(what.strip(), ensure_ascii=False)}")
+        return
     if a.pending:
         data = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent)
         for e in call(env, "GET", "history")["entries"]:
@@ -150,6 +161,8 @@ def main():
             who = f" FROM={e['from']} ROLE={e['role']}" if e.get("from") and e.get("role") else ""
             if who and isinstance(e.get("speak"), bool):
                 who += f" SPEAK={int(e['speak'])}"
+            if isinstance(e.get("reply"), dict):
+                who += f" RE={e['reply']['id']}"
             kept = ("IMG", "images", e["image"]) if e.get("image") else ("FILE", "files", e["file"]) if e.get("file") else None
             if kept:  # the path the watcher gave: the JPEG it made of a HEIC
                 p = os.path.join(data, kept[1], kept[2])

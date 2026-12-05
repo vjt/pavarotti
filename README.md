@@ -429,6 +429,15 @@ the floor drops, and voices behind would trigger. Whisper's stock phrases are ha
 Replies that were already in the history when the page loaded, or that came before the first «parla», are
 only shown. In «pausa», replies still play, through the loudspeaker. `voce-say` says «link» in place of an address.
 
+**Replies**, as Telegram's: swipe a bubble right (with a mouse, double click it) and it waits over the box, its author and
+words, with ✕ to drop it. The next message, typed, said, a picture or a file, answers it: the server quotes it from its
+own history (`re`, an id; the entry's `reply` {id, who, text}, 140 characters) and the session's line says `RE=<id>`.
+The reply shows its quote on top; a tap on the quote goes to the message, and lights it.
+
+**Sharing.** A file or a picture in a bubble has a small ⤴ at its corner: the phone's share sheet with the file itself
+(save the mp3, send it on), fetched with the page's key; where files cannot be shared, the sheet with its address, which
+opens only with this app's key; with no sheet at all, the address copied.
+
 **Links and media.** An http(s) address in any message, yours or the agent's, is a link (built as DOM nodes: the
 text never becomes markup). Another site's opens over the app (on an iPhone's Home-screen app, a browser sheet with
 its way back); one of this site's would be in the app's scope there and replace the app with no way back, so a plain
@@ -565,7 +574,8 @@ VOCE-WATCH-ERROR <what>                 something the session should know (a fil
 ```
 
 `FROM` and `ROLE` are the sender's, from its token (`voce-agent user`), `SPEAK` whether the sender wants the replies
-spoken (the speaker button: with 0 nothing is synthesized for that person). A name has no space, quote or `=`, so a
+spoken (the speaker button: with 0 nothing is synthesized for that person), `RE=<id>` (only on a reply) the message it
+answers: `voce-say --show <id>` prints that one. A name has no space, quote or `=`, so a
 line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users had
 names has none of these fields, as the lines were before. IMG and FILE carry them too, before the path. For example:
 
@@ -621,6 +631,7 @@ voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption 
 voce-say --no-voice < text                     the text only; without it, `voice: skipped (speech off)` when nobody
                                                wants the reply spoken (the speaker button): nothing is synthesized
 voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
+voce-say --show <id>                           one message of the history: `<id> <who> <time> "<text>"` (a RE= target)
 voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
 ```

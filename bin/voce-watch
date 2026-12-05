@@ -4,14 +4,15 @@
 #
 # The server writes into $VOCE_DATA_DIR/<agent>/inbox, atomically (a dotfile renamed into place: moved_to;
 # close_write covers a plain write), one <time>-<id>.json per message:
-#   {id, time, text, from, role, speak}  typed. ONE stdout line `MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text
+#   {id, time, text, from, role, speak, re?}  typed. ONE stdout line `MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text
 #                                    as a JSON string>"` (jq tojson: never a raw newline), then the file is removed:
 #                                    handed over. from and role: who sent it, the user of the page's token (voce-agent
 #                                    user), role admin, publisher or viewer; speak: whether that person wants the
 #                                    replies spoken (the page's speaker button: voce-say skips the synthesis when
-#                                    nobody does). On every message below too (IMG <id> FROM=… ROLE=… SPEAK=… <path>
-#                                    "<caption>"). A message without them (written before users had names) has none
-#                                    of the three: the line is as it was.
+#                                    nobody does). RE=<id> when it answers another message (the page's reply, as
+#                                    Telegram's): `voce-say --show <id>` prints that one. On every message below too
+#                                    (IMG <id> FROM=… ROLE=… SPEAK=… RE=… <path> "<caption>"). A message without them
+#                                    (written before users had names) has none: the line is as it was.
 #   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
 #                                    (the remote when it answers, here otherwise), the same MSG line,
 #                                    `voce-say --heard` puts the words on the page, both files removed.
@@ -154,7 +155,8 @@ BUSY='def busy: if .type == "assistant"
 WHO='def who: if (.from | type) == "string" and (.from | test("^[^\\s\"=]{1,32}$")) and ((.role | type) == "string")
        and (.role | IN("admin", "publisher", "viewer"))
        then " FROM=\(.from) ROLE=\(.role)" + (if (.speak | type) == "boolean" then " SPEAK=\(if .speak then 1 else 0 end)" else "" end)
-       else "" end;'
+       else "" end
+     + (if (.re | type) == "string" and (.re | test("^[0-9a-f]{8}$")) then " RE=\(.re)" else "" end);'
 
 now_ms() { echo $(( ${EPOCHREALTIME/./} / 1000 )); }
 
