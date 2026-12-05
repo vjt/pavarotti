@@ -40,7 +40,10 @@
   body:has(#text:focus) { padding-bottom: .5rem; }
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .45rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   /* one row on a phone, the status aside: the title gives way first */
-  header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* the name with its model under it; the bars, then the two buttons one over the other, at the side */
+  #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
+  #tools { display: flex; flex-direction: column; gap: .2rem; }
+  header h1 { font-size: 1.1rem; margin: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
   /* a line of its own under the title row: an error is read whole, never cut by the bar; the day's budget at its end */
   #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .6rem; }
@@ -50,7 +53,7 @@
   #gear[hidden], #session[hidden], #model[hidden], #warn[hidden], #day[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
-  #model { color: var(--dim); white-space: nowrap; }
+  #model { color: var(--dim); font-size: .75rem; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
   /* the bar and the model look as before, as text; a tap on them opens #pop */
   header button.bare { border: 0; padding: 0; background: none; }
@@ -81,8 +84,8 @@
   #warn.old, #day.old { opacity: .4; }
   header button { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
-  header button.icon { display: grid; place-items: center; padding: .25rem .3rem; }
-  header button.icon svg { width: 1.15rem; height: 1.15rem; }
+  header button.icon { display: grid; place-items: center; padding: .1rem .25rem; }
+  header button.icon svg { width: .95rem; height: .95rem; }
   /* «filtro»: on, off (struck through), wanted but not running here */
   #nr { color: var(--on); }
   #nr.off { color: var(--dim); }
@@ -148,17 +151,17 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<h1>{{title}}</h1><div id="line2"><span id="status">…</span></div><button id="session" class="bare" type="button" hidden
+<header>{{avatar}}<div id="who"><h1>{{title}}</h1><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span></div><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span></span></span></button><button id="model" class="bare" type="button" hidden></button>
-  <button id="notify" type="button" hidden>notifiche</button><button id="nr" class="icon" type="button"
+    id="daybar"></span></span></span></span></button>
+  <button id="notify" type="button" hidden>notifiche</button><div id="tools"><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
     stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button
     id="clear" class="icon" type="button" aria-label="azzera" title="azzera"><svg viewBox="0 0 24 24" aria-hidden="true"
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path
-    d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>
   <div id="pop" hidden></div></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
