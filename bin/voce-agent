@@ -1,22 +1,33 @@
 #!/usr/bin/env python3
-"""voce-agent — the agents of the voce page (web/): one page, link and Home-screen app per session.
+"""voce-agent — the agents of the voce page (web/), one per session, and the users who open them.
 
-    voce-agent add <id> "<title>"    a new agent with a new token; its link (VOCE_URL/a/<id>/?t=<token>)
-                                     is written once to ~/.config/voce/<id>.link (600) and only that path
-                                     is printed. --token-stdin takes the token from stdin instead.
-    voce-agent revoke <id>           the agent is gone: its link stops working (its data stays)
+A user is a token (a link) and the agents it opens: its page switches among them. The server checks the
+list on every request, so a link opens its user's agents and no other, and does not even list them.
+
+    voce-agent add <id> "<title>"    a new agent, and a user of the same id who opens it alone: a new token, whose
+                                     link (VOCE_URL/a/<id>/?t=<token>) is written once to ~/.config/voce/<id>.link
+                                     (600); only that path is printed. --token-stdin takes the token from stdin.
+    voce-agent user add <user> <agent>...    a new user who opens these agents; its link, to the first, is
+                                     written once to ~/.config/voce/<user>.link (600). --token-stdin as above
+    voce-agent user agents <user> <agent>...  the agents the user opens, in place of the ones it had: its link
+                                     keeps working, its page lists the new ones at its next load
+    voce-agent user revoke <user>    its link stops working
+    voce-agent revoke <id>           the agent is gone, from every user too (a user left with none goes): its
+                                     data stays
     voce-agent watchdog <id> <inst>  the page's «azzera» clears the session through
                                      claude-watchdog@<inst> (voce-watch sends it SIGUSR1); - for none
     voce-agent models <id> "<names>"  the models the page may switch the session to (`/model <name>` typed by
                                      voce-watch), e.g. "opus sonnet haiku"; - for none: no switch
     voce-agent budget <id> on|off    the subscription's budget in the page's status panel (voce-watch runs
                                      VOCE_BUDGET); the subscription is the account's, so one per agent
-    voce-agent list                  ids, titles, watchdogs, models and budget, never tokens
+    voce-agent list                  ids, titles, watchdogs, models and budget; then each user and its agents,
+                                     never tokens
     voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
                                      -192 and -512.png next to it, cropped square, which the page and its
                                      manifest then name. Again when the avatar changes; reinstall the app.
 
-agents.json keeps only each token's SHA-256. The server re-reads it within seconds: no restart.
+agents.json keeps only each token's SHA-256. The server re-reads it within seconds: no restart. A file from
+before users (a token_sha256 on each agent) becomes one user per agent at the first change.
 Data dir: --data, else $VOCE_DATA_DIR, else web/data next to bin/. VOCE_URL from --env (default
 ~/.config/voce/env).
 """
@@ -32,20 +43,49 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
+ID = r"[a-z][a-z0-9-]{0,31}"  # an agent's or a user's
+
+
 def load(path):
+    """(agents, users); an agent's own token (a file from before users) becomes a user of the same id."""
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)["agents"]
+            data = json.load(f)
     except FileNotFoundError:
-        return []
+        return [], []
+    agents, users = data["agents"], data.get("users", [])
+    for x in agents:
+        if "token_sha256" in x:
+            if any(u["id"] == x["id"] for u in users):
+                sys.exit(f"voce-agent: agent {x['id']} has a token and there is a user {x['id']}: fix agents.json")
+            users.append({"id": x["id"], "token_sha256": x.pop("token_sha256"), "agents": [x["id"]]})
+    return agents, users
 
 
-def save(path, agents):
+def save(path, agents, users):
     tmp = os.path.join(os.path.dirname(path), ".tmp-agents.json")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"agents": agents}, f, ensure_ascii=False, indent=1)
+        json.dump({"agents": agents, "users": users}, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+
+
+def new_user(a, users, uid, ids):
+    """A user with a new token who opens agents `ids`: its link (to the first) written once, 600; its path printed."""
+    token = sys.stdin.read().strip() if a.token_stdin else secrets.token_hex(32)
+    if len(token) < 32:
+        sys.exit("voce-agent: token too short")
+    h = hashlib.sha256(token.encode()).hexdigest()
+    if any(u["token_sha256"] == h for u in users):
+        sys.exit("voce-agent: that token is another user's")
+    url = env_url(a.env)
+    users.append({"id": uid, "token_sha256": h, "agents": ids})
+    link = os.path.join(os.path.dirname(a.env), f"{uid}.link")
+    fd = os.open(link, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{url}/a/{ids[0]}/?t={token}\n")
+    os.chmod(link, 0o600)
+    return link
 
 
 def env_url(path):
@@ -78,12 +118,17 @@ def main():
     p.add_argument("on", choices=("on", "off"))
     sub.add_parser("list")
     sub.add_parser("icon").add_argument("id")
+    p = sub.add_parser("user")
+    p.add_argument("do", choices=("add", "agents", "revoke"))
+    p.add_argument("user")
+    p.add_argument("agents", nargs="*")
+    p.add_argument("--token-stdin", action="store_true")
     a = ap.parse_args()
     path = os.path.join(a.data, "agents.json")
-    agents = load(path)
+    agents, users = load(path)
 
     if a.cmd == "icon":
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.id):
+        if not re.fullmatch(ID, a.id):
             sys.exit("voce-agent: bad id")
         d = os.path.join(a.data, a.id)
         for n in (180, 192, 512):
@@ -98,6 +143,34 @@ def main():
         for x in agents:
             print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}"
                   f"\t{'budget' if x.get('budget') else '-'}")
+        for u in users:
+            print(f"user {u['id']}\t{' '.join(u['agents']) or '-'}")
+        return
+    if a.cmd == "user":
+        u = next((u for u in users if u["id"] == a.user), None)
+        if a.do == "revoke":
+            if not u:
+                sys.exit(f"voce-agent: no user {a.user}")
+            save(path, agents, [x for x in users if x is not u])
+            print(f"revoked user {a.user}")
+            return
+        known = [x["id"] for x in agents]
+        if not a.agents or not all(x in known for x in a.agents) or len(set(a.agents)) != len(a.agents):
+            sys.exit(f"voce-agent: user {a.do}: one or more agents, each once, of: {' '.join(known)}")
+        if a.do == "agents":
+            if not u:
+                sys.exit(f"voce-agent: no user {a.user}")
+            u["agents"] = a.agents
+            save(path, agents, users)
+            print(f"user {a.user} {' '.join(a.agents)}")
+            return
+        if not re.fullmatch(ID, a.user):
+            sys.exit("voce-agent: user: a lowercase letter, then up to 31 of a-z 0-9 -")
+        if u:
+            sys.exit(f"voce-agent: user {a.user} exists: revoke it first, or change its agents")
+        link = new_user(a, users, a.user, a.agents)
+        save(path, agents, users)
+        print(link)
         return
     if a.cmd == "budget":
         x = next((x for x in agents if x["id"] == a.id), None)
@@ -107,7 +180,7 @@ def main():
             x["budget"] = True
         else:
             x.pop("budget", None)
-        save(path, agents)
+        save(path, agents, users)
         print(f"{a.id} budget {a.on}")
         return
     if a.cmd == "models":
@@ -122,7 +195,7 @@ def main():
             x["models"] = names
         else:
             x.pop("models", None)
-        save(path, agents)
+        save(path, agents, users)
         print(f"{a.id} models {' '.join(names) or '-'}")
         return
     if a.cmd == "watchdog":
@@ -135,34 +208,30 @@ def main():
             x["watchdog"] = a.instance
         else:
             sys.exit("voce-agent: instance: letters, digits, _ . -")
-        save(path, agents)
+        save(path, agents, users)
         print(f"{a.id} watchdog {x.get('watchdog') or '-'}")
         return
     if a.cmd == "revoke":
         if not any(x["id"] == a.id for x in agents):
             sys.exit(f"voce-agent: no agent {a.id}")
-        save(path, [x for x in agents if x["id"] != a.id])
+        for u in users:
+            u["agents"] = [x for x in u["agents"] if x != a.id]
+        save(path, [x for x in agents if x["id"] != a.id], [u for u in users if u["agents"]])
         print(f"revoked {a.id}")
         return
 
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.id):
+    if not re.fullmatch(ID, a.id):
         sys.exit("voce-agent: id: a lowercase letter, then up to 31 of a-z 0-9 -")
     if any(x["id"] == a.id for x in agents):
         sys.exit(f"voce-agent: {a.id} exists: revoke it first")
+    if any(u["id"] == a.id for u in users):
+        sys.exit(f"voce-agent: there is a user {a.id}: revoke it first")
     title = " ".join(a.title.split())
     if not title or len(title) > 40:
         sys.exit("voce-agent: title: 1 to 40 characters")
-    token = sys.stdin.read().strip() if a.token_stdin else secrets.token_hex(32)
-    if len(token) < 32:
-        sys.exit("voce-agent: token too short")
-    url = env_url(a.env)
-    agents.append({"id": a.id, "title": title, "token_sha256": hashlib.sha256(token.encode()).hexdigest()})
-    link = os.path.join(os.path.dirname(a.env), f"{a.id}.link")
-    fd = os.open(link, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(f"{url}/a/{a.id}/?t={token}\n")
-    os.chmod(link, 0o600)
-    save(path, agents)
+    agents.append({"id": a.id, "title": title})
+    link = new_user(a, users, a.id, [a.id])
+    save(path, agents, users)
     print(link)
 
 

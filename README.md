@@ -17,14 +17,16 @@ labels.
   open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host
   and handed to the session, and the reply is shown, synthesized on the host and played by the page.
 - **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
-- **One page per agent** (a Claude Code session), each with its own link, cookie, history, inbox and
-  Home-screen app with its own icon.
+- **One page per agent** (a Claude Code session), each with its own history, inbox and icon; **users** whose
+  link opens a set of agents, switched in place with a tap on the name (one Home-screen app for all of them),
+  with an unread dot for the others. The server enforces each user's list on every request.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
   library, camera, files, paste), and files from the session back to the phone.
 - **The session's status** in the header: context size in tokens, model, a gear while it works, and a panel
   with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
   its context.
-- **Web Push** of a reply when no page of the agent is in front.
+- **Web Push** of a reply when no page has its agent in front, and the count of unread replies as the app
+  icon's badge.
 - **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
 - **Speech recognition** with whisper.cpp: one language, `auto`, or a list such as `it,en`, with a
   fallback to the first when whisper detects another one. Whisper's stock phrases for noise and silence are
@@ -156,6 +158,9 @@ chmod 600 ~/.config/voce/env
 bin/voce-agent add claude "Claude"          # prints ~/.config/voce/claude.link (600): the page's link
 ```
 
+`voce-agent add` makes the agent and a user of the same name who opens it alone: that is the link it prints.
+A user who opens several agents gets one link and switches among them in one page (see [Agents](#agents-binvoce-agent)).
+
 `voce-agent`, `voce-watch` and the container must all run as the same user, `VOCE_UID`. The watcher
 removes the files the server writes, and the server reads the `agents.json` that `voce-agent` writes with
 mode 600.
@@ -188,7 +193,7 @@ bin/voce-agent models claude "opus sonnet haiku"   # the models the page may swi
 
 ### 5. The phone
 
-Open the agent's link (the content of `~/.config/voce/<id>.link`) on the phone. The link carries the token
+Open the user's link (the content of `~/.config/voce/<user>.link`) on the phone. The link carries the token
 once, and the page turns it into a cookie. On an iPhone, add the page to the Home screen (Share, Add to Home
 Screen) **from the page opened by that link**: the Home-screen app has its own cookies and opens the
 address it was added from, so the manifest has no `start_url` on purpose. In the app, tap «notifiche» to
@@ -258,20 +263,41 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 ### Agents: `bin/voce-agent`
 
 ```
-voce-agent add <id> "<title>"        a new agent and token; the link goes once to ~/.config/voce/<id>.link
-                                     (600), only that path is printed. --token-stdin takes the token from stdin
-voce-agent revoke <id>               its link stops working; its data stays
+voce-agent add <id> "<title>"        a new agent, and a user of the same id who opens it alone: a new token,
+                                     its link goes once to ~/.config/voce/<id>.link (600), only that path is
+                                     printed. --token-stdin takes the token from stdin
+voce-agent user add <user> <agent>…  a new user who opens these agents: a new token, its link (to the first
+                                     agent) once to ~/.config/voce/<user>.link (600). --token-stdin as above
+voce-agent user agents <user> <agent>…   the agents the user opens, in place of its old list; its link keeps
+                                     working, its page shows the new list when it next loads
+voce-agent user revoke <user>        its link stops working
+voce-agent revoke <id>               the agent goes, from every user's list too (a user left with none goes);
+                                     its data stays
 voce-agent watchdog <id> <instance>  «azzera» clears it through claude-watchdog@<instance>; - for none
 voce-agent models <id> "<names>"     the models the page may switch it to (up to 8); - for none: no switch
 voce-agent budget <id> on|off        the subscription's budget in its status panel (VOCE_BUDGET)
-voce-agent list                      ids, titles, watchdogs, models and budget, never tokens
+voce-agent list                      ids, titles, watchdogs, models and budget; each user and its agents;
+                                     never tokens
 voce-agent icon <id>                 icon-180/192/512.png from <data>/<id>/avatar.jpg, cropped square;
                                      again when the avatar changes, then reinstall the Home-screen app
 ```
 
-An id is a lowercase letter followed by up to 31 of `a-z 0-9 -`, and a title is up to 40 characters.
-`agents.json` keeps only the SHA-256 of each token. The server re-reads the file within seconds, with no
-restart.
+An id (an agent's or a user's) is a lowercase letter followed by up to 31 of `a-z 0-9 -`, and a title is up to
+40 characters. `agents.json` keeps only the SHA-256 of each token. The server re-reads the file within seconds,
+with no restart: a change to a user's list takes effect at its next request.
+
+**Users.** A credential is a user: a token and the list of agents it opens. Give a person one user, with the
+agents that are theirs; the list is checked by the server on every request (below), never only in the page.
+For example, one user who opens everything and another who opens one agent:
+
+```
+bin/voce-agent user add me claude notes ops    # ~/.config/voce/me.link: a page that switches among the three
+bin/voce-agent user add guest notes            # ~/.config/voce/guest.link: notes alone, no list
+bin/voce-agent user agents guest notes claude  # later: claude too, with the same link
+```
+
+A file from before users (a `token_sha256` on each agent) still works: each agent's own token opens that agent
+alone. `voce-agent` turns those into users of the same id at its first change to the file.
 
 ## Reference
 
@@ -412,6 +438,15 @@ a card opens the share sheet in an iPhone Home-screen app (open in another app, 
 because there a link or a download replaces the app with the file and gives no way back. Elsewhere a tap
 downloads the file.
 
+**Agents.** A tap on the name (dotted when the link opens more than one agent) lists the others the link opens,
+with their avatar, ⚙️ or 💤, and a dot for a reply not seen yet; the same dot shows by the name. A tap on one
+puts it in front, in place: its history, status bar, panel, models and budget replace the others'. Only the agent
+in front gets what the microphone hears and speaks its replies; a sentence being said at the switch goes to the
+agent it was said to, a reply playing stops. The page opens on the agent that was in front last time (kept by the
+browser), or on the one of a notification it was opened from. A link of one agent gets no list. The server sends
+the page what it shows of the others (`peer` events on its stream: busy, newest reply), for the agents of its
+user only.
+
 **The header.**
 
 <img src="assets/panel.jpg" width="360" alt="The header and the panel a tap on the bar opens: idle, the context, the week's budget drawn against its line, the reset, today's spend">
@@ -441,12 +476,16 @@ downloads the file.
 
 **Push.** «notifiche» shows where the page can subscribe and has not yet: on iOS, a Home-screen app on
 16.4+, not a Safari tab. It subscribes with the server's VAPID key, made on the server's first start
-(`vapid.pem`, 600: losing it means subscribing again). A reply that comes while no page of the agent has
-its event stream open is pushed to every subscription of the agent:
+(`vapid.pem`, 600: losing it means subscribing again), for every agent its link opens. A reply that comes while
+no page has its agent in front with the event stream open (a page showing another agent does not count) is
+pushed to every subscription of the agent:
 - The title is the agent's title, and the body is the reply's first 500 characters (`📎 <name>` for a
   file).
 - It is encrypted for the device (RFC 8291) and signed with VAPID (RFC 8292), with a TTL of a day.
-- A tap opens the agent's app, and its notifications go away when it comes to the front.
+- A tap opens the app with that agent in front, and an agent's notifications go away when it is in front.
+- **The badge** on the app's icon (Badging API) counts the replies pushed and not read yet, over all the agents
+  of the app; an agent's count goes when it is in front. iOS shows it only for a Home-screen app (16.4+) whose
+  notifications are allowed; elsewhere without the API, nothing happens.
 - A 404 or 410 from the push service drops the subscription.
 - The container needs outbound HTTPS to the push services.
 
@@ -525,8 +564,12 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 
 - **Auth.** Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade NAT,
   which some VPNs hand out; not routed on the Internet either).
-  - The page's link carries `?t=<token>`, which the server turns into a cookie `voce_<id>` with
-    `Path=/a/<id>/`. One agent's page never reaches another's.
+  - The page's link `/a/<id>/?t=<token>` carries a user's token. If that user opens agent `<id>`, the server
+    sets a cookie `voce_<id>` with `Path=/a/<id>/`, and for a user of several agents a cookie `voce` with
+    `Path=/a/`, which the page's requests to its other agents carry.
+  - Every page route under `/a/<id>/` (history, events, sending, files, voices, push, clear, model, trace)
+    wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
+    does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
     `api/model-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`, from an address in
     `VOCE_REPLY_FROM`.
@@ -543,7 +586,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 The data directory:
 
 ```
-agents.json        {agents: [{id, title, token_sha256, watchdog?, models?, budget?}]}, written by voce-agent
+agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents}]},
+                   written by voce-agent
 vapid.pem          the Web Push key
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them
