@@ -22,8 +22,10 @@ labels.
   with an unread dot for the others. The server enforces each user's list on every request. A user is a person,
   with a name and a role: the session knows who said what, and the others' messages show their name.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
-  library, camera, files, paste), and files from the session back to the phone.
-- **The session's status** in the header: context size in tokens, model, a gear while it works, and a panel
+  library, camera, files, paste), and files from the session back to the phone. Links in any message; native players
+  for audio and video files and links; pictures full screen, zoomable, browsable.
+- **The session's status** in the header: context size in tokens, model, ✨ while it or its subagents work (💤 when
+  idle), and a panel
   with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
   its context.
 - **Web Push** of a reply when no page has its agent in front, and the count of unread replies as the app
@@ -417,8 +419,22 @@ the floor drops, and voices behind would trigger. Whisper's stock phrases are ha
 
 **Replies.** Each reply plays once, never over a sentence being said, and only while the page is in front.
 Replies that were already in the history when the page loaded, or that came before the first «parla», are
-only shown. In «pausa», replies still play, through the loudspeaker. Addresses in a reply become links that
-open over the app. `voce-say` says «link» in their place.
+only shown. In «pausa», replies still play, through the loudspeaker. `voce-say` says «link» in place of an address.
+
+**Links and media.** An http(s) address in any message, yours or the agent's, is a link (built as DOM nodes: the
+text never becomes markup). Another site's opens over the app (on an iPhone's Home-screen app, a browser sheet with
+its way back); one of this site's would be in the app's scope there and replace the app with no way back, so a plain
+tap hands it to Safari (`x-safari-https:`, iOS 17+), as cicchetto does. The https address of an audio file (mp3, m4a,
+aac, ogg, opus, wav, flac) gets a native `<audio controls>` under the words, a video (mp4, m4v, mov, webm; m3u8 where
+the browser plays it) a `<video controls playsinline>`; the link stays. Nothing loads before a tap and nothing plays by
+itself (CSP `media-src 'self' https:`). Audio and video **files**, either way (`voce-say --file song.mp3`, or picked on
+the phone), get the same player under their card. Starting a player pauses the others and the reply, and puts the
+microphone in «pausa»: what the phone plays must not become a message. A reply that starts pauses the players.
+
+**Pictures.** A tap on a picture in the conversation opens it full screen (a `<dialog>`), with the browser's own
+pinch zoom: the page's viewport, which forbids zooming the app, allows it while the picture is open. ‹ ›, the arrow
+keys or a swipe go through the conversation's pictures; ✕, Esc, a swipe down or a tap beside the picture closes it.
+A long press is still the phone's own (save to Photos).
 
 **Barge-in.** While a reply plays, and for a moment after it, the detector listens behind a stricter, fixed
 gate. The reply's own voice, after the phone's echo cancellation, stays under the gate. Speech close to the
@@ -457,7 +473,7 @@ agent that several people talk to, the bubbles of the others carry their name on
 The agent's replies go to everybody's page.
 
 **Agents.** A tap on the name (dotted when the link opens more than one agent) lists the others the link opens,
-with their avatar, ⚙️ or 💤, and a dot for a reply not seen yet; the same dot shows by the name. A tap on one
+with their avatar, their state (✨ or 💤, as the header's), and a dot for a reply not seen yet; the same dot shows by the name. A tap on one
 puts it in front, in place: its history, status bar, panel, models and budget replace the others'. Only the agent
 in front gets what the microphone hears and speaks its replies; a sentence being said at the switch goes to the
 agent it was said to, a reply playing stops. The page opens on the agent that was in front last time (kept by the
@@ -473,9 +489,12 @@ user only.
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
 - **The model**: the model of the last reply, on the line under the header's first row, at its right end, under
   the two buttons.
-- **A gear**: shown while the session works, at the start of that line, before the status. The first row keeps
-  only the avatar, the name, the bars and the buttons, so the name has its room on a 375 px phone.
-- **A tap on the bar** opens a panel, in blocks: working (⚙️, with the spinner's verb and since when) or idle
+- **The state**, at the start of that line, before the status words («pausa», «muto», «risposta»…): a big ✨ while
+  the session works, a smaller one with the count while its subagents do, both when both, 💤 when nothing works. The
+  same glyphs in the agents list and on the panel's first line. The sparkles twinkle, still with reduced motion; the
+  line keeps their height, so nothing moves when they come and go. The first row keeps only the avatar, the name, the
+  bars and the buttons, so the name has its room on a 375 px phone.
+- **A tap on the bar** opens a panel, in blocks: working (✨, with the spinner's verb and since when) or idle
   (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
   (description, then model, start, last tool and when), the running ones and those finished in the last 10
   minutes; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
@@ -608,8 +627,9 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 - **Files.** Files and images from either side are kept for good. Each is stored under a name of the
   server's (`<time>-<id>.<ext>`), with the extension taken from the bytes for images and PDFs, else from the
   original name, sanitized. The original name is shown, and never used as a path. Files go back only with
-  the agent's cookie or the reply token. Only images and PDFs are served inline, as their own type. Anything
-  else is `application/octet-stream` with `Content-Disposition: attachment`. Everything is served with
+  the agent's cookie or the reply token. Only images and PDFs, and audio and video files by their extension, are
+  served inline, as their own type, with byte ranges (`Range`, 206: Safari plays media only from a server that
+  answers them). Anything else is `application/octet-stream` with `Content-Disposition: attachment`. Everything is served with
   `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
 - **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
   32 MB for a reply's voice, 50 MB for a file. At most 16 open pages and 8 push subscriptions per agent.
