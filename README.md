@@ -501,7 +501,9 @@ user only.
   the session works; else a big ⏳ with the count of the background work it waits on (commands run in the background,
   Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨ with how many work, ⏳ with how
   many wait on background work of their own. The same glyphs in the agents list; in the panel, the session's on its
-  first line and each subagent's on its block, with its count of background jobs. The sparkles twinkle, still with reduced motion; the
+  first line (idle while subagents work: «in attesa · 1 subagente al lavoro») and each subagent's on its block, with
+  its count of background jobs. A tap on them opens the panel, as on the bar. Only the glyph moves, inside its own
+  box: its count and what follows stay put. The sparkles twinkle, still with reduced motion; the
   line keeps their height, so nothing moves when they come and go. The first row keeps only the avatar, the name, the
   bars and the buttons, so the name has its room on a 375 px phone.
 - **A tap on the bar** opens a panel, in blocks: working (✨, with the spinner's verb and since when) or idle

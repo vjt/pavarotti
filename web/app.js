@@ -959,16 +959,18 @@ function showBudget(b) {
 // bg, subs, wait}, counts. Returns `el`.
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function glyphs(el, g) {
+  // the glyph moves (its <i>, alone), its count does not: what follows never shifts
   const one = (glyph, cls, n) => {
-    const sp = Object.assign(document.createElement("span"), { className: cls, textContent: glyph });
+    const sp = Object.assign(document.createElement("span"), { className: cls });
+    sp.append(Object.assign(document.createElement("i"), { textContent: glyph }));
     if (n) sp.append(Object.assign(document.createElement("b"), { textContent: n }));
     return sp;
   };
   const parts = [], words = [];
   if (g.busy) { parts.push(one("✨", "spark")); words.push("al lavoro"); }
   else if (g.bg) { parts.push(one("⏳", "hour", g.bg)); words.push(`in attesa di ${plural(g.bg, "job", "job")} in background`); }
-  if (g.subs) { parts.push(one("✨", "spark sub", g.subs)); words.push(`${plural(g.subs, "subagente", "subagenti")} al lavoro`); }
-  if (g.wait) { parts.push(one("⏳", "hour sub", g.wait)); words.push(`${plural(g.wait, "subagente", "subagenti")} in attesa del background`); }
+  if (g.subs) { parts.push(one("✨", "spark small", g.subs)); words.push(`${plural(g.subs, "subagente", "subagenti")} al lavoro`); }
+  if (g.wait) { parts.push(one("⏳", "hour small", g.wait)); words.push(`${plural(g.wait, "subagente", "subagenti")} in attesa del background`); }
   if (!parts.length) { parts.push(one("💤", "zz")); words.push("in attesa"); }
   el.className = "busy";
   el.replaceChildren(...parts);
@@ -1013,9 +1015,12 @@ const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 function stateLines() {
   const s = sess, out = [];
   // the session alone here, as the header's glyph; each subagent has its own below
-  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job");
-  const first = para(busy ? [" lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`, bg && `${jobs} in background`]
-    .filter(Boolean).join(" · ") : bg ? ` in attesa di ${jobs} in background` : " in attesa");
+  // the session idle while subagents work reads as such: «in attesa · 1 subagente al lavoro»
+  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job"), c = counts(s);
+  const first = para([busy ? " lavorando" : bg ? ` in attesa di ${jobs} in background` : " in attesa",
+                      busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`, busy && bg && `${jobs} in background`,
+                      !busy && c.subs && `${plural(c.subs, "subagente", "subagenti")} al lavoro`,
+                      !busy && c.wait && `${plural(c.wait, "subagente", "subagenti")} in attesa del background`].filter(Boolean).join(" · "));
   first.prepend(glyphs(document.createElement("span"), { busy, bg }));
   out.push(first);
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
@@ -1322,10 +1327,11 @@ document.addEventListener("touchmove", (ev) => {
 }, { passive: false });
 
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
+$("busy").onclick = () => togglePop("state");  // and the ✨/⏳/💤 at the start of the second line
 $("model").onclick = () => { if (models().length && mayAct()) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
-  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread")) closePop();
+  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread, #busy")) closePop();
 });
 
 $("clear").onclick = async () => {
