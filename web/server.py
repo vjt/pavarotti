@@ -8,10 +8,13 @@ another's.
 Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
+    rnnoise.js  rnnoise/*.wasm   the page's noise filter (an AudioWorklet and its WebAssembly)
     POST api/say    {text}       page → one JSON file in the agent's inbox, which a watcher hands to its
                                  session and then removes → 202 {id}
-    POST api/audio  (audio/wav)  page → <name>.wav and <name>.json {id, time, text: "", audio: true} in
-                                 the inbox: the watcher transcribes it, then as above → 202 {id}
+    POST api/audio?speech=<ms>&voiced=<ms>  (audio/wav)  page → <name>.wav and <name>.json {id, time,
+                                 text: "", audio: true, speech?, voiced?} in the inbox: the watcher
+                                 transcribes it, then as above → 202 {id}. speech: ms over the page's level
+                                 gate; voiced: ms RNNoise took for voice, when it ran
     POST api/image?text=<caption>  (image/*: jpeg, png, gif, webp, heic) page → images/<name>.<ext>, kept,
                                  and <name>.json {id, time, text, image: "<name>.<ext>"} in the inbox
                                  → 202 {id}; GET api/image/<name>.<ext> shows it
@@ -110,10 +113,14 @@ PAGE = {  # under /a/<id>/; index.html gets the agent's title and its own CSP
     "index.html": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
     "sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "rnnoise.js": ("rnnoise.js", "text/javascript; charset=utf-8"),  # the page's noise filter, an AudioWorklet
+    "rnnoise/rnnoise.wasm": ("rnnoise/rnnoise.wasm", "application/wasm"),
+    "rnnoise/rnnoise_simd.wasm": ("rnnoise/rnnoise_simd.wasm", "application/wasm"),
 }
 AGENT_PATH = re.compile(r"/a/([a-z][a-z0-9-]{0,31})(/.*)?")
-CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "base-uri 'none'; frame-ancestors 'none'")
+# wasm-unsafe-eval: the noise filter compiles its WebAssembly (served from here) in the page's worklet
+CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
@@ -305,15 +312,15 @@ class Hub:
         write_atomic(os.path.join(self.file_dir, name), data)
         return {"file": name, "filename": filename, "size": len(data)}
 
-    def say(self, text, wav=None, kept=None):
-        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard), or an
-        image (data, kind) or a file (data, ext, its name) with its caption."""
+    def say(self, text, wav=None, kept=None, hint=None):
+        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard, `hint` for the
+        watcher next to it), or an image (data, kind) or a file (data, ext, its name) with its caption."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False}
         msg = {"id": mid, "time": entry["time"], "text": text}
         if wav is not None:
             entry.update(audio=True, heard=False)
-            msg["audio"] = True
+            msg.update(hint or {}, audio=True)
         base = self._name(mid)
         # the WAV or the file before the .json, which is what the watcher acts on
         if kept is not None:
@@ -759,7 +766,10 @@ class Handler(BaseHTTPRequestHandler):
             wav = self.wav(MAX_AUDIO)
             if wav is None:
                 return
-            entry = hub.say("", wav)
+            # how much of it the page heard as speech: the watcher drops whisper's stock phrases made up on noise
+            q = parse_qs(urlsplit(self.path).query)
+            hint = {k: int(q[k][0]) for k in ("speech", "voiced") if re.fullmatch(r"\d{1,6}", q.get(k, [""])[0])}
+            entry = hub.say("", wav, hint=hint)
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path in ("api/image", "api/file"):
             if not self.cookie_ok(agent):

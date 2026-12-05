@@ -13,22 +13,32 @@
 // but someone talking over the reply stops it (barge-in) and becomes one. A microphone track that goes
 // mute, ends, or sends only zeros is opened again (no tap needed once allowed). Every microphone,
 // utterance, upload and playback event goes to the server log (/api/trace): names and numbers, never words.
+//
+// The context runs at 48 kHz, so the browser resamples the microphone natively (an iPhone's default follows its
+// output, 44.1 kHz). There the microphone goes through RNNoise (rnnoise.js, an AudioWorklet) before the detector
+// and the recording: an iPhone page gets echo cancellation from the system, not its noise suppression. «filtro»
+// turns it off, to compare; a browser that cannot run it gets the microphone as it is.
 
 // Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
 // floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
 const FRAME = 2048;
 const OVER_DB = 10;          // speech: this far over the noise floor ...
 const MIN_DB = -55;          // ... and over this level
+// Through RNNoise the margin is wider: it takes away the steady noise that held the floor up, and the voices
+// behind (a shop) then stand 10 dB over it.
+const RNN_OVER_DB = 15;
 const START_MS = 150;        // over for this long: an utterance starts
 const END_MS = 900;          // under for this long: it ends
 const PREROLL_MS = 300;      // audio kept from before the start
 const MAX_MS = 30000;        // an utterance is cut here
 const MIN_SPEECH_MS = 250;   // less time over than this: a noise, dropped
+const VOICED_P = 0.5;        // RNNoise's voice probability over this: the frame counts as voiced (sent as voiced=)
 // While a reply plays: its own voice, after the phone's echo cancellation, measured at -87..-40 dB per frame
-// (peaks of 5 s level lines during 18 replies); speech close to the phone -25..-8. In doubt, the reply goes on.
-// A fixed gate: one measured on the reply's first second took a voice there for echo, and nothing stopped it.
-const PLAY_MIN_DB = -30;     // speech over a reply: over this level
-const BARGE_MS = 450;        // that much speech over the gate, with no gap of BARGE_GAP_MS, stops the reply
+// at home, up to -27 in a car over Bluetooth; someone talking over it, close to the phone, -23..-17. In doubt,
+// the reply goes on: a short loud sound (a bang, a cough, a word in passing) must not stop it. A fixed gate: one
+// measured on the reply's first second took a voice there for echo.
+const PLAY_MIN_DB = -28;     // speech over a reply: over this level
+const BARGE_MS = 550;        // that much speech over the gate, with no gap of BARGE_GAP_MS, stops the reply
 const BARGE_GAP_MS = 250;
 const AFTER_PLAY_MS = 600;   // the stricter gate stays this long after a reply
 const REOPEN_AFTER_MS = 1000; // a track still mute this long after `mute` is opened again
@@ -44,22 +54,28 @@ const PICTURE = /\.(jpg|png|gif|webp)$/;
 const MAX_FILE = 50 * 1024 * 1024;
 const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const AC = window.AudioContext || window.webkitAudioContext;
+// a module that only a browser with WebAssembly SIMD validates (wasm-feature-detect's test)
+const SIMD = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
 
 const st = {
   on: false,        // «parla» pressed and not paused
   ctx: null,        // AudioContext, made and resumed inside the first tap
   sink: null,       // a silent node: the processor must lead somewhere to run
   stream: null,     // the open microphone
-  nodes: null,      // [source, processor]
+  nodes: null,      // [source, processor, RNNoise if on]
+  nr: true,         // «filtro»: the microphone through RNNoise (this browser's choice, kept)
+  rnnNode: null,    // a promise of the RNNoise node, made once per context (null in it: this browser can't)
+  rnn: false,       // the open microphone goes through it
+  rnnCost: null,    // {mean, max} ms per 10 ms frame, from the worklet every 5 s
   speaking: false,  // a reply is being fetched or played
-  playing: null,    // its AudioBufferSourceNode
+  playing: null,    // its AudioBufferSourceNode, once it plays: the stricter gate and barge-in only then
   playN: 0,         // the current playback: a late end of an older one (after «pausa») changes nothing
   playId: null,     // the reply it plays
   playAt: 0,        // ctx.currentTime when it started
   playPeak: -100,   // loudest frame while it played, outside an utterance: for tuning
   barged: false,    // it was stopped by someone talking
   strictUntil: 0,   // performance.now() until which the stricter gate stays after a reply
-  queue: [],        // {id, url} of replies waiting to be played
+  queue: [],        // {id, url, buf?} of replies waiting to be played (buf: already fetched and decoded)
   played: new Set(),// replies already played or skipped: each one at most once
   reopened: -1e9,   // performance.now() of the last microphone reopen
   silent: 0,        // level lines in a row with nothing but zeros
@@ -289,18 +305,18 @@ async function openFile(e) {
   }
 }
 
-async function sendAudio(wav, ms) {
+async function sendAudio(wav, ms, q) {
   conv("invio…");
   const t0 = performance.now();
   try {
-    const e = await post("api/audio", "audio/wav", wav);
+    const e = await post(`api/audio?${q}`, "audio/wav", wav);
     trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
     upsert(e, "inviato");
     if (!msgs.get(e.id).e.heard) conv("trascrivo…");
   } catch (err) {
     trace(`upload fail ${err.message} bytes=${wav.size} ms=${Math.round(performance.now() - t0)}`);
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
-    failed("(voce)", () => sendAudio(wav, ms));
+    failed("(voce)", () => sendAudio(wav, ms, q));
   }
 }
 
@@ -388,7 +404,7 @@ async function pump() {
   st.speaking = true;
   vadReset();
   render();
-  const { id, url } = st.queue.shift();
+  const item = st.queue.shift(), { id, url } = item;
   const t0 = performance.now(), me = ++st.playN;
   st.playId = id;
   st.playPeak = -100;
@@ -405,17 +421,23 @@ async function pump() {
           `ctx=${st.ctx.state} mic=${micState()}`);
     st.speaking = false;
     st.playing = null;
-    st.strictUntil = barged ? 0 : performance.now() + AFTER_PLAY_MS;  // after a barge-in someone is talking
+    // its echo may linger; after a barge-in someone is talking, and a reply that never played left no echo
+    st.strictUntil = src && !barged ? performance.now() + AFTER_PLAY_MS : 0;
     render();
     setTimeout(() => checkMic("after reply"), AFTER_PLAY_MS);
     pump();
   };
   try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const buf = await decode(await r.arrayBuffer());
+    // A fetch can take seconds on a phone's network: meanwhile the detector listens as usual, and a sentence
+    // begun then keeps the reply, decoded, waiting for its end.
+    let buf = item.buf;
+    if (!buf) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      buf = await decode(await r.arrayBuffer());
+    }
     if (me !== st.playN) return finish("dropped");  // «pausa» meanwhile: playN moved on
-    if (document.hidden || st.ctx.state !== "running") { st.queue.unshift({ id, url }); return finish("wait"); }
+    if (st.utt || document.hidden || st.ctx.state !== "running") { st.queue.unshift({ id, url, buf }); return finish("wait"); }
     src = st.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(st.ctx.destination);
@@ -452,10 +474,13 @@ function vadReset() {
   if (st.utt) { trace(`utt cut ms=${Math.round(st.utt.ms)}`); st.utt = null; render(); }
 }
 
-function frame(x, rate) {
+// x: the samples; v: RNNoise's voice probability for each, when the microphone goes through it
+function frame(x, v, rate) {
   const fms = (x.length / rate) * 1000;
-  let sum = 0;
+  let sum = 0, voiced = 0;
   for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+  if (v) for (let i = 0; i < v.length; i++) voiced += v[i] > VOICED_P;
+  x.voiced = (voiced / rate) * 1000;  // ms, summed over an utterance's chunks when it is sent
   const db = Math.max(-100, 10 * Math.log10(sum / x.length + 1e-12));
   st.frames++;
   st.peak = Math.max(st.peak, db);
@@ -465,14 +490,14 @@ function frame(x, rate) {
     return;
   }
   if (st.floor === null) st.floor = db;
-  const now = performance.now();
-  const strict = st.speaking || now < st.strictUntil;
+  const now = performance.now(), playing = Boolean(st.playing);
+  const strict = playing || now < st.strictUntil;
   let over;
   if (strict) {  // a reply plays, or just did: its own echo must not count
     over = db > PLAY_MIN_DB;
-    if (!st.utt && st.speaking) st.playPeak = Math.max(st.playPeak, db);
+    if (!st.utt && playing) st.playPeak = Math.max(st.playPeak, db);
   } else {
-    over = db > Math.max(st.floor + OVER_DB, MIN_DB);
+    over = db > Math.max(st.floor + (st.rnn ? RNN_OVER_DB : OVER_DB), MIN_DB);
   }
   if (!st.utt) {
     if (!strict) st.floor += (db - st.floor) * (db < st.floor ? 0.3 : 0.02);
@@ -481,10 +506,9 @@ function frame(x, rate) {
     while (st.preMs - fms > PREROLL_MS + START_MS) st.preMs -= (st.pre.shift().length / rate) * 1000;
     st.overMs = over ? st.overMs + fms : 0;
     if (st.overMs >= START_MS) {
-      st.utt = { chunks: st.pre, ms: st.preMs, speech: st.overMs, under: 0, t0: now, barge: st.speaking };
+      st.utt = { chunks: st.pre, ms: st.preMs, speech: st.overMs, under: 0, t0: now, barge: playing };
       st.pre = []; st.preMs = 0; st.overMs = 0;
-      trace(`utt start floor=${st.floor.toFixed(0)} db=${db.toFixed(0)}` +
-            (strict ? ` strict play=${st.speaking ? 1 : 0}` : ""));
+      trace(`utt start floor=${st.floor.toFixed(0)} db=${db.toFixed(0)}` + (strict ? ` strict play=${playing ? 1 : 0}` : ""));
       render();
     }
     return;
@@ -493,7 +517,7 @@ function frame(x, rate) {
   u.chunks.push(x);
   u.ms += fms;
   if (over) { u.under = 0; u.speech += fms; } else u.under += fms;
-  if (u.barge && !st.speaking) {  // the reply ended by itself: an ordinary utterance now, but only the
+  if (u.barge && !st.playing) {  // the reply ended by itself: an ordinary utterance now, but only the
     u.barge = false;               // speech from here on counts (what came before may be the reply's echo)
     u.speech = 0;
   }
@@ -518,8 +542,11 @@ function frame(x, rate) {
 function uttSend(u, rate, why) {
   if (u.speech < MIN_SPEECH_MS) return trace(`utt drop ms=${Math.round(u.ms)} speech=${Math.round(u.speech)}`);
   const wav = toWav(u.chunks, rate);
-  trace(`utt ${why} ms=${Math.round(u.ms)} speech=${Math.round(u.speech)} bytes=${wav.size}`);
-  sendAudio(wav, Math.round(u.ms));
+  // how much of it was speech, for the host: whisper makes up stock phrases on noise («Thank you.»)
+  const voiced = u.chunks.reduce((a, c) => a + c.voiced, 0);
+  const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}`;
+  trace(`utt ${why} ms=${Math.round(u.ms)} ${q.replace("&", " ")} bytes=${wav.size}`);
+  sendAudio(wav, Math.round(u.ms), q);
 }
 
 // Mono float chunks at `rate` → 16-bit WAV at RATE, each output sample the mean of the input samples it
@@ -553,6 +580,7 @@ async function openMic() {
     const s = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    const rnn = st.nr ? await (st.rnnNode ||= rnnoise(st.ctx)) : null;
     if (!st.on || st.stream) { s.getTracks().forEach((t) => t.stop()); return; }  // paused meanwhile
     const track = s.getAudioTracks()[0];
     for (const e of ["mute", "unmute", "ended"]) {
@@ -564,24 +592,58 @@ async function openMic() {
       });
     }
     const src = st.ctx.createMediaStreamSource(s);
-    const proc = st.ctx.createScriptProcessor(FRAME, 1, 1);
+    const proc = st.ctx.createScriptProcessor(FRAME, 2, 1);  // channel 1: RNNoise's voice probability
     const rate = st.ctx.sampleRate;
-    proc.onaudioprocess = (ev) => frame(new Float32Array(ev.inputBuffer.getChannelData(0)), rate);
-    src.connect(proc);
+    proc.onaudioprocess = (ev) => frame(new Float32Array(ev.inputBuffer.getChannelData(0)),
+                                        rnn && ev.inputBuffer.getChannelData(1), rate);
+    if (rnn) { src.connect(rnn); rnn.connect(proc); } else src.connect(proc);
     proc.connect(st.sink);
     st.stream = s;
-    st.nodes = [src, proc];
+    st.nodes = rnn ? [src, proc, rnn] : [src, proc];
+    st.rnn = Boolean(rnn);
     st.floor = null;
     const t = track.getSettings ? track.getSettings() : {};
     trace(`mic open rate=${rate} track=${t.sampleRate ?? "-"} ec=${t.echoCancellation ?? "-"} ` +
           `ns=${t.noiseSuppression ?? "-"} agc=${t.autoGainControl ?? "-"} ctx=${st.ctx.state} ` +
-          `session=${navigator.audioSession ? navigator.audioSession.type : "-"} muted=${track.muted}`);
+          `session=${navigator.audioSession ? navigator.audioSession.type : "-"} muted=${track.muted} rnn=${st.rnn ? 1 : 0}`);
+    showNr();
     if (st.ctx.state !== "running") resume();
     render();
   } catch (err) {
     setOn(false, `mic error ${err.name}:`);
     conv(`microfono: ${err.name}`, true);
   }
+}
+
+// The RNNoise node (rnnoise.js), on a 48 kHz context only; null, said in the trace, where it can't run: no
+// AudioWorklet, no WebAssembly in it, another rate (tried again at the next microphone). It lives as long as
+// the context; each microphone is connected to it in turn.
+async function rnnoise(ctx) {
+  try {
+    if (ctx.sampleRate !== 48000) throw new Error(`rate ${ctx.sampleRate}`);
+    const simd = WebAssembly.validate(SIMD);
+    const [, wasm] = await Promise.all([ctx.audioWorklet.addModule("rnnoise.js"),
+      fetch(`rnnoise/rnnoise${simd ? "_simd" : ""}.wasm`).then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.arrayBuffer();
+      })]);
+    const node = new AudioWorkletNode(ctx, "rnnoise", { outputChannelCount: [2], processorOptions: { wasm } });
+    const ready = await new Promise((ok, ko) => {
+      node.port.onmessage = (ev) => (ev.data.error ? ko(new Error(ev.data.error)) : ok(ev.data));
+      setTimeout(() => ko(new Error("no answer")), 3000);  // never the microphone held up for it
+    });
+    node.port.onmessage = (ev) => { st.rnnCost = ev.data; };
+    trace(`rnn ready simd=${simd ? 1 : 0} clock=${ready.clock}`);
+    return node;
+  } catch (err) {
+    trace(`rnn off: ${err.name} ${err.message}`);
+    st.rnnNode = null;
+    return null;
+  }
+}
+
+function showNr() {
+  $("nr").textContent = `filtro ${!st.nr ? "no" : st.stream && !st.rnn ? "—" : "sì"}`;  // —: wanted, not running here
 }
 
 // Never in the background: iOS refuses it there (InvalidStateError), and after such a refusal the next
@@ -611,15 +673,18 @@ function checkMic(why, force = false) {
 function closeMic() {
   if (st.nodes) { for (const n of st.nodes) n.disconnect(); st.nodes = null; }
   if (st.stream) { st.stream.getTracks().forEach((t) => t.stop()); st.stream = null; trace("mic close"); }
+  st.rnn = false;
   vadReset();
 }
 
 setInterval(() => {
   if (!st.on) return;
   // clock: the context's own time; if it stands still between two lines the context does not render at all
+  // rnn=<mean>/<max>: ms RNNoise took per 10 ms frame in the last 5 s, on this device
+  const c = st.rnn && st.rnnCost;
   trace(`lvl floor=${st.floor === null ? "-" : st.floor.toFixed(0)} peak=${st.peak.toFixed(0)} ` +
         `frames=${st.frames} ctx=${st.ctx ? st.ctx.state : "-"} clock=${st.ctx ? st.ctx.currentTime.toFixed(1) : "-"} ` +
-        `mic=${micState()} play=${st.speaking ? 1 : 0}`);
+        `mic=${micState()} play=${st.speaking ? 1 : 0} rnn=${c ? `${c.mean.toFixed(2)}/${c.max.toFixed(2)}` : st.rnn ? "on" : "off"}`);
   if (st.stream && !st.frames) conv("il microfono non manda niente: pausa e parla", true);
   st.silent = st.stream && st.frames && st.peak <= -99 && !st.speaking ? st.silent + 1 : 0;
   if (st.silent >= 2) { st.silent = 0; checkMic("only zeros", true); }
@@ -648,7 +713,7 @@ function setOn(on, why = "tap") {
       return conv("questo browser non registra: scrivi", true);
     }
     if (!st.ctx) {
-      st.ctx = new AC();
+      try { st.ctx = new AC({ sampleRate: 48000 }); } catch { st.ctx = new AC(); }  // an older one takes no rate
       st.sink = st.ctx.createGain();
       st.sink.gain.value = 0;
       st.sink.connect(st.ctx.destination);
@@ -810,6 +875,16 @@ $("clear").onclick = async () => {
 };
 
 $("toggle").onclick = () => setOn(!st.on);
+// «filtro»: RNNoise on or off, kept by this browser (in the field, the same place heard both ways)
+try { st.nr = localStorage.getItem("voce-nr") !== "0"; } catch { /* no storage: on */ }
+showNr();
+$("nr").onclick = () => {
+  st.nr = !st.nr;
+  try { localStorage.setItem("voce-nr", st.nr ? "1" : "0"); } catch { /* for this page only */ }
+  trace(`filtro ${st.nr ? 1 : 0}`);
+  showNr();
+  if (st.stream) { closeMic(); openMic(); }  // the microphone again, through it or not
+};
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
 $("unattach").onclick = () => setAttached(null);
