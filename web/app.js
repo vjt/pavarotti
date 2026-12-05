@@ -119,6 +119,26 @@ new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, chara
 // iOS settles the layout of a turned screen in steps, some after the last resize
 window.addEventListener("orientationchange", () => setTimeout(toEnd, 400));
 
+// A bubble's words, as DOM nodes; in a reply, http(s) addresses become links that open over the app (an
+// in-app browser sheet, from a Home-screen app), never markup from the text.
+const URL_RE = /https?:\/\/[^\s<>"«»]+/g;
+function fill(span, text, links) {
+  span.replaceChildren();
+  let at = 0;
+  for (const m of links ? text.matchAll(URL_RE) : []) {
+    const url = m[0].replace(/[.,;:!?)\]}'»”]+$/, "");
+    span.append(text.slice(at, m.index));
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = url;
+    span.append(a);
+    at = m.index + url.length;
+  }
+  span.append(text.slice(at));
+}
+
 // Shows a message once (it can come from the POST, the event stream and the history), or updates its
 // words (a transcript); true if new.
 function upsert(e, state) {
@@ -127,14 +147,14 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
-    el.append(document.createTextNode(""), document.createElement("small"));
+    el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
     msgs.set(e.id, m);
     $("log").append(el);
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
-  m.el.firstChild.textContent = words(m.e);
+  fill(m.el.firstChild, words(m.e), m.e.who === "claude");
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
@@ -194,7 +214,9 @@ async function load() {
     const r = await fetch("api/history");
     if (r.status === 401) return unauthorized();
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    for (const e of (await r.json()).entries) {
+    const h = await r.json();
+    if (h.state) session(h.state);
+    for (const e of h.entries) {
       upsert(e);
       if (e.voice) st.loaded ? enqueue(e.id, e.voice) : st.played.add(e.id);
     }
@@ -214,6 +236,7 @@ function connect() {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") conv("risposta");
   });
+  es.addEventListener("agent", (ev) => session(JSON.parse(ev.data)));
   es.addEventListener("voice", (ev) => {
     const v = JSON.parse(ev.data);
     const m = msgs.get(v.id);
@@ -553,6 +576,37 @@ function setOn(on, why = "tap") {
 }
 
 // ---- wiring
+
+// ---- the session: context fill, model, busy; and clearing it
+
+// "claude-opus-5-5" → "Opus 5.5"
+function modelName(id) {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id.replace(/^claude-/, "");
+}
+
+function session(s) {
+  const pct = (100 * s.used) / s.window;
+  const bar = $("ctxbar");
+  bar.style.width = `${Math.min(100, pct)}%`;
+  bar.classList.toggle("warn", pct >= 25 && pct <= 35);
+  bar.classList.toggle("full", pct > 35);
+  $("ctx").title = `contesto ${pct.toFixed(1)}% di ${Math.round(s.window / 1000)}k`;
+  $("model").textContent = modelName(s.model);
+  $("session").hidden = false;
+  $("gear").hidden = !s.busy;
+}
+
+$("clear").onclick = async () => {
+  const title = document.querySelector("h1").textContent;
+  if (!confirm(`Il contesto di ${title} si azzera. Continuo?`)) return;
+  const r = await fetch("api/clear", { method: "POST" }).catch(() => null);
+  trace(`clear ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) conv("clear chiesto");
+  else if (r && r.status === 429) conv("clear già chiesto da meno di un minuto", true);
+  else if (r && r.status === 401) unauthorized();
+  else conv("clear non chiesto: errore", true);
+};
 
 $("toggle").onclick = () => setOn(!st.on);
 $("type").onsubmit = (ev) => {

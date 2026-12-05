@@ -26,10 +26,22 @@
     display: flex; flex-direction: column; max-width: 42rem; margin: 0 auto;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
   }
-  header { display: flex; align-items: baseline; gap: .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header { display: flex; align-items: center; gap: .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; }
   #status { color: var(--dim); font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status.bad { color: var(--bad); }
+  #status { flex: 1 1 auto; min-width: 0; }
+  #gear { display: inline-block; color: var(--dim); animation: spin 2s linear infinite; }
+  #gear[hidden], #session[hidden] { display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #session { display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
+  #ctx { width: 3.2rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
+  #ctxbar { height: 100%; width: 0; background: var(--on); }
+  #ctxbar.warn { background: #d9a400; }
+  #ctxbar.full { background: var(--bad); }
+  #clear { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
+           background: var(--it); color: var(--fg); touch-action: manipulation; }
+  .msg a { color: inherit; text-decoration: underline; }
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
@@ -50,7 +62,9 @@
 </style>
 </head>
 <body>
-<header><h1>{{title}}</h1><span id="status">…</span></header>
+<header><h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
+  <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="model"></span></span>
+  <button id="clear" type="button">azzera</button></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>
