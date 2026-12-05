@@ -273,15 +273,15 @@ function connect() {
 function enqueue(id, url) {
   if (st.played.has(id)) return;
   st.played.add(id);
-  if (!st.on || !st.ctx) return;  // in pausa the replies are only shown
-  st.queue.push({ id, url });
+  if (!st.ctx) return;  // before the first «parla» the replies are only shown; in pausa they play too:
+  st.queue.push({ id, url });  // «pausa» stops what plays then, not the answer to what was just said
   pump();
 }
 
 const decode = (buf) => new Promise((ok, ko) => st.ctx.decodeAudioData(buf, ok, (e) => ko(e || new Error("decode"))));
 
 async function pump() {
-  if (!st.on || st.speaking || !st.queue.length || st.utt) return;  // never over a sentence being said
+  if (!st.ctx || st.speaking || !st.queue.length || st.utt) return;  // never over a sentence being said
   st.speaking = true;
   vadReset();
   render();
@@ -311,7 +311,7 @@ async function pump() {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const buf = await decode(await r.arrayBuffer());
-    if (!st.on || me !== st.playN) return finish("dropped");
+    if (me !== st.playN) return finish("dropped");  // «pausa» meanwhile: playN moved on
     if (st.ctx.state !== "running") resume();
     const src = st.ctx.createBufferSource();
     src.buffer = buf;
@@ -414,16 +414,17 @@ function frame(x, rate) {
   if (u.under >= END_MS || u.ms >= MAX_MS) {
     st.utt = null;
     render();
-    const why = u.ms >= MAX_MS ? "cap" : "end";
-    if (u.speech < MIN_SPEECH_MS) {
-      trace(`utt drop ms=${Math.round(u.ms)} speech=${Math.round(u.speech)}`);
-    } else {
-      const wav = toWav(u.chunks, rate);
-      trace(`utt ${why} ms=${Math.round(u.ms)} speech=${Math.round(u.speech)} bytes=${wav.size}`);
-      sendAudio(wav, Math.round(u.ms));
-    }
+    uttSend(u, rate, u.ms >= MAX_MS ? "cap" : "end");
     pump();
   }
+}
+
+// An utterance that is over goes to the server, unless it was too little speech to be anything.
+function uttSend(u, rate, why) {
+  if (u.speech < MIN_SPEECH_MS) return trace(`utt drop ms=${Math.round(u.ms)} speech=${Math.round(u.speech)}`);
+  const wav = toWav(u.chunks, rate);
+  trace(`utt ${why} ms=${Math.round(u.ms)} speech=${Math.round(u.speech)} bytes=${wav.size}`);
+  sendAudio(wav, Math.round(u.ms));
 }
 
 // Mono float chunks at `rate` → 16-bit WAV at RATE, each output sample the mean of the input samples it
@@ -563,6 +564,10 @@ function setOn(on, why = "tap") {
     wakeLock();
     openMic();
   } else {
+    // «pausa» ends the sentence being said, it does not throw it away (one over a reply may be its echo)
+    const u = st.utt;
+    st.utt = null;
+    if (u && !u.barge) uttSend(u, st.ctx.sampleRate, "pausa");
     st.queue = [];
     if (st.playing) try { st.playing.stop(); } catch { /* not started */ }
     st.playN++;
