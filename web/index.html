@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Voce">
+<meta name="apple-mobile-web-app-title" content="{{name}}">
 <meta name="theme-color" content="#111">
 <link rel="manifest" href="voce.webmanifest">
-<title>Voce</title>
+<title>{{name}}</title>
 <style>
   :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; }
   @media (prefers-color-scheme: dark) {
@@ -50,7 +50,7 @@
 </style>
 </head>
 <body>
-<header><h1>Voce</h1><span id="status">…</span></header>
+<header><h1>{{title}}</h1><span id="status">…</span></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>

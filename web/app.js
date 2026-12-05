@@ -70,7 +70,7 @@ const msgs = new Map();  // id → {e, el, state}
 const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, risposta: 3 };
 
 function trace(ev) {
-  fetch("/api/trace", {
+  fetch("api/trace", {
     method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
     body: JSON.stringify({ ev: `${(performance.now() / 1000).toFixed(2)} ${ev}` }),
   }).catch(() => {});
@@ -166,7 +166,7 @@ async function send(text) {
   if (!text) return;
   conv("invio…");
   try {
-    upsert(await post("/api/say", "application/json", JSON.stringify({ text })), "inviato");
+    upsert(await post("api/say", "application/json", JSON.stringify({ text })), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
@@ -178,7 +178,7 @@ async function sendAudio(wav, ms) {
   conv("invio…");
   const t0 = performance.now();
   try {
-    const e = await post("/api/audio", "audio/wav", wav);
+    const e = await post("api/audio", "audio/wav", wav);
     trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
     upsert(e, "inviato");
     if (!msgs.get(e.id).e.heard) conv("trascrivo…");
@@ -191,7 +191,7 @@ async function sendAudio(wav, ms) {
 
 async function load() {
   try {
-    const r = await fetch("/api/history");
+    const r = await fetch("api/history");
     if (r.status === 401) return unauthorized();
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     for (const e of (await r.json()).entries) {
@@ -209,7 +209,7 @@ async function load() {
 
 let es = null;
 function connect() {
-  es = new EventSource("/api/events");
+  es = new EventSource("api/events");
   es.addEventListener("msg", (ev) => {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") conv("risposta");
@@ -238,7 +238,7 @@ function connect() {
   es.onerror = async () => {
     if (es.readyState !== EventSource.CLOSED) return conv("riconnessione…", true);
     // closed for good: the server said no, or it is down
-    const r = await fetch("/api/history").catch(() => null);
+    const r = await fetch("api/history").catch(() => null);
     if (r && r.status === 401) return unauthorized();  // no use retrying without the key
     conv("collegamento perso", true);
     setTimeout(connect, 5000);

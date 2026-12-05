@@ -1,33 +1,42 @@
 #!/usr/bin/env python3
-"""voce — the phone's side of a spoken conversation with a Claude Code session.
+"""voce — the phone's side of spoken conversations with Claude Code sessions, one per agent.
 
-The phone records and speaks; the transcription happens on the host, outside this server, which only
-moves files and text, with the standard library alone:
+The phone records and plays; transcription and synthesis happen on the host, outside this server, which
+only moves files and text, with the standard library alone. Each agent (a session) has its own page,
+cookie, history, inbox and audio, all under /a/<id>/; one agent's page or token never reaches another's.
+Under /a/<id>/:
 
-    POST /api/say    {text}        page → one JSON file in the inbox, which a watcher hands to the
-                                   session and then removes → 202 {id}
-    POST /api/audio  (audio/wav)   page → <name>.wav and <name>.json {id, time, text: "", audio: true}
-                                   in the inbox: the watcher transcribes it, then as above → 202 {id}
-    POST /api/heard  {id, text}    reply side: the transcript of an audio message → the pages
-    GET  /api/events               Server-Sent Events to every open page: messages and their state. A
-                                   page connecting puts a {wake: true} file in the inbox, at most
-                                   every WAKE_EVERY seconds: the watcher gets the transcriber ready
-    POST /api/reply  {text, re?}   from VOCE_REPLY_FROM with the reply token (bin/voce-say) → the pages
-    POST /api/voice/<id> (wav)     reply side: the reply <id> spoken (bin/voce-say synthesizes it), kept
-                                   in $VOCE_DATA/voice while the reply is in the history → the pages get
-                                   its URL, GET /api/voice/<id> (cookie), and play it
-    GET  /api/history              the last messages, for a reloaded page or a session that lost its own
+    /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
+    POST api/say    {text}       page → one JSON file in the agent's inbox, which a watcher hands to its
+                                 session and then removes → 202 {id}
+    POST api/audio  (audio/wav)  page → <name>.wav and <name>.json {id, time, text: "", audio: true} in
+                                 the inbox: the watcher transcribes it, then as above → 202 {id}
+    POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
+    GET  api/events              Server-Sent Events to the agent's open pages: messages and their state.
+                                 A page connecting puts a {wake: true} file in the inbox, at most every
+                                 WAKE_EVERY seconds: the watcher gets the transcriber ready
+    POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
+    POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
+                                 history → the pages get its URL, GET api/voice/<id>, and play it
+    GET  api/history             the last messages, for a reloaded page or a session that lost its own
+    POST api/trace  {ev}         the page's microphone and playback events, to the log
 
-Auth: the page link carries ?t=<VOCE_TOKEN>, which becomes a cookie; the API wants that cookie. The
-reply side (/api/reply, /api/heard) wants `Authorization: Bearer <VOCE_REPLY_TOKEN>` from an address in
-VOCE_REPLY_FROM. Every request must come from a private address. Static files carry no secret and need
-no auth.
+/ redirects to the first agent. Agents are $VOCE_DATA/agents.json, {"agents": [{id, title,
+token_sha256}]}, written by bin/voce-agent and re-read when it changes; each one's data is in
+$VOCE_DATA/<id>/.
 
-Environment: VOCE_TOKEN, VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default
-loopback), VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/certs/cert.pem, key.pem; an
-empty VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept, 100).
+Auth: the page link carries ?t=<token>, which becomes a cookie voce_<id> with Path=/a/<id>/; the API
+wants that cookie, whose SHA-256 must be the agent's. The reply side wants `Authorization: Bearer
+<VOCE_REPLY_TOKEN>` (one for every agent: the sessions run on the host) from an address in
+VOCE_REPLY_FROM. Every request must come from a private address.
+
+Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
+VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/certs/cert.pem, key.pem; an empty VOCE_CERT
+serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100).
 """
+import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import os
@@ -45,22 +54,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATIC = {  # path → (file, content type); index.html gets its own CSP below
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/index.html": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
-    "/voce.webmanifest": ("voce.webmanifest", "application/manifest+json"),
+STATIC = {  # outside the agents: a diagnostic page
     "/speech-test.html": ("speech-test.html", "text/html; charset=utf-8"),
     "/speech-test.webmanifest": ("speech-test.webmanifest", "application/manifest+json"),
 }
+PAGE = {  # under /a/<id>/; index.html gets the agent's title and its own CSP
+    "": ("index.html", "text/html; charset=utf-8"),
+    "index.html": ("index.html", "text/html; charset=utf-8"),
+    "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+}
+AGENT_PATH = re.compile(r"/a/([a-z][a-z0-9-]{0,31})(/.*)?")
 CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "base-uri 'none'; frame-ancestors 'none'")
-COOKIE = "voce"
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
-VOICE_PATH = re.compile(r"/api/voice/([0-9a-f]{8})")
+VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
 MAX_SAY = 4000
@@ -122,7 +132,7 @@ class Hub:
             for e in reversed(self.history):
                 if e["id"] == mid and e["who"] == "claude":
                     write_atomic(os.path.join(self.voice_dir, mid + ".wav"), wav)
-                    e["voice"] = f"/api/voice/{mid}"
+                    e["voice"] = f"api/voice/{mid}"  # relative: the page is at /a/<id>/
                     self._save()
                     self._broadcast("voice", {"id": mid, "url": e["voice"]})
                     return len(self.pages)
@@ -220,6 +230,52 @@ class Hub:
                         self._broadcast("status", {"id": mid, "state": "ricevuto"})
 
 
+class Agents:
+    """agents.json, re-read when it changes (checked at most every 2 s), and one Hub per agent."""
+
+    def __init__(self, data, keep):
+        self.data, self.keep = data, keep
+        self.file = os.path.join(data, "agents.json")
+        self.lock = threading.Lock()
+        self.list, self.stamp, self.checked = [], None, 0.0
+        self.hubs = {}
+        self.get(None)
+        log(f"agents: {', '.join(a['id'] for a in self.list) or 'none'}")
+
+    def _load(self):
+        if time.monotonic() - self.checked < 2:
+            return
+        self.checked = time.monotonic()
+        try:
+            stamp = os.stat(self.file).st_mtime_ns
+            if stamp != self.stamp:
+                with open(self.file, encoding="utf-8") as f:
+                    agents = json.load(f)["agents"]
+                self.list = [a for a in agents if AGENT_PATH.fullmatch(f"/a/{a['id']}")
+                             and re.fullmatch(r"[0-9a-f]{64}", a.get("token_sha256", ""))]
+                self.stamp = stamp
+        except FileNotFoundError:
+            self.list, self.stamp = [], None
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log(f"agents.json not loaded, keeping the previous list: {e}")
+
+    def get(self, aid):
+        with self.lock:
+            self._load()
+            return next((a for a in self.list if a["id"] == aid), None)
+
+    def first(self):
+        with self.lock:
+            self._load()
+            return self.list[0]["id"] if self.list else None
+
+    def hub(self, aid):
+        with self.lock:
+            if aid not in self.hubs:
+                self.hubs[aid] = Hub(os.path.join(self.data, aid), self.keep)
+            return self.hubs[aid]
+
+
 class TLS:
     """The server context, rebuilt when the certificate files change (renewal), the old one kept on
     a failed load (a half-written file during the renewal)."""
@@ -282,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         # never the query string: the page link carries the token. A trace logs itself.
-        if urlsplit(self.path).path == "/api/trace" and code == 204:
+        if urlsplit(self.path).path.endswith("/api/trace") and code == 204:
             return
         log(f"{self.client_address[0]} {self.command} {urlsplit(self.path).path} {code}")
 
@@ -311,13 +367,18 @@ class Handler(BaseHTTPRequestHandler):
     def peer(self):
         return ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
 
-    def cookie_ok(self):
+    @staticmethod
+    def token_ok(agent, token):
+        return bool(token) and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), agent["token_sha256"])
+
+    def cookie_ok(self, agent):
         c = SimpleCookie()
         try:
             c.load(self.headers.get("Cookie", ""))
         except Exception:
             return False
-        return COOKIE in c and hmac.compare_digest(c[COOKIE].value.encode(), self.server.token.encode())
+        name = f"voce_{agent['id']}"
+        return name in c and self.token_ok(agent, c[name].value)
 
     def reply_ok(self):
         auth = self.headers.get("Authorization", "")
@@ -365,110 +426,149 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
-    def do_GET(self):
+    def route(self):
+        """(agent, hub, rest) for /a/<id>/<rest>; None after answering anything else."""
+        url = urlsplit(self.path)
         if not self.peer().is_private:
             return self.fail(403, "lan only")
-        url = urlsplit(self.path)
-        if url.path in STATIC:
-            return self.static(url)
-        m = VOICE_PATH.fullmatch(url.path)
+        if self.command in ("GET", "HEAD"):
+            if url.path in STATIC:
+                name, ctype = STATIC[url.path]
+                with open(os.path.join(HERE, name), "rb") as f:
+                    return self.send(200, f.read(), ctype)
+            if url.path == "/":
+                first = self.server.agents.first()
+                if not first:
+                    return self.fail(404, "no agents")
+                return self.redirect(f"/a/{first}/", url.query)
+        m = AGENT_PATH.fullmatch(url.path)
+        agent = self.server.agents.get(m[1]) if m else None
+        if not agent:
+            return self.fail(404, "not found")
+        if not m[2]:
+            return self.redirect(f"/a/{agent['id']}/", url.query)
+        return agent, self.server.agents.hub(agent["id"]), m[2][1:]
+
+    def redirect(self, to, query):
+        self.send(302, b"", "text/plain", [("Location", to + (f"?{query}" if query else ""))])
+
+    def do_GET(self):
+        r = self.route()
+        if not r:
+            return
+        agent, hub, rest = r
+        if rest in PAGE:
+            return self.page(agent, rest)
+        if rest == "voce.webmanifest":
+            return self.manifest(agent)
+        m = VOICE_PATH.fullmatch(rest)
         if m:
-            if not (self.cookie_ok() or self.reply_ok()):
+            if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
-            wav = self.server.hub.voice_file(m[1])
+            wav = hub.voice_file(m[1])
             return self.send(200, wav, "audio/wav") if wav else self.fail(404, "no such voice")
-        if url.path == "/api/history":
-            if not (self.cookie_ok() or self.reply_ok()):
+        if rest == "api/history":
+            if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
-            return self.send(200, {"entries": self.server.hub.snapshot()})
-        if url.path == "/api/events":
-            if not self.cookie_ok():
+            return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
+                                   "entries": hub.snapshot()})
+        if rest == "api/events":
+            if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            return self.events()
+            return self.events(hub)
         self.fail(404, "not found")
 
     def do_POST(self):
-        if not self.peer().is_private:
-            return self.fail(403, "lan only")
-        path = urlsplit(self.path).path
-        if path == "/api/say":
-            if not self.cookie_ok():
+        r = self.route()
+        if not r:
+            return
+        agent, hub, path = r
+        if path == "api/say":
+            if not self.cookie_ok(agent):
                 return self.fail(401, "token")
             obj, err = self.body()
             text = obj.get("text") if obj else None
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_SAY:
                 return self.fail(400, err or "text")
-            entry = self.server.hub.say(" ".join(text.split()))
+            entry = hub.say(" ".join(text.split()))
             return self.send(202, {"id": entry["id"], "entry": entry})
-        if path == "/api/audio":
-            if not self.cookie_ok():
+        if path == "api/audio":
+            if not self.cookie_ok(agent):
                 return self.fail(401, "token")
             wav = self.wav(MAX_AUDIO)
             if wav is None:
                 return
-            entry = self.server.hub.say("", wav)
+            entry = hub.say("", wav)
             return self.send(202, {"id": entry["id"], "entry": entry})
-        m = VOICE_PATH.fullmatch(path)
-        if m:
-            if self.peer() not in self.server.reply_from:
-                return self.fail(403, "not from the host")
-            if not self.reply_ok():
-                return self.fail(401, "token")
-            wav = self.wav(MAX_VOICE)
-            if wav is None:
-                return
-            pages = self.server.hub.voice(m[1], wav)
-            if pages is None:
-                return self.fail(404, "no such reply")
-            return self.send(200, {"id": m[1], "pages": pages})
-        if path in ("/api/reply", "/api/heard"):
-            if self.peer() not in self.server.reply_from:
-                return self.fail(403, "not from the host")
-            if not self.reply_ok():
-                return self.fail(401, "token")
-            obj, err = self.body()
-            if path == "/api/heard":
-                mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
-                if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:
-                    return self.fail(400, err or "id, text")
-                pages = self.server.hub.heard(mid, " ".join(text.split()))
-                if pages is None:
-                    return self.fail(404, "no such audio message")
-                return self.send(200, {"id": mid, "pages": pages})
-            text, re = (obj.get("text"), obj.get("re")) if obj else (None, None)
-            if not isinstance(text, str) or not text.strip() or len(text) > MAX_REPLY:
-                return self.fail(400, err or "text")
-            if re is not None and not isinstance(re, str):
-                return self.fail(400, "re")
-            entry, pages = self.server.hub.reply(text.strip(), re)
-            return self.send(200, {"id": entry["id"], "pages": pages})
-        if path == "/api/trace":
-            # the page's microphone and voice events, to the log: what the phone does is otherwise
+        if path == "api/trace":
+            # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
-            if not self.cookie_ok():
+            if not self.cookie_ok(agent):
                 return self.fail(401, "token")
             obj, err = self.body()
             ev = obj.get("ev") if obj else None
             if not isinstance(ev, str) or not ev or len(ev) > 200:
                 return self.fail(400, err or "ev")
-            log(f"{self.client_address[0]} page: {ev.encode('unicode_escape').decode()}")
+            log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
-        self.fail(404, "not found")
+        m = VOICE_PATH.fullmatch(path)
+        if not (m or path in ("api/reply", "api/heard")):
+            return self.fail(404, "not found")
+        # the reply side
+        if self.peer() not in self.server.reply_from:
+            return self.fail(403, "not from the host")
+        if not self.reply_ok():
+            return self.fail(401, "token")
+        if m:
+            wav = self.wav(MAX_VOICE)
+            if wav is None:
+                return
+            pages = hub.voice(m[1], wav)
+            if pages is None:
+                return self.fail(404, "no such reply")
+            return self.send(200, {"id": m[1], "pages": pages})
+        obj, err = self.body()
+        if path == "api/heard":
+            mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
+            if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:
+                return self.fail(400, err or "id, text")
+            pages = hub.heard(mid, " ".join(text.split()))
+            if pages is None:
+                return self.fail(404, "no such audio message")
+            return self.send(200, {"id": mid, "pages": pages})
+        text, re_ = (obj.get("text"), obj.get("re")) if obj else (None, None)
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_REPLY:
+            return self.fail(400, err or "text")
+        if re_ is not None and not isinstance(re_, str):
+            return self.fail(400, "re")
+        entry, pages = hub.reply(text.strip(), re_)
+        return self.send(200, {"id": entry["id"], "pages": pages})
 
-    def static(self, url):
-        name, ctype = STATIC[url.path]
+    def page(self, agent, rest):
+        name, ctype = PAGE[rest]
         headers = []
-        token = parse_qs(url.query).get("t", [""])[0]
-        if token and hmac.compare_digest(token.encode(), self.server.token.encode()):
-            headers.append(("Set-Cookie", f"{COOKIE}={token}; Path=/; Max-Age=31536000; HttpOnly; Secure; "
-                                          "SameSite=Strict"))
+        token = parse_qs(urlsplit(self.path).query).get("t", [""])[0]
+        if token and self.token_ok(agent, token):
+            headers.append(("Set-Cookie", f"voce_{agent['id']}={token}; Path=/a/{agent['id']}/; Max-Age=31536000; "
+                                          "HttpOnly; Secure; SameSite=Strict"))
+        with open(os.path.join(HERE, name), "rb") as f:
+            body = f.read()
         if name == "index.html":
             headers.append(("Content-Security-Policy", CSP))
-        with open(os.path.join(HERE, name), "rb") as f:
-            self.send(200, f.read(), ctype, headers)
+            body = (body.replace(b"{{name}}", html.escape(f"Voce · {agent['title']}").encode())
+                        .replace(b"{{title}}", html.escape(agent["title"]).encode()))
+        self.send(200, body, ctype, headers)
 
-    def events(self):
-        hub = self.server.hub
+    def manifest(self, agent):
+        # no start_url: it is the address the app was added from, which carries ?t= — the Home-screen
+        # app has its own cookies, and gets the agent's from that first load
+        base = f"/a/{agent['id']}/"
+        name = f"Voce · {agent['title']}"
+        self.send(200, {"name": name, "short_name": name, "id": base, "scope": base, "lang": "it",
+                        "display": "standalone", "background_color": "#111111", "theme_color": "#111111"},
+                  "application/manifest+json")
+
+    def events(self, hub):
         q = hub.join()
         if q is None:
             return self.fail(503, "too many pages")
@@ -499,14 +599,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     env = os.environ
-    token, reply_token = env.get("VOCE_TOKEN", ""), env.get("VOCE_REPLY_TOKEN", "")
-    if len(token) < 32 or len(reply_token) < 32 or token == reply_token:
-        sys.exit("voce: VOCE_TOKEN and VOCE_REPLY_TOKEN must be set, 32+ characters, and differ")
+    reply_token = env.get("VOCE_REPLY_TOKEN", "")
+    if len(reply_token) < 32:
+        sys.exit("voce: VOCE_REPLY_TOKEN must be set, 32+ characters")
     srv = Server(("0.0.0.0", int(env.get("VOCE_PORT", "443"))), Handler)
-    srv.token, srv.reply_token = token, reply_token
+    srv.reply_token = reply_token
     srv.reply_from = {ipaddress.ip_address(a.strip())
                       for a in env.get("VOCE_REPLY_FROM", "127.0.0.1,::1").split(",") if a.strip()}
-    srv.hub = Hub(env.get("VOCE_DATA", "/data"), int(env.get("VOCE_HISTORY", "100")))
+    srv.agents = Agents(env.get("VOCE_DATA", "/data"), int(env.get("VOCE_HISTORY", "100")))
     cert = env.get("VOCE_CERT", "/certs/cert.pem")
     srv.tls = TLS(cert, env.get("VOCE_KEY", "/certs/key.pem")) if cert else None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

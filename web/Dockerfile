@@ -3,7 +3,7 @@
 FROM smallstep/step-cli:0.28.6
 USER root
 RUN apk add --no-cache python3
-COPY server.py entrypoint.sh index.html app.js sw.js voce.webmanifest speech-test.html speech-test.webmanifest /app/
+COPY server.py entrypoint.sh index.html app.js sw.js speech-test.html speech-test.webmanifest /app/
 USER step
 ENV STEPPATH=/tmp/step PYTHONDONTWRITEBYTECODE=1
 EXPOSE 80 443

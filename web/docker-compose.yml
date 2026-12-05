@@ -12,7 +12,6 @@ services:
       - VOCE_DOMAIN
       - VOCE_CA_URL
       - VOCE_CA_PROVISIONER
-      - VOCE_TOKEN
       - VOCE_REPLY_TOKEN
       - VOCE_REPLY_FROM
     volumes:
