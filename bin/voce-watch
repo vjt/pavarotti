@@ -307,7 +307,7 @@ sub_entry() {
     --argjson tb "${tb:-null}" --argjson bg "$(bg_tasks "$j")" '
     {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
      start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), tool: ($tb.tool // "")[:40], last: $last,
-     finished: (.finished == true), busy: ($tb.busy // true), bg: $bg}' "${j%.jsonl}.meta.json" 2>/dev/null
+     finished: (.finished == true), busy: (if $tb then $tb.busy else true end), bg: $bg}' "${j%.jsonl}.meta.json" 2>/dev/null
 }
 
 # Context fill, model and busy from the end of the newest transcript; one JSON line, or nothing.
@@ -346,8 +346,10 @@ state_loop() {
       [[ $key != "$last" ]] && { last=$key; st=$(read_state "$f"); sb=$(bg_tasks "$f"); }
     fi
     # the subagents of the last 4 hours: shown while they wrote in the last 15 minutes, or wait on background work;
-    # finished ones for 10 minutes (the page)
-    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -240 -printf '%T@ %p\n' 2>/dev/null)
+    # finished ones for 10 minutes (the page). One resumed after a /clear (SendMessage) goes on in a transcript of the
+    # new session and its old one stays, the same agent-<id>: only the newest of each id is read
+    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -240 -printf '%T@ %p\n' 2>/dev/null \
+           | sort -rn | awk '{ id = $2; sub(/.*\//, "", id) } !seen[id]++')
     if [[ $list != "$subl" ]] || (( EPOCHSECONDS - sat >= 30 )); then
       subl=$list sat=$EPOCHSECONDS e=""
       while read -r t j; do
