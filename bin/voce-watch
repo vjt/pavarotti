@@ -10,9 +10,9 @@
 #                                    (the remote when it answers, here otherwise), the same MSG line,
 #                                    `voce-say --heard` puts the words on the page, both files removed.
 #                                    Nothing understood (empty, or one of whisper's stock phrases for noise
-#                                    and silence, NOISE below, without a short clear phrase heard by the
-#                                    page) = heard "" and NO MSG line. Optional speech, voiced: ms the page
-#                                    heard over its level gate, and as voice by RNNoise.
+#                                    and silence: PHANTOM below, or NOISE without a short clear phrase heard
+#                                    by the page) = heard "" and NO MSG line. Optional speech, voiced: ms the
+#                                    page heard over its level gate, and as voice by RNNoise.
 #   {id, time, text, image: "<name>"} an image, <name> in <agent>/images/ where it stays (only the .json is
 #                                    removed): ONE line `IMG <id> <absolute path> "<caption as a JSON string>"`,
 #                                    the caption "" when none was typed. The session reads it (Read) from that
@@ -39,7 +39,11 @@
 #   line is not an assistant message that ended the turn, nor an interruption);
 # - from its tmux pane (claude running in $WATCHD_DIR), as claude-tgbot's /status reads it: busy, which wins
 #   over the transcript's, since when and the spinner's text (work);
-# - its subagents (subagents below), and the models it may be switched to.
+# - its subagents (subagents below), and the models it may be switched to;
+# - the subscription's budget, when the agent has `budget` in agents.json (voce-agent budget) and VOCE_BUDGET
+#   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines}: claude-tgbot's
+#   `python3 <claude-tgbot>/usage.py <its consumer dir>`, run every BUDGET_EVERY s. It reads that bridge's own
+#   usage samples: no second reader of the OAuth token, no extra call to the usage endpoint.
 # Nothing else of the transcript leaves this script.
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
@@ -69,14 +73,22 @@ LAST_MODEL=0
 MODEL_EVERY=10
 MODEL_RE='^[A-Za-z0-9][]A-Za-z0-9._[-]{0,55}$'  # claude-tgbot's MODEL_NAME: it is typed into a terminal
 SAY=("$PAV/bin/voce-say" --agent "$AGENT" ${VOCE_ENV:+--env "$VOCE_ENV"})
+BUDGET=${VOCE_BUDGET:-$(sed -n 's/^VOCE_BUDGET=//p' "${VOCE_ENV:-$HOME/.config/voce/env}" 2>/dev/null | tail -n1)}
+BUDGET=${BUDGET#[\"\']} BUDGET=${BUDGET%[\"\']}
+BUDGET_EVERY=300
 # Whisper's stock phrases, made up on noise and silence (measured: «Grazie.», «Thank you.», «Bye.», «Shh.»,
-# «Alla prossima.»): the whole transcript, lower case, punctuation gone. One of them reaches the session only
-# when the page heard a short clear phrase: RNNoise's voiced time, when the page had it, at least VOICED_MIN ms,
-# else the time over its level gate at least SPEECH_MIN, and at most PHANTOM_MAX either way (a long capture that
-# comes out as one stock phrase is noise). Without either, an older page: dropped. Measured: piper's «Grazie.»
-# through the page, 300-780 ms voiced and 341-981 over the gate (car and quiet room); whisper's phantoms on
-# noise, 279-427 ms over the gate, and 7523 on a 30 s capture in a car.
-NOISE='^(grazie|grazie mille|grazie a tutti|grazie per la visione|buona visione|alla prossima|ciao|ciao a tutti|sottotitoli .*|.*amara\.org.*|.*qtss.*|thank you|thank you very much|thanks for watching|thank you for watching|bye|bye bye|okay|ok|oh|huh|hmm|shh|so|you|come on)$'
+# «Alla prossima.»), matched on the whole transcript, lower case, punctuation gone, hyphens as spaces.
+# PHANTOM: never said to an agent (the English ones, the subtitle credits), one or several: always dropped. The
+# page's numbers do not tell them apart: on the iPhone, with nobody talking, «Thank you.» came with 500 ms voiced,
+# «Bye.» 790, «Bye-bye.» 250.
+# NOISE: Italian words that are also real answers. One reaches the session only when the page heard a short clear
+# phrase: RNNoise's voiced time, when the page had it, at least VOICED_MIN ms, else the time over its level gate
+# at least SPEECH_MIN, and at most PHANTOM_MAX either way (a long capture that comes out as one stock phrase is
+# noise). Without either, an older page: dropped. Measured: piper's «Grazie.» through the page, 300-780 ms voiced
+# and 341-981 over the gate (car and quiet room); whisper's phantoms on noise, 279-427 ms over the gate, and 7523
+# on a 30 s capture in a car.
+PHANTOM='^((thank you|thank you very much|thank you so much|thanks|thanks for watching|thank you for watching|bye|bye bye|see you|see you next time|huh|hmm|oh|shh|so|you|come on|grazie per la visione|buona visione|sottotitoli .*|.*amara\.org.*|.*qtss.*)( |$))+$'
+NOISE='^(grazie|grazie mille|grazie a tutti|alla prossima|ciao|ciao a tutti|okay|ok)$'
 VOICED_MIN=150 SPEECH_MIN=300 PHANTOM_MAX=1500
 
 if [[ ! $AGENT =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
@@ -129,11 +141,12 @@ audio_msg() {
   rm -f -- "$err"
   # whisper marks non-speech as [BLANK_AUDIO], (music), *thud* and the like; segments come one per line
   text=$(jq -Rrs 'gsub("\\[[^\\]]*\\]|\\([^)]*\\)|\\*[^*]*\\*"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")' <<<"$raw")
-  # noise: true (a stock phrase, dropped), kept (one, but the page heard a short clear phrase), false
-  noise=$(jq -r --arg t "$text" --arg re "$NOISE" --argjson vmin "$VOICED_MIN" --argjson smin "$SPEECH_MIN" \
-    --argjson max "$PHANTOM_MAX" '(if (.voiced | type) == "number" then [.voiced, $vmin]
+  # noise: true (a stock phrase, dropped), kept (an Italian one, but the page heard a short clear phrase), false
+  noise=$(jq -r --arg t "$text" --arg ph "$PHANTOM" --arg re "$NOISE" --argjson vmin "$VOICED_MIN" \
+    --argjson smin "$SPEECH_MIN" --argjson max "$PHANTOM_MAX" '(if (.voiced | type) == "number" then [.voiced, $vmin]
       elif (.speech | type) == "number" then [.speech, $smin] else null end) as $s
-    | (if ($t | ascii_downcase | gsub("[.,;:!?]"; "") | test($re) | not) then "false"
+    | ($t | ascii_downcase | gsub("[.,;:!?…]"; "") | gsub("-"; " ") | gsub("\\s+"; " ") | gsub("^ | $"; "")) as $n
+    | (if ($n | test($ph)) then "true" elif ($n | test($re) | not) then "false"
        elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
     | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
   [[ $noise == true* ]] && text=
@@ -255,8 +268,15 @@ read_state() {
       end' 2>/dev/null
 }
 
+# The budget as VOCE_BUDGET prints it, checked; nothing when the agent has it off or there is no command.
+budget() {
+  [[ -n $BUDGET ]] && jq -e --arg a "$AGENT" 'any(.agents[]?; .id == $a and .budget == true)' "$AGENTS" >/dev/null 2>&1 || return
+  timeout 20 bash -c "$BUDGET" 2>/dev/null | jq -c 'select((.at | type) == "number" and (.level | IN(0, 1, 2, 3))
+    and (.lines | type) == "array") | {at: (.at | floor), level, lines: [.lines[] | strings | .[:300]][:6]}' 2>/dev/null
+}
+
 state_loop() {
-  local f key last="" st="" list subl="-" sa="" ps in seen="" full short posted="" at=0
+  local f key last="" st="" list subl="-" sa="" ps in seen="" full short posted="" at=0 bu="" bat=0
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
     if [[ -n $f ]]; then
@@ -266,14 +286,15 @@ state_loop() {
     list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -15 -printf '%T@ %p\n' 2>/dev/null)
     [[ $list != "$subl" ]] && { subl=$list; sa=$(subagents <<<"$list"); }
     ps=$(pane_state)
+    (( EPOCHSECONDS - bat >= BUDGET_EVERY )) && { bat=$EPOCHSECONDS; bu=$(budget); }
     (( EPOCHSECONDS - at >= 60 )) && posted="" seen=""  # once a minute anyway: a restarted server knows nothing
     # the same inputs make the same state (the spinner's seconds aside): composed only when one changed
-    in="$st $sa ${ps%,\"took\":*}"
+    in="$st $sa ${ps%,\"took\":*} $bu"
     [[ $in == "$seen" ]] && { sleep 3; continue; }
     seen=$in
-    # posted when it changes, `short` of it: the percent, not the tokens; since when it works and when a
-    # subagent last wrote change on their own, so the latter counts by 15 s
-    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" \
+    # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
+    # a subagent last wrote change on their own, so the latter counts by 15 s
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" \
         --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" '
       ($ps | fromjson? // null) as $p
       | ($st | fromjson) + ($sa | fromjson? // {})
@@ -281,7 +302,8 @@ state_loop() {
                                            else null end)} else {} end)
       + {models: [$ag | fromjson? | .agents[]? | select(.id == $a) | .models // [] | .[]
                   | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,55}\\z"))][:8]}
-      | ., (del(.work.since) | .used = (.used * 100 / .window | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
+      + ($bu | fromjson? // null | if . then {budget: .} else {} end)
+      | ., (del(.work.since) | .used = (.used / 1000 | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
            | tojson)' 2>/dev/null)
     if [[ -n $full && $short != "$posted" ]]; then
       if "${SAY[@]}" --state <<<"$full" >/dev/null 2>&1; then posted=$short; at=$EPOCHSECONDS; else seen=""; fi

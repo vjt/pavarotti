@@ -21,9 +21,11 @@ labels.
   Home-screen app with its own icon.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
   library, camera, files, paste), and files from the session back to the phone.
-- **The session's status** in the header: context fill, model, a gear while it works, and a panel with what
-  it is doing and its subagents. Switch its model from a list, or clear its context.
+- **The session's status** in the header: context size in tokens, model, a gear while it works, and a panel
+  with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
+  its context.
 - **Web Push** of a reply when no page of the agent is in front.
+- **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
 - **Speech recognition** with whisper.cpp: one language, `auto`, or a list such as `it,en`, with a
   fallback to the first when whisper detects another one. Whisper's stock phrases for noise and silence are
   dropped, not handed to the session.
@@ -60,7 +62,7 @@ labels.
    AudioContext that records. A single audio session records and plays, and the page knows exactly when
    the reply ends.
 4. Every 3 s, `voce-watch` reads the end of the session's transcript and its tmux pane, and posts the
-   session's state (context fill, model, busy, subagents) to the page when it changes.
+   session's state (context size, model, busy, subagents, budget) to the page when it changes.
 
 ## Setup from zero
 
@@ -250,7 +252,8 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 | `VOCE_ENV` | `voce-watch` | the `--env` it passes to `voce-say` |
 | `WATCHD_DIR` | `voce-watch` | the session's working directory (claude-watchd sets it). It is used to find the session's transcripts and its tmux pane |
 | `VOCE_TRANSCRIPTS` | `voce-watch` | the transcript directory, instead of the Claude Code project directory of `WATCHD_DIR` |
-| `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window the fill is measured against, `1000000` |
+| `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window posted with the state, `1000000` (the page shows tokens) |
+| `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
 
 ### Agents: `bin/voce-agent`
 
@@ -260,7 +263,8 @@ voce-agent add <id> "<title>"        a new agent and token; the link goes once t
 voce-agent revoke <id>               its link stops working; its data stays
 voce-agent watchdog <id> <instance>  «azzera» clears it through claude-watchdog@<instance>; - for none
 voce-agent models <id> "<names>"     the models the page may switch it to (up to 8); - for none: no switch
-voce-agent list                      ids, titles, watchdogs and models, never tokens
+voce-agent budget <id> on|off        the subscription's budget in its status panel (VOCE_BUDGET)
+voce-agent list                      ids, titles, watchdogs, models and budget, never tokens
 voce-agent icon <id>                 icon-180/192/512.png from <data>/<id>/avatar.jpg, cropped square;
                                      again when the avatar changes, then reinstall the Home-screen app
 ```
@@ -279,7 +283,8 @@ bin/tts reply.ogg < text.txt        # OGG/Opus at 32 kbit/s, the Telegram voice-
 ```
 
 Both print where they ran on stderr: `stt: remote`, `tts: local`, and so on. `stt` converts any input to
-16 kHz mono with ffmpeg inside the container. `tts -` always runs locally, because it is the form the
+16 kHz mono with ffmpeg inside the container. For the wake below it measures the audio with the host's
+`ffprobe`; without one it says so and transcribes locally. `tts -` always runs locally, because it is the form the
 remote is called with.
 
 ### A faster machine, when it is on
@@ -337,7 +342,8 @@ The page's labels are Italian:
 |---|---|
 | «parla» / «pausa» | talk / pause |
 | «invia» | send |
-| «azzera» | clear the session's context |
+| «azzera» (↺) | clear the session's context |
+| «filtro» (sound bars) | the noise filter: green on, struck through off, yellow wanted but not running |
 | «notifiche» | notifications |
 | «ascolto», «sento…», «risposta» | listening, hearing speech, a reply playing |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
@@ -346,12 +352,22 @@ The page's labels are Italian:
 **Listening.** «parla» opens the microphone once, inside the tap, with the browser's echo cancellation,
 noise suppression and gain control on. It stays open until «pausa». The detector compares each frame's
 level with an adaptive noise floor. Every utterance it finds goes to the server as a WAV, with a short
-pre-roll, and short noises are dropped. Its constants are at the top of `web/app.js`. While listening, the
+pre-roll, and short noises are dropped. Its constants are at the top of `web/app.js`. The bar under the log
+is the level: empty at -70 dB, normal speech at about three quarters. While listening, the
 page asks to keep the screen on, because a locked screen closes the microphone. A microphone track that
 goes mute, ends, or sends only zeros is opened again, with no tap. «pausa» sends the sentence being said,
 instead of throwing it away.
 
-**Noise.** (Placeholder: noise handling is documented here with its change.)
+**Noise.** The microphone goes through RNNoise (`web/rnnoise.js`, an AudioWorklet; its WebAssembly builds,
+SIMD and plain, and its BSD licence in `web/rnnoise/`) before the detector and the recording. The page asks
+for a 48 kHz AudioContext, RNNoise's rate, and the browser resamples the microphone. RNNoise also gives
+each frame a voice probability: the page counts the **voiced** ms of each utterance, and sends them with the
+ms over its level gate, `POST api/audio?speech=<ms>&voiced=<ms>`, kept in the inbox JSON. The header's
+filter button turns it off and on, remembered by the browser. A browser without AudioWorklet, without
+WebAssembly in it, or not at 48 kHz gets the raw microphone, and the trace says why (`rnn off: …`).
+Through RNNoise the detector wants 15 dB over the noise floor (`RNN_OVER_DB`), 10 without it (`OVER_DB`):
+the floor drops, and voices behind would trigger. Whisper's stock phrases are handled by `voce-watch`
+(below).
 
 **Replies.** Each reply plays once, never over a sentence being said, and only while the page is in front.
 Replies that were already in the history when the page loaded, or that came before the first «parla», are
@@ -361,12 +377,21 @@ open over the app. `voce-say` says «link» in their place.
 **Barge-in.** While a reply plays, and for a moment after it, the detector listens behind a stricter, fixed
 gate. The reply's own voice, after the phone's echo cancellation, stays under the gate. Speech close to the
 phone goes over it, and enough of it stops the reply and the replies queued after it. The reply's bubble is
-marked «interrotta» (cut), and what you said goes as an ordinary utterance.
+marked «interrotta» (cut), and what you said goes as an ordinary utterance. Any new message from the page
+stops the reply and drops the queue too, barge-in or not: a typed one, a file, an utterance that ends and
+goes (one said while a reply was on its way, or over one that then ended by itself). Replies that come
+after it play as usual. The trace says `play stop=barge|typed|file|utterance` and `queue dropped <why> n=`.
 
 **In the background.** When the page is hidden, it goes to «pausa» and closes its event stream: iOS leaves
 the microphone of a page in the background stuck. With the stream closed, the server pushes replies as
 notifications. Back in front, the stream opens again, the history brings what came meanwhile, and that
 plays.
+
+**Scrolling.** The app never moves as a whole: only the conversation scrolls, and the box once it has
+more than four lines. A drag anywhere else does nothing, and so does one that pushes either past its end.
+With the keyboard up, iOS would otherwise pan the whole app, header and all. Scrolled up, a round ↓ over the
+log's corner goes back to the end, with a dot when something came meanwhile; a reply that comes then leaves
+the log where it is, a message of yours brings it to the end.
 
 **Typing.** The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
 ⌘/Ctrl+Enter from a real keyboard, and the line breaks reach the session.
@@ -381,18 +406,20 @@ because there a link or a download replaces the app with the file and gives no w
 downloads the file.
 
 **The header.**
-- **The bar**: the context fill of the last reply, as a share of `VOCE_CONTEXT_WINDOW`. The bar is drawn
-  full at 40%, yellow from 25% and red over 35%; these constants in `app.js` suit a session cleared at
-  35%.
+- **The bar**: the context of the last reply, in tokens («122k»), whatever the window: what counts is its
+  size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
 - **The model**: the model of the last reply.
 - **A gear**: shown while the session works.
 - **A tap on the bar** opens a panel: working since when and at what (the spinner's text) or idle; the
   context and model; the running subagents, each with its description, model, start, last tool and when;
-  and those finished in the last 10 minutes.
+  those finished in the last 10 minutes; and, with `voce-agent budget <id> on`, the subscription's budget as
+  claude-tgbot's `/bolletta` words it (the week, today's share, when the tokens run out at this pace if they
+  do before the reset, Anthropic's status), with the age of its sample.
 - **A tap on the model** (dotted underline when the agent has a list) lists the models from `voce-agent
   models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
   input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
-- **«azzera»** asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
+- **The filter** (sound bars): RNNoise on or off, above.
+- **«azzera»** (↺) asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
   `claude-watchdog@<instance>.service`, which clears the session at the end of its turn. At most one per
   minute.
 
@@ -408,7 +435,11 @@ its event stream open is pushed to every subscription of the agent:
 - The container needs outbound HTTPS to the push services.
 
 **Trace.** The page posts its microphone, utterance, upload and playback events to `api/trace`, and the
-server logs them: names and numbers, never words. Read them with `docker logs voce | grep page:`.
+server logs them: names and numbers, never words. Read them with `docker logs voce | grep page:`. Among
+them: `rnn ready simd=0|1 clock=perf|date` (RNNoise loaded), `mic open … rnn=0|1`, `filtro 0|1`, every 5 s
+`lvl floor= peak= … rnn=<mean>/<max>` (dB, and RNNoise's ms per 10 ms frame: near 10 it cannot keep up),
+`utt end ms= speech= voiced= bytes=`. The gates' constants, at the top of `app.js`: while a reply plays the
+detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speech stop it.
 `/speech-test.html` is a diagnostic of the phone's own recognition and synthesis.
 
 ### `bin/voce-watch <agent>`
@@ -423,8 +454,11 @@ FILE <id> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/f
 VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
 ```
 
-- A spoken message whose transcript is empty, or only one of whisper's stock phrases for noise and silence
-  (mostly Italian ones, such as «Grazie.»), produces no line. The page shows «non capito».
+- A spoken message whose transcript is empty, or only whisper's stock phrases for noise and silence,
+  produces no line. The page shows «non capito». The English ones and the subtitle credits («Thank you.»,
+  «Bye-bye.», «Sottotitoli … Amara.org») go always. The Italian ones that are also real answers («Grazie.»,
+  «Ciao.», «Ok.») go through only when the page heard a short clear phrase: 150 to 1500 ms voiced (300 to
+  1500 over the gate without the filter). `stt.log` says `noise=true|kept|false speech= voiced=`.
 - A failed transcription keeps the WAV as `.bad-*` in the inbox.
 - Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
   claude-watchdog) and `model` (types `/model <name>` into the pane). Of these, only a failed clear prints
@@ -440,6 +474,10 @@ The session's state is collected from three places:
   which wins over the transcript's, plus since when and the spinner's text.
 - **The subagents**: Claude Code's `subagents/agent-*.jsonl` written in the last 15 minutes, with their
   `.meta.json`.
+- **The budget**, for an agent with `voce-agent budget <id> on`: `VOCE_BUDGET`'s output, every 5 minutes.
+  The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
+  reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage
+  endpoint. It has the week, not the 5-hour window.
 
 The state is posted when it changes, and once a minute anyway. Nothing else of the transcript leaves the
 host. Without a transcript directory there is no status. The pane is found only through `WATCHD_DIR`, and
@@ -469,8 +507,8 @@ text shown and exits 0, because the reply did go out. Network errors and 5xx ans
 `py_vapid`, all in the image). It moves files and text and never touches audio. Its header lists every
 endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redirects to the first agent.
 
-- **Auth.** Every request must come from a private address. 100.64.0.0/10, used by some mesh VPNs, does
-  not count as private.
+- **Auth.** Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade NAT,
+  which some VPNs hand out; not routed on the Internet either).
   - The page's link carries `?t=<token>`, which the server turns into a cookie `voce_<id>` with
     `Path=/a/<id>/`. One agent's page never reaches another's.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
@@ -489,7 +527,7 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 The data directory:
 
 ```
-agents.json        {agents: [{id, title, token_sha256, watchdog?, models?}]}, written by voce-agent
+agents.json        {agents: [{id, title, token_sha256, watchdog?, models?, budget?}]}, written by voce-agent
 vapid.pem          the Web Push key
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them

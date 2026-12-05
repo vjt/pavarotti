@@ -9,7 +9,9 @@
                                      claude-watchdog@<inst> (voce-watch sends it SIGUSR1); - for none
     voce-agent models <id> "<names>"  the models the page may switch the session to (`/model <name>` typed by
                                      voce-watch), e.g. "opus sonnet haiku"; - for none: no switch
-    voce-agent list                  ids, titles, watchdogs and models, never tokens
+    voce-agent budget <id> on|off    the subscription's budget in the page's status panel (voce-watch runs
+                                     VOCE_BUDGET); the subscription is the account's, so one per agent
+    voce-agent list                  ids, titles, watchdogs, models and budget, never tokens
     voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
                                      -192 and -512.png next to it, cropped square, which the page and its
                                      manifest then name. Again when the avatar changes; reinstall the app.
@@ -71,6 +73,9 @@ def main():
     p = sub.add_parser("models")
     p.add_argument("id")
     p.add_argument("names")
+    p = sub.add_parser("budget")
+    p.add_argument("id")
+    p.add_argument("on", choices=("on", "off"))
     sub.add_parser("list")
     sub.add_parser("icon").add_argument("id")
     a = ap.parse_args()
@@ -91,7 +96,19 @@ def main():
 
     if a.cmd == "list":
         for x in agents:
-            print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}")
+            print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}"
+                  f"\t{'budget' if x.get('budget') else '-'}")
+        return
+    if a.cmd == "budget":
+        x = next((x for x in agents if x["id"] == a.id), None)
+        if not x:
+            sys.exit(f"voce-agent: no agent {a.id}")
+        if a.on == "on":
+            x["budget"] = True
+        else:
+            x.pop("budget", None)
+        save(path, agents)
+        print(f"{a.id} budget {a.on}")
         return
     if a.cmd == "models":
         x = next((x for x in agents if x["id"] == a.id), None)

@@ -16,8 +16,13 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ "$1" = - ]; then cat > "$tmp/in"; in=$tmp/in; else in=$(readlink -f "$1"); fi
 [ -z "${STT_LOCAL:-}" ] || VOICE_REMOTE=
 if remote stt < "$in"; then echo "stt: remote" >&2; exit 0; fi
-secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null | cut -d. -f1)
-if [ -n "${VOICE_REMOTE:-}" ] && [ -n "${VOICE_WAKE:-}" ] && [ "${secs:-0}" -ge "${VOICE_WAKE_AFTER:-180}" ]; then
+secs=0
+if [ -n "${VOICE_REMOTE:-}" ] && [ -n "${VOICE_WAKE:-}" ]; then
+  # the audio's length, for the wake only: without ffprobe here it is unknown, and it is transcribed here
+  secs=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null | cut -d. -f1) ||
+    { echo "stt: the audio's length is unknown (ffprobe: exit $?), the remote is not woken" >&2; secs=0; }
+fi
+if [ "${secs:-0}" -ge "${VOICE_WAKE_AFTER:-180}" ] 2>/dev/null; then
   echo "stt: ${secs} s of audio and the remote is down: waking it" >&2
   eval "$VOICE_WAKE" >&2 || true
   for (( t = 0; t < ${VOICE_WAKE_WAIT:-180}; t += 5 )); do
