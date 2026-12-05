@@ -196,6 +196,13 @@ bin/voce-agent watchdog claude <instance>   # «azzera» clears it through claud
 bin/voce-agent models claude "opus sonnet haiku"   # the models the page may switch it to
 ```
 
+Per user, one app for several agents: its own Home-screen icon, in place of the agent's its link opens
+(the header still shows each agent's):
+
+```
+bin/voce-agent user icon alice ~/team.jpg    # web/data/icons/<hash>-180/192/512.png; - drops it
+```
+
 ### 5. The phone
 
 Open the user's link (the content of `~/.config/voce/<user>.link`) on the phone. The link carries the token
@@ -279,14 +286,18 @@ voce-agent user name <user> <name>   who the user is (letters, digits, . _ -; up
 voce-agent user role <user> <role>   admin, publisher or viewer
                                      (add and user add take --name and --role too; by default the user's id
                                      and publisher)
+voce-agent user icon <user> <image>  the user's own Home-screen icon, in place of its agent's: icons/<hash>-180/
+                                     192/512.png from <image> (<hash> of its bytes), cropped square, which the
+                                     page and its manifest name for that user; - drops it (the files stay).
+                                     Reinstall the Home-screen app
 voce-agent user revoke <user>        its link stops working
 voce-agent revoke <id>               the agent goes, from every user's list too (a user left with none goes);
                                      its data stays
 voce-agent watchdog <id> <instance>  «azzera» clears it through claude-watchdog@<instance>; - for none
 voce-agent models <id> "<names>"     the models the page may switch it to (up to 8); - for none: no switch
 voce-agent budget <id> on|off        the subscription's budget in its status panel (VOCE_BUDGET)
-voce-agent list                      ids, titles, watchdogs, models and budget; each user and its agents;
-                                     never tokens
+voce-agent list                      ids, titles, watchdogs, models and budget; each user, its agents and
+                                     icon; never tokens
 voce-agent icon <id>                 icon-180/192/512.png from <data>/<id>/avatar.jpg, cropped square;
                                      again when the avatar changes, then reinstall the Home-screen app
 ```
@@ -672,8 +683,9 @@ The data directory:
 
 ```
 agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents, name,
-                   role}]}, written by voce-agent
+                   role, icon?}]}, written by voce-agent
 vapid.pem          the Web Push key
+icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-agent user icon), kept
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)

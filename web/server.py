@@ -67,9 +67,14 @@ Under /a/<id>/:
                                  service worker shows it. 404/410 drops it
     icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
                                  (bin/voce-agent icon): index.html and the manifest name them only then
+    icons/<hash>-180.png -192 -512   a user's own Home-screen icon, $VOCE_DATA/icons/ (bin/voce-agent user icon),
+                                 in place of the agent's: index.html, for a request of that user (its ?t=, else
+                                 its cookie), names it, and the manifest as voce.webmanifest?i=<hash>, whose
+                                 icons are then those. The header's avatar stays the agent's. No cookie, as the
+                                 agent's
 
 / redirects to the first agent. Agents and users are $VOCE_DATA/agents.json, {"agents": [{id, title}],
-"users": [{id, token_sha256, agents: [<agent id>...], name?, role?}]}, written by bin/voce-agent and re-read
+"users": [{id, token_sha256, agents: [<agent id>...], name?, role?, icon?}]}, written by bin/voce-agent and re-read
 when it changes; each agent's data is in $VOCE_DATA/<id>/. A user without a name is named by its id, one
 without a role is a publisher. In a file from before users, an agent's own token_sha256 is a user who opens
 that agent alone.
@@ -167,6 +172,8 @@ MEDIA = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "ogg": "au
          "mov": "video/quicktime", "webm": "video/webm"}
 KEPT_PATH = re.compile(r"api/(image|file)/(\d{8}T\d{9}-[0-9a-f]{8}\.([a-z0-9]{1,10}))")
 ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
+ICON_HASH = re.compile(r"[0-9a-f]{16}")  # a user's icon (bin/voce-agent user icon): $VOCE_DATA/icons/<hash>-<px>.png
+USER_ICON = re.compile(r"icons/([0-9a-f]{16})-(180|192|512)\.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
 CLEAR_EVERY = 60
@@ -592,7 +599,8 @@ class Agents:
                                                  for a in agents if "token_sha256" in a]
                 self.users = [{"id": u["id"], "token_sha256": u["token_sha256"], "agents": [x for x in u["agents"] if x in ids],
                                "name": u["name"] if isinstance(u.get("name"), str) and USER_NAME.fullmatch(u["name"]) else u["id"],
-                               "role": u["role"] if u.get("role") in ROLES else "publisher"}
+                               "role": u["role"] if u.get("role") in ROLES else "publisher",
+                               "icon": u["icon"] if isinstance(u.get("icon"), str) and ICON_HASH.fullmatch(u["icon"]) else None}
                               for u in users if isinstance(u["token_sha256"], str)
                               and re.fullmatch(r"[0-9a-f]{64}", u["token_sha256"]) and isinstance(u["agents"], list)]
                 self.list, self.stamp = agents, stamp
@@ -803,6 +811,14 @@ class Handler(BaseHTTPRequestHandler):
         ids = {x for u in self.users(agent) for x in u["agents"]}
         return [a for a in self.server.agents.all() if a["id"] in ids]
 
+    def icon_file(self, h, px):
+        return os.path.join(self.server.agents.data, "icons", f"{h}-{px}.png")
+
+    def user_icon(self, h):
+        """h, if it names a user's icon whose three files are there (voce-agent writes them before naming it); else None."""
+        ok = isinstance(h, str) and ICON_HASH.fullmatch(h) and all(os.path.isfile(self.icon_file(h, n)) for n in (180, 192, 512))
+        return h if ok else None
+
     def reply_ok(self):
         auth = self.headers.get("Authorization", "")
         return (self.peer() in self.server.reply_from and auth.startswith("Bearer ")
@@ -892,6 +908,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.manifest(agent, hub)
         if rest in ICONS:  # like the page: no cookie, the phone fetches them while installing
             png = read_file(os.path.join(hub.data, rest))
+            return self.send(200, png, "image/png") if png else self.fail(404, "no icon")
+        m = USER_ICON.fullmatch(rest)
+        if m:  # a user's: no cookie either
+            png = read_file(self.icon_file(m[1], m[2]))
             return self.send(200, png, "image/png") if png else self.fail(404, "no icon")
         m = KEPT_PATH.fullmatch(rest)
         if m:
@@ -1111,24 +1131,35 @@ class Handler(BaseHTTPRequestHandler):
             # the page's own agent; and every agent of a user who opens several: the page switches among them
             for cookie, path in [(f"voce_{agent['id']}", f"/a/{agent['id']}/")] + ([("voce", "/a/")] if len(user["agents"]) > 1 else []):
                 headers.append(("Set-Cookie", f"{cookie}={token}; Path={path}; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict"))
+        else:
+            user = (self.users(agent) or [None])[0]
         with open(os.path.join(HERE, name), "rb") as f:
             body = f.read()
         if name == "index.html":
             headers.append(("Content-Security-Policy", CSP))
             icon = os.path.exists(os.path.join(hub.data, ICONS[0]))
+            # the Home-screen app's icon: its user's own, if it has one, else the agent's; the header's is the agent's
+            mine = self.user_icon(user and user["icon"])
+            touch = f"icons/{mine}-180.png" if mine else "icon-180.png" if icon else None
             body = (body.replace(b"{{name}}", html.escape(f"Voce · {agent['title']}").encode())
                         .replace(b"{{title}}", html.escape(agent["title"]).encode())
-                        .replace(b"{{icon}}", b'<link rel="apple-touch-icon" href="icon-180.png">' if icon else b"")
+                        .replace(b"{{manifest}}", f"voce.webmanifest?i={mine}".encode() if mine else b"voce.webmanifest")
+                        .replace(b"{{icon}}", f'<link rel="apple-touch-icon" href="{touch}">'.encode() if touch else b"")
                         .replace(b"{{avatar}}", b'<img id="avatar" src="icon-180.png" alt="">' if icon else b""))
         self.send(200, body, ctype, headers)
 
     def manifest(self, agent, hub):
         # no start_url: it is the address the app was added from, which carries ?t= — the Home-screen
         # app has its own cookies, and gets the agent's from that first load
+        # ?i=<hash>: a user's icon (index.html names it so for its user), in place of the agent's
+        i = parse_qs(urlsplit(self.path).query).get("i")
+        if i is not None and not (len(i) == 1 and self.user_icon(i[0])):
+            return self.fail(404, "no such icon")
         base = f"/a/{agent['id']}/"
         name = f"Voce · {agent['title']}"
-        icons = [{"src": n, "sizes": f"{n[5:8]}x{n[5:8]}", "type": "image/png"} for n in ICONS[1:]
-                 if os.path.exists(os.path.join(hub.data, n))]
+        icons = ([{"src": f"icons/{i[0]}-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (192, 512)] if i else
+                 [{"src": n, "sizes": f"{n[5:8]}x{n[5:8]}", "type": "image/png"} for n in ICONS[1:]
+                  if os.path.exists(os.path.join(hub.data, n))])
         self.send(200, {"name": name, "short_name": name, "id": base, "scope": base, "lang": "it",
                         "display": "standalone", "background_color": "#111111", "theme_color": "#111111",
                         **({"icons": icons} if icons else {})}, "application/manifest+json")

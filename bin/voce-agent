@@ -19,6 +19,10 @@ credential: no login. Several links may carry one name (one person, several apps
     voce-agent user role <user> admin|publisher|viewer
     voce-agent user agents <user> <agent>...  the agents the user opens, in place of the ones it had: its link
                                      keeps working, its page lists the new ones at its next load
+    voce-agent user icon <user> <image>|-   the user's own Home-screen icon, in place of its agents': from <image>,
+                                     as `icon` does, <data>/icons/<hash>-180/-192/-512.png (<hash>: of the
+                                     image's bytes), which the page and its manifest name for that user's link.
+                                     - drops it, back to the agent's (the files stay). Reinstall the app.
     voce-agent user revoke <user>    its link stops working
     voce-agent revoke <id>           the agent is gone, from every user too (a user left with none goes): its
                                      data stays
@@ -28,8 +32,8 @@ credential: no login. Several links may carry one name (one person, several apps
                                      voce-watch), e.g. "opus sonnet haiku"; - for none: no switch
     voce-agent budget <id> on|off    the subscription's budget in the page's status panel (voce-watch runs
                                      VOCE_BUDGET); the subscription is the account's, so one per agent
-    voce-agent list                  ids, titles, watchdogs, models and budget; then each user, its name, role
-                                     and agents; never tokens
+    voce-agent list                  ids, titles, watchdogs, models and budget; then each user, its name, role,
+                                     agents and icon; never tokens
     voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
                                      -192 and -512.png next to it, cropped square, which the page and its
                                      manifest then name. Again when the avatar changes; reinstall the app.
@@ -98,6 +102,17 @@ def new_user(a, users, uid, ids):
     return link
 
 
+def make_icons(src, path):
+    """The Home-screen icon from image `src`, cropped square (ImageMagick): 180, 192 and 512 px, at path(n), each
+    renamed into place (the server never sees half a file)."""
+    for n in (180, 192, 512):
+        out = path(n)
+        tmp = os.path.join(os.path.dirname(out), f".tmp-{os.path.basename(out)}")
+        subprocess.run(["magick", src, "-resize", f"{n}x{n}^", "-gravity", "center", "-extent", f"{n}x{n}", "-strip", tmp],
+                       check=True)
+        os.replace(tmp, out)
+
+
 def env_url(path):
     with open(path) as f:
         for line in f:
@@ -131,9 +146,9 @@ def main():
     sub.add_parser("list")
     sub.add_parser("icon").add_argument("id")
     p = sub.add_parser("user")
-    p.add_argument("do", choices=("add", "agents", "name", "role", "revoke"))
+    p.add_argument("do", choices=("add", "agents", "name", "role", "icon", "revoke"))
     p.add_argument("user")
-    p.add_argument("agents", nargs="*", help="the agents; for name, the name; for role, the role")
+    p.add_argument("agents", nargs="*", help="the agents; for name, the name; for role, the role; for icon, the image or -")
     p.add_argument("--token-stdin", action="store_true")
     p.add_argument("--name")
     p.add_argument("--role", choices=ROLES, default="publisher")
@@ -147,11 +162,7 @@ def main():
         if not re.fullmatch(ID, a.id):
             sys.exit("voce-agent: bad id")
         d = os.path.join(a.data, a.id)
-        for n in (180, 192, 512):
-            tmp = os.path.join(d, f".tmp-icon-{n}.png")  # the server never sees half a file
-            subprocess.run(["magick", os.path.join(d, "avatar.jpg"), "-resize", f"{n}x{n}^", "-gravity", "center",
-                            "-extent", f"{n}x{n}", "-strip", tmp], check=True)
-            os.replace(tmp, os.path.join(d, f"icon-{n}.png"))
+        make_icons(os.path.join(d, "avatar.jpg"), lambda n: os.path.join(d, f"icon-{n}.png"))
         print(f"{a.id} icon-180/192/512.png")
         return
 
@@ -160,7 +171,8 @@ def main():
             print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}"
                   f"\t{'budget' if x.get('budget') else '-'}")
         for u in users:
-            print(f"user {u['id']}\t{u.get('name') or u['id']}\t{u.get('role') or 'publisher'}\t{' '.join(u['agents']) or '-'}")
+            print(f"user {u['id']}\t{u.get('name') or u['id']}\t{u.get('role') or 'publisher'}\t{' '.join(u['agents']) or '-'}"
+                  f"\t{u.get('icon') or '-'}")
         return
     if a.cmd == "user":
         u = next((u for u in users if u["id"] == a.user), None)
@@ -181,6 +193,26 @@ def main():
             u[a.do] = v
             save(path, agents, users)
             print(f"user {a.user} {a.do} {v}")
+            return
+        if a.do == "icon":
+            if not u:
+                sys.exit(f"voce-agent: no user {a.user}")
+            if len(a.agents) != 1:
+                sys.exit("voce-agent: user icon <user> <image>|-")
+            if a.agents[0] == "-":
+                u.pop("icon", None)
+            else:
+                try:
+                    with open(a.agents[0], "rb") as f:
+                        h = hashlib.sha256(f.read()).hexdigest()[:16]
+                except OSError as e:
+                    sys.exit(f"voce-agent: {e}")
+                d = os.path.join(a.data, "icons")
+                os.makedirs(d, exist_ok=True)
+                make_icons(a.agents[0], lambda n: os.path.join(d, f"{h}-{n}.png"))  # before agents.json names them
+                u["icon"] = h
+            save(path, agents, users)
+            print(f"user {a.user} icon {u.get('icon') or '-'}")
             return
         known = [x["id"] for x in agents]
         if not a.agents or not all(x in known for x in a.agents) or len(set(a.agents)) != len(a.agents):
