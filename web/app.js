@@ -382,6 +382,8 @@ function connect() {
     const m = msgs.get(h.id);
     if (m) upsert({ ...m.e, text: h.text, heard: true });
     trace(`heard id=${h.id} chars=${h.text.length}`);
+    // a spoken message stops the reply once it is words: noise uploads too, and is heard as nothing
+    if (h.text) stopReply("utterance");
     conv(h.text ? "capito" : "non capito", !h.text);
   });
   es.addEventListener("status", (ev) => {
@@ -478,7 +480,7 @@ async function pump() {
 
 // A new message from the page stops the reply at once, playing or on its way, and the rest of the queue with it
 // (the talk moved on); a reply that played keeps its text, marked. why: barge (talked over it), typed, file,
-// utterance (one that ended and goes, barge-in or not). Replies that come after it play as usual.
+// utterance (one heard as words, barge-in or not). Replies that come after it play as usual.
 function stopReply(why) {
   if (st.queue.length) trace(`queue dropped ${why} n=${st.queue.length}`);
   st.queue = [];
@@ -578,7 +580,6 @@ function uttSend(u, rate, why) {
   const voiced = u.chunks.reduce((a, c) => a + c.voiced, 0);
   const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}`;
   trace(`utt ${why} ms=${Math.round(u.ms)} ${q.replace("&", " ")} bytes=${wav.size}`);
-  stopReply("utterance");
   sendAudio(wav, Math.round(u.ms), q);
 }
 
