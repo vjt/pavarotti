@@ -21,6 +21,8 @@
      translucent over the page: the body's top padding is the room it takes. iOS reads the style when the
      app is added to the Home screen. */
   html { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; }
+  /* With the keyboard up iOS still pans the whole app under a drag: app.js stops every drag that is not the
+     log's or the box's own scrolling (touchmove). */
   html, body { height: 100%; margin: 0; }
   body { overflow: hidden; overscroll-behavior: none; }
   body {
@@ -36,16 +38,17 @@
   /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
      keyboard: there it is only an empty strip between the box and the keyboard */
   body:has(#text:focus) { padding-bottom: .5rem; }
-  header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 auto; }
+  header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .45rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  /* one row on a phone, the status aside: the title gives way first */
+  header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
   /* a line of its own under the title row: an error is read whole, never cut by the bar */
   #status { order: 1; flex: 1 0 100%; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #gear { display: inline-block; font-size: 1.7rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
+  #gear { display: inline-block; font-size: 1.5rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
   #gear[hidden], #session[hidden], #model[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  #session { display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
+  #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
   #model { color: var(--dim); white-space: nowrap; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
   /* the bar and the model look as before, as text; a tap on them opens #pop */
@@ -56,12 +59,19 @@
   #pop p { margin: .2rem 0; overflow-wrap: anywhere; }
   #pop p.dim { color: var(--dim); margin-top: 0; }
   #pop button { margin: .25rem .4rem .25rem 0; font-size: .9rem; padding: .25rem .7rem; }
-  #ctx { width: 3.2rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
+  #ctx { width: 2.6rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
   #ctxbar { display: block; height: 100%; width: 0; background: var(--on); }  /* a span: inline ignores width and height */
   #ctxbar.warn { background: #d9a400; }
   #ctxbar.full { background: var(--bad); }
   header button { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
+  header button.icon { display: grid; place-items: center; padding: .25rem .3rem; }
+  header button.icon svg { width: 1.15rem; height: 1.15rem; }
+  /* «filtro»: on, off (struck through), wanted but not running here */
+  #nr { color: var(--on); }
+  #nr.off { color: var(--dim); }
+  #nr.na { color: #d9a400; }
+  #nr:not(.off) .slash { display: none; }
   .msg a { color: inherit; text-decoration: underline; }
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -76,7 +86,15 @@
                      overflow-wrap: anywhere; touch-action: manipulation; }
   #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
-  footer { padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
+  footer { position: relative; padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
+  /* ↓ to the log's end, over its bottom right corner (the 4 px are #level's); a dot when something new came */
+  #down { position: absolute; right: 1rem; bottom: calc(100% + 4px + .6rem); width: 2.6rem; height: 2.6rem; padding: 0;
+          border: 1px solid var(--line); border-radius: 50%; background: var(--it); color: var(--dim); display: grid;
+          place-items: center; box-shadow: 0 .2rem .6rem #0003; touch-action: manipulation; }
+  #down[hidden] { display: none; }
+  #down svg { width: 1.3rem; height: 1.3rem; }
+  #down.new::after { content: ""; position: absolute; top: .05rem; right: .05rem; width: .65rem; height: .65rem;
+                     border-radius: 50%; background: var(--send); }
   #toggle {
     font: 600 1.3rem/1 system-ui, sans-serif; padding: 1.2rem; border: 0; border-radius: 1rem; width: 100%;
     background: var(--fg); color: var(--bg); touch-action: manipulation;
@@ -109,12 +127,18 @@
 <header>{{avatar}}<h1>{{title}}</h1><span id="status">…</span><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></button><button id="model" class="bare" type="button" hidden></button>
-  <button id="notify" type="button" hidden>notifiche</button><button id="nr" type="button"
-    aria-label="filtro antirumore">filtro</button><button id="clear" type="button">azzera</button>
+  <button id="notify" type="button" hidden>notifiche</button><button id="nr" class="icon" type="button"
+    aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
+    stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button
+    id="clear" class="icon" type="button" aria-label="azzera" title="azzera"><svg viewBox="0 0 24 24" aria-hidden="true"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path
+    d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
   <div id="pop" hidden></div></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>
+  <button id="down" type="button" hidden aria-label="alla fine"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
+      stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
   <button id="toggle" type="button">parla</button>
   <div id="attach" hidden><img alt="immagine da inviare"><span id="attname"></span><button id="unattach" type="button"
       aria-label="togli l'allegato">✕</button></div>

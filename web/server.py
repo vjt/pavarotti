@@ -31,10 +31,11 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own
-    POST api/state  {used, window, model, busy, work?, subs?, done?, models?}   reply side: the session's
-                                 context fill, model, whether it is working (and since when, at what), its
-                                 running and just finished subagents, the models it may be switched to →
-                                 the pages (event `agent`, and on connect)
+    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
+                                 session's context fill, model, whether it is working (and since when, at
+                                 what), its running and just finished subagents, the models it may be
+                                 switched to, the subscription's budget {at, level, lines} → the pages (event
+                                 `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
     POST api/model  {name}       page: switch the session to model <name>, one of the `models` its watcher
@@ -56,7 +57,8 @@ $VOCE_DATA/<id>/.
 Auth: the page link carries ?t=<token>, which becomes a cookie voce_<id> with Path=/a/<id>/; the API
 wants that cookie, whose SHA-256 must be the agent's. The reply side wants `Authorization: Bearer
 <VOCE_REPLY_TOKEN>` (one for every agent: the sessions run on the host) from an address in
-VOCE_REPLY_FROM. Every request must come from a private address.
+VOCE_REPLY_FROM. Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade
+NAT, which some VPNs hand out: not routed on the Internet either).
 
 Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
 VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
@@ -119,8 +121,9 @@ PAGE = {  # under /a/<id>/; index.html gets the agent's title and its own CSP
 }
 AGENT_PATH = re.compile(r"/a/([a-z][a-z0-9-]{0,31})(/.*)?")
 # wasm-unsafe-eval: the noise filter compiles its WebAssembly (served from here) in the page's worklet
+# blob: the thumbnail of a file waiting to be sent (URL.createObjectURL), refused without it
 CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
+       "img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'")
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
@@ -138,8 +141,9 @@ MODEL_EVERY = 10
 # typed into the session's terminal by the watcher: these characters only (claude-tgbot's MODEL_NAME)
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]_-]{0,55}")
 MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed", "bad_name")
-STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models")
+STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget")
 MAX_STATE = 8192
+CGNAT = ipaddress.ip_network("100.64.0.0/10")  # not is_private, not routed on the Internet either
 MAX_SAY = 4000
 MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
@@ -224,9 +228,17 @@ def state_ok(st):
                 and all(isinstance(st.get(k, []), list) for k in ("subs", "done", "models"))
                 and len(st.get("models", [])) <= 8
                 and all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in st.get("models", []))
+                and (st.get("budget") is None or isinstance(st["budget"]["at"], int)
+                     and type(st["budget"]["level"]) is int and 0 <= st["budget"]["level"] <= 3
+                     and isinstance(st["budget"]["lines"], list)
+                     and len(st["budget"]["lines"]) <= 6 and all(isinstance(x, str) for x in st["budget"]["lines"]))
                 and len(json.dumps(st)) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False
+
+
+def lan(ip):
+    return ip.is_private or ip in CGNAT
 
 
 def read_file(path):
@@ -677,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
     def route(self):
         """(agent, hub, rest) for /a/<id>/<rest>; None after answering anything else."""
         url = urlsplit(self.path)
-        if not self.peer().is_private:
+        if not lan(self.peer()):
             return self.fail(403, "lan only")
         if self.command in ("GET", "HEAD"):
             if url.path in STATIC:
@@ -863,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
             if not state_ok(st):
-                return self.fail(400, err or "used, window, model, busy; work, subs, done, models")
+                return self.fail(400, err or "used, window, model, busy; work, subs, done, models, budget")
             return self.send(200, {"pages": hub.set_state(st)})
         if path == "api/model-done":
             res = {k: obj.get(k) for k in ("name", "result", "line")} if obj else {}

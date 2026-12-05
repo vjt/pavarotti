@@ -73,7 +73,8 @@ const st = {
   playId: null,     // the reply it plays
   playAt: 0,        // ctx.currentTime when it started
   playPeak: -100,   // loudest frame while it played, outside an utterance: for tuning
-  barged: false,    // it was stopped by someone talking
+  barged: false,    // why it was stopped by a new message (stopReply), or false
+  finish: null,     // ends the current playback (pump's), for stopReply
   strictUntil: 0,   // performance.now() until which the stricter gate stays after a reply
   queue: [],        // {id, url, buf?} of replies waiting to be played (buf: already fetched and decoded)
   played: new Set(),// replies already played or skipped: each one at most once
@@ -126,15 +127,29 @@ function words(e) {
 // arriving) or a rotated screen would otherwise leave the last lines under the bottom edge. Scrolled up to
 // read, it is left alone. A turn of the screen moves the scroll position too, and that scroll event comes
 // before the resize: one that comes with a change of the log's size is the layout's, not the reader's,
-// and does not count as scrolling up.
+// and does not count as scrolling up. Away from the end, a round ↓ over the log, as Telegram's: a dot on it
+// when something new came meanwhile; a tap glides to the end and pins the log there again.
 const log = $("log");
-let atEnd = true, box = "";
+let atEnd = true, box = "", glide = 0;
 const size = () => `${log.clientWidth}x${log.clientHeight}`;
+function showDown() {
+  $("down").hidden = atEnd;
+  if (atEnd) $("down").classList.remove("new");
+}
 log.addEventListener("scroll", () => {
   if (size() !== box) return;  // the layout moved it
-  atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  if (!end && Date.now() < glide) return;  // on its way down after a tap on ↓
+  atEnd = end;
+  showDown();
 });
 const toEnd = () => { box = size(); if (atEnd) log.scrollTop = log.scrollHeight; };
+$("down").onclick = () => {
+  atEnd = true;
+  glide = Date.now() + 1000;
+  showDown();
+  log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
+};
 new ResizeObserver(toEnd).observe(log);
 new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, characterData: true });
 // iOS settles the layout of a turned screen in steps, some after the last resize
@@ -190,7 +205,9 @@ function upsert(e, state) {
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
-  if (isNew) $("log").scrollTop = $("log").scrollHeight;
+  // the log follows (toEnd) while the reader is at its end, or when the message is the reader's own
+  if (isNew && e.who === "user") atEnd = true;
+  else if (isNew && !atEnd) $("down").classList.add("new");
   return isNew;
 }
 
@@ -217,6 +234,7 @@ async function post(path, ctype, body) {
 async function send(text) {
   text = text.trim();
   if (!text) return;
+  stopReply("typed");
   conv("invio…");
   try {
     upsert(await post("api/say", "application/json", JSON.stringify({ text })), "inviato");
@@ -229,6 +247,7 @@ async function send(text) {
 
 // A file, from the picker (photo library, camera, files) or pasted; the words in the box go with it.
 async function sendFile(f, text) {
+  stopReply("file");
   conv("invio…");
   const image = IMAGE_TYPE.test(f.type), q = `text=${encodeURIComponent(text)}`;
   try {
@@ -417,7 +436,7 @@ async function pump() {
     if (me !== st.playN) return trace(`play ${how} (old)`);
     const barged = st.barged;
     st.barged = false;
-    trace(`play ${barged ? "barge-in" : how} ms=${Math.round(performance.now() - t0)} peak=${st.playPeak.toFixed(0)} ` +
+    trace(`play ${barged ? `stop=${barged}` : how} ms=${Math.round(performance.now() - t0)} peak=${st.playPeak.toFixed(0)} ` +
           `ctx=${st.ctx.state} mic=${micState()}`);
     st.speaking = false;
     st.playing = null;
@@ -427,6 +446,7 @@ async function pump() {
     setTimeout(() => checkMic("after reply"), AFTER_PLAY_MS);
     pump();
   };
+  st.finish = finish;
   try {
     // A fetch can take seconds on a phone's network: meanwhile the detector listens as usual, and a sentence
     // begun then keeps the reply, decoded, waiting for its end.
@@ -436,6 +456,7 @@ async function pump() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       buf = await decode(await r.arrayBuffer());
     }
+    if (done) return;  // stopped meanwhile (stopReply)
     if (me !== st.playN) return finish("dropped");  // «pausa» meanwhile: playN moved on
     if (st.utt || document.hidden || st.ctx.state !== "running") { st.queue.unshift({ id, url, buf }); return finish("wait"); }
     src = st.ctx.createBufferSource();
@@ -455,16 +476,26 @@ async function pump() {
   }
 }
 
-// Someone talks over the reply: it stops at once, the rest of the queue with it (the talk moved on); its
-// text stays, marked. The utterance goes on as an ordinary one.
+// A new message from the page stops the reply at once, playing or on its way, and the rest of the queue with it
+// (the talk moved on); a reply that played keeps its text, marked. why: barge (talked over it), typed, file,
+// utterance (one that ended and goes, barge-in or not). Replies that come after it play as usual.
+function stopReply(why) {
+  if (st.queue.length) trace(`queue dropped ${why} n=${st.queue.length}`);
+  st.queue = [];
+  if (!st.speaking) return;
+  if (st.playing) {
+    const m = msgs.get(st.playId);
+    if (m) { m.cut = true; stamp(m); }
+  }
+  st.barged = why;
+  st.finish(why);
+}
+
+// Someone talks over the reply. The utterance goes on as an ordinary one.
 function bargeIn(db, u) {
   trace(`barge-in at s=${(st.ctx.currentTime - st.playAt).toFixed(1)} db=${db.toFixed(0)} ` +
         `speech=${Math.round(u.speech)} peak=${st.playPeak.toFixed(0)}`);
-  st.barged = true;
-  st.queue = [];
-  const m = msgs.get(st.playId);
-  if (m) { m.cut = true; stamp(m); }
-  if (st.playing) try { st.playing.stop(); } catch { /* not started */ }
+  stopReply("barge");
 }
 
 // ---- listening
@@ -484,7 +515,8 @@ function frame(x, v, rate) {
   const db = Math.max(-100, 10 * Math.log10(sum / x.length + 1e-12));
   st.frames++;
   st.peak = Math.max(st.peak, db);
-  $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 60) * 100))}%`;
+  // -70 dB empty, 0 dB (a shout into the phone) 88%: normal speech, peaking -12..-6 on the iPhone, sits at 70-80%
+  $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 80) * 100))}%`;
   if (!st.on) {
     if (st.pre.length || st.utt) vadReset();
     return;
@@ -546,6 +578,7 @@ function uttSend(u, rate, why) {
   const voiced = u.chunks.reduce((a, c) => a + c.voiced, 0);
   const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}`;
   trace(`utt ${why} ms=${Math.round(u.ms)} ${q.replace("&", " ")} bytes=${wav.size}`);
+  stopReply("utterance");
   sendAudio(wav, Math.round(u.ms), q);
 }
 
@@ -642,8 +675,13 @@ async function rnnoise(ctx) {
   }
 }
 
+// an icon: green on, struck through off, yellow wanted but not running here; its label says which
 function showNr() {
-  $("nr").textContent = `filtro ${!st.nr ? "no" : st.stream && !st.rnn ? "—" : "sì"}`;  // —: wanted, not running here
+  const na = st.nr && st.stream && !st.rnn, b = $("nr");
+  b.classList.toggle("off", !st.nr);
+  b.classList.toggle("na", na);
+  b.title = `filtro ${!st.nr ? "no" : na ? "—" : "sì"}`;
+  b.setAttribute("aria-label", b.title);
 }
 
 // Never in the background: iOS refuses it there (InvalidStateError), and after such a refusal the next
@@ -761,20 +799,21 @@ function modelName(id) {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id.replace(/^claude-/, "");
 }
 
-const CTX_FULL = 40;  // % of the window: the session is cleared at 35, so a bar of the whole window looks empty
+// The context in tokens, whatever the window: what counts is its size (past 300k a session is in trouble).
+const CTX_FULL = 400000, CTX_WARN = 200000, CTX_BAD = 300000;
+const ktok = (n) => `${Math.round(n / 1000)}k`;
 
 let sess = null;  // the last state from the watcher
 const models = () => (sess && Array.isArray(sess.models) ? sess.models : []);  // none from an older watcher
 
 function showState(s) {
   sess = s;
-  const pct = (100 * s.used) / s.window;
   const bar = $("ctxbar");
-  bar.style.width = `${Math.min(100, (100 * pct) / CTX_FULL)}%`;  // full at CTX_FULL, past the red line
-  bar.classList.toggle("warn", pct >= 25 && pct <= 35);
-  bar.classList.toggle("full", pct > 35);
-  $("ctx").title = `contesto ${pct.toFixed(1)}% di ${Math.round(s.window / 1000)}k`;
-  $("pct").textContent = `${Math.round(pct)}%`;
+  bar.style.width = `${Math.min(100, (100 * s.used) / CTX_FULL)}%`;  // full at CTX_FULL, past the red line
+  bar.classList.toggle("warn", s.used >= CTX_WARN && s.used <= CTX_BAD);
+  bar.classList.toggle("full", s.used > CTX_BAD);
+  $("ctx").title = `contesto ${ktok(s.used)} token`;
+  $("pct").textContent = ktok(s.used);
   $("model").textContent = modelName(s.model);
   $("model").classList.toggle("pick", models().length > 0);
   $("session").hidden = $("model").hidden = false;
@@ -812,7 +851,7 @@ function stateLines() {
   const s = sess, out = [];
   out.push(para(s.work ? `al lavoro da ${ago(s.work.since)}` : s.busy ? "al lavoro" : "in attesa"));
   if (s.work && s.work.what) out.push(para(s.work.what, true));
-  out.push(para(`contesto ${((100 * s.used) / s.window).toFixed(1)}% di ${Math.round(s.window / 1000)}k · ${modelName(s.model)}`));
+  out.push(para(`contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
   const subs = s.subs || [];
   if (subs.length) out.push(para(subs.length === 1 ? "1 subagente:" : `${subs.length} subagenti:`));
   for (const a of subs) {
@@ -820,6 +859,8 @@ function stateLines() {
     out.push(para(`${a.model} · da ${ago(a.start)}${a.tool ? ` · ${a.tool} ${ago(a.last)} fa` : ""}`, true));
   }
   for (const a of (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600)) out.push(para(`${a.desc} · finito ${ago(a.at)} fa`, true));
+  // the subscription's budget, as claude-tgbot's /bolletta words it, from its newest sample (every 10 min)
+  if (s.budget) out.push(...s.budget.lines.map((l) => para(l)), para(`bolletta di ${ago(s.budget.at)} fa`, true));
   return out;
 }
 
@@ -858,6 +899,18 @@ function modelDone(m) {
   else conv(`modello ${m.name}: ${MODEL_SAYS[m.result] || m.result}`, true);
 }
 
+// With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
+// page). Only the log scrolls, and the box once its lines overflow: a drag anywhere else is no scroll, and
+// neither is one that pushes either of them past its end, which iOS would hand on to the app.
+let touchY = 0;
+document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
+document.addEventListener("touchmove", (ev) => {
+  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text");
+  touchY = y;  // dy > 0: the finger goes down, the content towards its top
+  if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)
+      || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();
+}, { passive: false });
+
 $("session").onclick = () => togglePop("state");
 $("model").onclick = () => { if (models().length) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
@@ -892,6 +945,7 @@ $("unattach").onclick = () => setAttached(null);
 document.addEventListener("paste", (ev) => {
   const item = [...(ev.clipboardData ? ev.clipboardData.items : [])].find((i) => i.kind === "file");
   if (item && take(item.getAsFile(), "paste")) ev.preventDefault();
+  setTimeout(grow);
 });
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
@@ -908,7 +962,9 @@ function grow() {
   t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
 }
 function clearBox() { $("text").value = ""; grow(); }
+// keyup and paste too: on the iPhone the box was seen two lines tall round one line of text (cause unknown)
 $("text").addEventListener("input", grow);
+$("text").addEventListener("keyup", grow);
 $("text").addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); $("type").requestSubmit(); }
 });
