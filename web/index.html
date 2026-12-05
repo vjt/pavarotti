@@ -2,9 +2,9 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="{{name}}">
 <meta name="theme-color" content="#111">
 <link rel="manifest" href="voce.webmanifest">
@@ -17,10 +17,9 @@
   }
   * { box-sizing: border-box; }
   /* An app, not a page: the document never scrolls or bounces (only the log does), so a drag at the end of
-     the log cannot pull the whole page, header included, under the status bar. The status bar is opaque,
-     so the page starts below it and the top inset is 0 (a translucent one would make it the bar's room):
-     an experiment against a grey rim drawn under the Dynamic Island. iOS reads the style when the app is
-     added to the Home screen. */
+     the log cannot pull the whole page, header included, under the status bar. The status bar is
+     translucent over the page: the body's top padding is the room it takes. iOS reads the style when the
+     app is added to the Home screen. */
   html { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; }
   html, body { height: 100%; margin: 0; }
   body { overflow: hidden; overscroll-behavior: none; }
@@ -30,6 +29,9 @@
     /* the status bar's room plus a margin on top; the home indicator's room already is one below */
     padding: calc(env(safe-area-inset-top) + .5rem) 0 max(.5rem, calc(env(safe-area-inset-bottom) - .5rem));
   }
+  /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
+     keyboard: there it is only an empty strip between the box and the keyboard */
+  body:has(#text:focus) { padding-bottom: .5rem; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 auto; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
