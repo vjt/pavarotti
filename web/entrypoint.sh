@@ -1,25 +1,22 @@
 #!/bin/sh
-# Certificate from the private CA's ACME provisioner (http-01, step listening on :80 for a few seconds)
-# when /certs holds none that verifies, a daily renewal check (mTLS with the current certificate, nothing
-# on :80), then the CMD. The server picks up a renewed certificate by itself. One that lapses anyway
-# stops the server: `restart: unless-stopped` brings the container back here, and a new one is issued.
+# Get the Let's Encrypt certificate for VOCE_DOMAIN on first start (acme.sh, DNS-01 on Cloudflare:
+# nothing exposed to the internet), check renewals daily, then run the CMD. acme.sh state lives in
+# /acme (${VOCE_ACME}); the server picks up a renewed certificate by itself.
 set -eu
-: "${VOCE_DOMAIN:?}" "${VOCE_CA_URL:?}"
-CERT=/certs/cert.pem KEY=/certs/key.pem ROOT=/ca-root.crt
+: "${VOCE_DOMAIN:?}"
+acme() { /opt/acme.sh/acme.sh --home /opt/acme.sh --config-home /acme "$@"; }
 
-ca() { step ca "$@" --ca-url "$VOCE_CA_URL" --root "$ROOT"; }
-valid() { step certificate verify "$CERT" --roots "$ROOT" --host "$VOCE_DOMAIN" >/dev/null 2>&1; }
-
-if ! valid; then
-	ca certificate "$VOCE_DOMAIN" /certs/new.crt /certs/new.key --provisioner "${VOCE_CA_PROVISIONER:-acme}" \
-		--standalone --http-listen :80 --force
-	mv /certs/new.key "$KEY"
-	mv /certs/new.crt "$CERT"
+if [ ! -s /acme/live/fullchain.pem ]; then
+	rc=0
+	acme --issue --server letsencrypt --dns dns_cf -d "$VOCE_DOMAIN" --keylength ec-256 \
+		--dnssleep 30 || rc=$?   # no propagation check (it wants DoH): Cloudflare is fast
+	[ "$rc" = 0 ] || [ "$rc" = 2 ] || exit "$rc"   # 2 = already issued, just not installed
+	mkdir -p /acme/live
+	acme --install-cert -d "$VOCE_DOMAIN" --ecc \
+		--key-file /acme/live/key.pem --fullchain-file /acme/live/fullchain.pem
 fi
 
-app=$$   # exec below keeps this pid
-(while :; do
-	ca renew --force --expires-in "${VOCE_RENEW_BEFORE:-240h}" "$CERT" "$KEY" || valid || kill "$app"
-	sleep 86400
-done) &
+# acme.sh saved the Cloudflare credentials in /acme; the server doesn't need them.
+unset CF_Token CF_Zone_ID
+(while :; do acme --cron || true; sleep 86400; done) &
 exec "$@"

@@ -82,8 +82,8 @@ track that goes mute, ends, or sends only zeros is opened again. Typed messages 
 work. Every path above is under `/a/<agent>/`.
 
 ```
-cd web && cp .env.example .env     # fill in, chmod 600; mkdir data certs owned by VOCE_UID
-docker compose up -d --build       # certificate from the private CA's ACME provisioner on first start
+cd web && cp .env.example .env     # fill in, chmod 600; mkdir data acme owned by VOCE_UID
+docker compose up -d --build       # Let's Encrypt certificate (DNS-01 on Cloudflare) on first start
 bin/voce-agent add <id> "<title>"  # an agent: its link goes to ~/.config/voce/<id>.link (600); list, revoke
 bin/voce-watch <id>                # the agent's watcher, run as a watch of its session: MSG lines on stdout
 bin/voce-say --agent <id> < reply  # `sent id=N pages=N`, then `voiced …`; --re <id> answers one message
@@ -91,9 +91,12 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
 ```
 
 - **Server** `web/server.py`, Python standard library only, in a container with its own LAN address
-  (macvlan) and the [step](https://smallstep.com/docs/step-cli/) CLI, which gets the certificate over ACME
-  (http-01 on port 80 for a few seconds), renews it daily and the server reloads it. HTTPS is mandatory:
-  the microphone and the service worker need a secure context.
+  (macvlan) and [acme.sh](https://github.com/acmesh-official/acme.sh), which gets a Let's Encrypt
+  certificate over DNS-01 on Cloudflare (nothing exposed to the internet), checks its renewal daily, and
+  the server reloads it. HTTPS is mandatory: the microphone and the service worker need a secure context.
+- **DNS**: a public A record for `VOCE_DOMAIN` pointing at the LAN address, so a phone on a VPN that
+  does not carry its DNS still resolves it. Resolvers with DNS rebinding protection (that drop private
+  addresses from public answers) will not.
 - **Agents** `$VOCE_DATA/agents.json`, `{id, title, token_sha256}` each, written by `bin/voce-agent` and
   re-read by the server when it changes. Everything of an agent is under `/a/<id>/` and
   `$VOCE_DATA/<id>/`: page, manifest (its own name and scope), cookie, history, inbox, audio. `/`

@@ -35,8 +35,8 @@ wants that cookie, whose SHA-256 must be the agent's. The reply side wants `Auth
 VOCE_REPLY_FROM. Every request must come from a private address.
 
 Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
-VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/certs/cert.pem, key.pem; an empty VOCE_CERT
-serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100).
+VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
+VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100).
 """
 import hashlib
 import hmac
@@ -644,8 +644,8 @@ def main():
     srv.reply_from = {ipaddress.ip_address(a.strip())
                       for a in env.get("VOCE_REPLY_FROM", "127.0.0.1,::1").split(",") if a.strip()}
     srv.agents = Agents(env.get("VOCE_DATA", "/data"), int(env.get("VOCE_HISTORY", "100")))
-    cert = env.get("VOCE_CERT", "/certs/cert.pem")
-    srv.tls = TLS(cert, env.get("VOCE_KEY", "/certs/key.pem")) if cert else None
+    cert = env.get("VOCE_CERT", "/acme/live/fullchain.pem")
+    srv.tls = TLS(cert, env.get("VOCE_KEY", "/acme/live/key.pem")) if cert else None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"listening on :{srv.server_address[1]} ({'https' if srv.tls else 'http'}), "
         f"replies from {', '.join(map(str, sorted(srv.reply_from, key=str)))}")

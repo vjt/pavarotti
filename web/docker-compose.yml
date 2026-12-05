@@ -4,20 +4,19 @@ services:
   voce:
     build: .
     container_name: voce
-    restart: unless-stopped   # also what brings it back to re-issue a certificate that lapsed
-    init: true
+    restart: unless-stopped
+    init: true   # reaps the acme.sh children of the renewal loop
     hostname: voce
-    user: "${VOCE_UID}:${VOCE_GID}"   # host owner of the data and certs dirs: the inbox watcher removes its files
+    user: "${VOCE_UID}:${VOCE_GID}"   # host owner of the data and acme dirs: the inbox watcher removes its files
     environment:
       - VOCE_DOMAIN
-      - VOCE_CA_URL
-      - VOCE_CA_PROVISIONER
+      - CF_Token
+      - CF_Zone_ID
       - VOCE_REPLY_TOKEN
       - VOCE_REPLY_FROM
     volumes:
       - ${VOCE_DATA}:/data
-      - ${VOCE_CERTS}:/certs
-      - ${VOCE_CA_ROOT}:/ca-root.crt:ro
+      - ${VOCE_ACME}:/acme
     networks:
       lan:
         ipv4_address: ${VOCE_IP}
