@@ -87,6 +87,7 @@ const st = {
   ctx: null,        // AudioContext, made and resumed inside the first tap
   sink: null,       // a silent node: the processor must lead somewhere to run
   stream: null,     // the open microphone
+  live: false,      // its audio reaches us: a frame came since it opened, the context running (the «ON AIR» light)
   nodes: null,      // [source, processor, RNNoise if on]
   nr: true,         // «filtro»: the microphone through RNNoise (this browser's choice, kept)
   rnnNode: null,    // a promise of the RNNoise node, made once per context (null in it: this browser can't)
@@ -126,7 +127,7 @@ function trace(ev) {
 // ---- status line: «microphone · conversation»
 
 function render() {
-  const mic = !st.on ? "pausa" : !st.stream ? "…" : st.muted ? "muto" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto";
+  const mic = !st.on ? "pausa" : !st.live ? "…" : st.muted ? "muto" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto";
   const s = $("status");
   s.textContent = st.conv ? `${mic} · ${st.conv}` : mic;
   s.classList.toggle("bad", st.bad);
@@ -731,6 +732,7 @@ function frame(x, v, rate) {
   x.voiced = (voiced / rate) * 1000;  // ms, summed over an utterance's chunks when it is sent
   const db = Math.max(-100, 10 * Math.log10(sum / x.length + 1e-12));
   st.frames++;
+  if (!st.live && st.stream) { st.live = true; trace("live"); showAir(); render(); }
   st.peak = Math.max(st.peak, db);
   // -70 dB empty, 0 dB (a shout into the phone) 88%: normal speech, peaking -12..-6 on the iPhone, sits at 70-80%
   $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 80) * 100))}%`;
@@ -929,7 +931,17 @@ function closeMic() {
   if (st.nodes) { for (const n of st.nodes) n.disconnect(); st.nodes = null; }
   if (st.stream) { st.stream.getTracks().forEach((t) => t.stop()); st.stream = null; trace("mic close"); }
   st.rnn = false;
+  st.live = false;
+  showAir();
   vadReset();
+}
+
+// The «ON AIR» sign, by the microphone's state and nothing else: off air unlit; on air, its red frame alone (.wait)
+// from the tap until the first frame of audio, then lit (.on); unlit again whenever the audio stops (the microphone
+// closed or reopened, the context interrupted). Opening takes ~0.8 s on an iPhone (trace: tap → «mic open»).
+function showAir() {
+  $("toggle").classList.toggle("wait", st.on && !st.live);
+  $("toggle").classList.toggle("on", st.on && st.live);
 }
 
 setInterval(() => {
@@ -960,8 +972,8 @@ async function wakeLock() {
 function setOn(on, why = "tap") {
   trace(`${why} ${on ? "parla" : "pausa"}`);
   st.on = on;
-  // the «ON AIR» sign: lit while the microphone is open (its words say so to a screen reader); the status says the rest
-  $("toggle").classList.toggle("on", on);
+  // the button's words follow the tap (a screen reader); its light follows the microphone's audio (showAir)
+  showAir();
   $("toggle").setAttribute("aria-pressed", on);
   $("toggle").setAttribute("aria-label", on ? "in onda: tocca per la pausa" : "in pausa: tocca per parlare");
   if (on) {
@@ -977,6 +989,7 @@ function setOn(on, why = "tap") {
       // iOS interrupts a context (the microphone opening, a call): no frames until it runs again
       st.ctx.onstatechange = () => {
         trace(`ctx ${st.ctx.state}`);
+        if (st.ctx.state !== "running" && st.live) { st.live = false; showAir(); render(); }  // lit again by a frame
         if (st.ctx.state === "running") pump();  // a reply that waited for it
         else if (st.on) resume();
       };

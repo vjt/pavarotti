@@ -206,8 +206,9 @@
                      border-radius: 50%; background: var(--send); }
   #level.muted #meter { visibility: hidden; }  /* «muto»: flat, whatever the microphone hears */
   #mic { display: flex; gap: .5rem; }
-  /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); lit red, glowing,
-     while it is open and listening (the one place red means on); open but muted, its red frame without the light */
+  /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); tapped, its red
+     frame alone until the microphone's audio arrives (.wait, ~0.8 s on an iPhone); lit red, glowing, only once it
+     does (the one place red means on); listening but muted, the red frame with red words and no light */
   #toggle {
     font: 800 1.25rem/1 system-ui, sans-serif; letter-spacing: .14em; padding: 1.15rem; border: 2px solid var(--line);
     border-radius: 1rem; flex: 1; background: var(--it); color: var(--dim); touch-action: manipulation;
@@ -215,6 +216,7 @@
   }
   #toggle.on { background: #d0021b; border-color: #ff4d4d; color: #fff; text-shadow: 0 0 .45rem #fffb;
                box-shadow: 0 0 .5rem #ff2a2aaa, 0 0 1.4rem #ff2a2a66, inset 0 0 .6rem #fff4; }
+  #toggle.wait { border-color: #d0021b; }
   #toggle.on.muted { background: var(--it); border-color: #d0021b; color: #e0434f; text-shadow: none; box-shadow: none; }
   /* «muto»: a microphone; lit while it hears, dim and struck through when muted */
   #mute { flex: none; width: 4.2rem; padding: 0; border: 1px solid var(--line); border-radius: 1rem; background: var(--it);
