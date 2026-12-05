@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# voce-watch <agent> — hand an agent's messages from its voce page (web/) to its Claude Code session: run it
+# as a watch of that session (watchd, or anything that turns each stdout line into a prompt).
+#
+# The server writes into $VOCE_DATA_DIR/<agent>/inbox, atomically (a dotfile renamed into place: moved_to;
+# close_write covers a plain write), one <time>-<id>.json per message:
+#   {id, time, text}                 typed. ONE stdout line `MSG <id> "<text as a JSON string>"` (jq tojson:
+#                                    never a raw newline), then the file is removed: handed over.
+#   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
+#                                    (the remote when it answers, here otherwise), the same MSG line,
+#                                    `voce-say --heard` puts the words on the page, both files removed.
+#                                    Nothing understood (empty, or whisper's stock phrases for noise and
+#                                    silence: NOISE below) = heard "" and NO MSG line.
+#   {wake:true, time}                a page opened: bin/wake powers the remote on if it is down, in the
+#                                    background (never holds up a transcription). Older than 10 min: dropped.
+# STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
+# stdout is the session's: only MSG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
+# is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
+# parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
+#
+# Reply: bin/voce-say --agent <agent> --re <id> <<< "text". Lost track: bin/voce-say --agent <agent> --pending.
+# VOCE_DATA_DIR (default web/data next to bin/), VOCE_ENV (voce-say's --env).
+set -uo pipefail
+export LC_ALL=C
+AGENT=${1:?usage: voce-watch <agent>}
+PAV=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+DATA="${VOCE_DATA_DIR:-$PAV/web/data}/$AGENT"
+INBOX="$DATA/inbox"
+LOG="$DATA/stt.log"
+SAY=("$PAV/bin/voce-say" --agent "$AGENT" ${VOCE_ENV:+--env "$VOCE_ENV"})
+# whisper on noise or silence, measured: "Grazie." Lower case, punctuation gone, the whole transcript.
+NOISE='^(grazie|grazie a tutti|grazie per la visione|buona visione|sottotitoli .*|.*amara\.org.*|.*qtss.*)$'
+
+if [[ ! $AGENT =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+  echo "VOCE-WATCH-ERROR bad agent id $AGENT"
+  exit 1
+fi
+mkdir -p "$INBOX" 2>/dev/null
+if [[ ! -d $INBOX ]]; then
+  echo "VOCE-WATCH-ERROR no inbox dir $INBOX"
+  exit 1
+fi
+
+log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+now_ms() { echo $(( ${EPOCHREALTIME/./} / 1000 )); }
+
+bad() {
+  local f=$1 name=${1##*/}
+  mv -f -- "$f" "$INBOX/.bad-$name"
+  [[ -f ${f%.json}.wav ]] && mv -f -- "${f%.json}.wav" "$INBOX/.bad-${name%.json}.wav"
+  echo "VOCE-WATCH-ERROR $2 $name, kept as .bad-$name"
+}
+
+text_msg() {
+  local f=$1 line
+  if line=$(jq -er '"MSG \(.id | tostring) \(.text | tojson)"' "$f" 2>/dev/null); then
+    printf '%s\n' "$line"
+    rm -f -- "$f"
+  else
+    bad "$f" "unreadable message"
+  fi
+}
+
+audio_msg() {
+  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms
+  id=$(jq -er '.id | tostring' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
+  [[ -f $wav ]] || { bad "$f" "audio message without its .wav"; return; }
+  audio_ms=$(( ($(stat -c %s "$wav") - 44) / 32 ))   # 16 kHz, 16-bit, mono
+  err=$(mktemp)
+  t0=$(now_ms)
+  raw=$("$PAV/bin/stt" "$wav" 2>"$err"); rc=$?
+  ms=$(( $(now_ms) - t0 ))
+  where=$(grep -o '^stt: [a-z]*$' "$err" | tail -n1); where=${where#stt: }
+  if (( rc != 0 )); then
+    log "id=$id stt FAILED rc=$rc where=${where:-?} stt_ms=$ms audio_ms=$audio_ms: $(tail -n2 "$err" | tr '\n' ' ')"
+    rm -f -- "$err"
+    "${SAY[@]}" --heard "$id" </dev/null >/dev/null 2>&1
+    bad "$f" "transcription failed (rc=$rc) for"
+    return
+  fi
+  rm -f -- "$err"
+  # whisper marks non-speech as [BLANK_AUDIO] and the like; segments come one per line
+  text=$(jq -Rrs 'gsub("\\[[^\\]]*\\]"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")' <<<"$raw")
+  noise=$(jq -Rr --arg re "$NOISE" 'ascii_downcase | gsub("[.,;:!?]"; "") | test($re)' <<<"$text")
+  [[ $noise == true ]] && text=
+  [[ -n $text ]] && jq -nr --arg id "$id" --arg t "$text" '"MSG \($id) \($t | tojson)"'
+  heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || echo "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
+  rm -f -- "$f" "$wav"
+  log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
+}
+
+wake() {
+  local f=$1 fresh
+  fresh=$(jq -r '(.time | fromdateiso8601) > (now - 600)' "$f" 2>/dev/null)
+  rm -f -- "$f"
+  if [[ $fresh != true ]]; then log "wake: stale marker dropped"; return; fi
+  ( r=$("$PAV/bin/wake" 2>&1); log "wake: ${r:-?}" ) </dev/null >/dev/null 2>&1 &
+}
+
+emit() {
+  local f=$1 name kind
+  name=${f##*/}
+  [[ $name == *.json && $name != .* && -f $f ]] || return 0
+  kind=$(jq -er 'if .wake == true then "wake" elif .audio == true then "audio" else "text" end' "$f" 2>/dev/null)
+  case $kind in
+    wake) wake "$f" ;;
+    audio) audio_msg "$f" ;;
+    text) text_msg "$f" ;;
+    *) bad "$f" "unreadable message" ;;
+  esac
+}
+
+# The watch first, then the files already there: one arriving in between is seen twice, and the
+# second time it is gone (emit skips a missing file).
+coproc INW { exec inotifywait -m -e close_write -e moved_to --format '%f' "$INBOX" 2>&1; }
+exec 3<&"${INW[0]}"   # a copy: bash drops INW[] as soon as the coprocess exits
+while IFS= read -r l <&3; do
+  [[ $l == "Watches established." ]] && break
+done
+for f in "$INBOX"/*.json; do emit "$f"; done
+while IFS= read -r name <&3; do
+  emit "$INBOX/$name"
+done
+echo "VOCE-WATCH-ERROR inotifywait ended"
+exit 1
