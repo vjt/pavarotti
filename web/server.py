@@ -19,6 +19,10 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own
+    POST api/state  {used, window, model, busy}   reply side: the session's context fill, model, and
+                                 whether it is working → the pages (event `agent`, and on connect)
+    POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
+                                 the inbox, for the watcher; at most one every CLEAR_EVERY seconds
     POST api/trace  {ev}         the page's microphone and playback events, to the log
 
 / redirects to the first agent. Agents are $VOCE_DATA/agents.json, {"agents": [{id, title,
@@ -73,6 +77,7 @@ MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
+CLEAR_EVERY = 60
 MAX_SAY = 4000
 MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
@@ -107,6 +112,8 @@ class Hub:
         self.pages = set()
         self.waiting = {}  # inbox path → message id
         self.woke = None   # time.monotonic() of the last wake file
+        self.cleared = None  # and of the last clear file
+        self.state = None  # the session's context fill, model and busy flag, from the watcher
         try:
             with open(self.history_file, encoding="utf-8") as f:
                 self.history = json.load(f)
@@ -186,6 +193,20 @@ class Hub:
             self.woke = time.monotonic()
             write_atomic(self._name("wake.json"), json.dumps({"wake": True, "time": now()}))
 
+    def clear(self):
+        with self.lock:
+            if self.cleared is not None and time.monotonic() - self.cleared < CLEAR_EVERY:
+                return False
+            self.cleared = time.monotonic()
+            write_atomic(self._name("clear.json"), json.dumps({"clear": True, "time": now()}))
+            return True
+
+    def set_state(self, state):
+        with self.lock:
+            self.state = state
+            self._broadcast("agent", state)
+            return len(self.pages)
+
     def reply(self, text, re):
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
         if re:
@@ -213,6 +234,8 @@ class Hub:
                 return None
             q = queue.Queue()
             self.pages.add(q)
+            if self.state:
+                q.put(f"event: agent\ndata: {json.dumps(self.state)}\n\n".encode())
             return q
 
     def leave(self, q):
@@ -471,7 +494,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
-                                   "entries": hub.snapshot()})
+                                   "state": hub.state, "entries": hub.snapshot()})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -500,6 +523,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             entry = hub.say("", wav)
             return self.send(202, {"id": entry["id"], "entry": entry})
+        if path == "api/clear":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not hub.clear():
+                return self.fail(429, "cleared less than a minute ago")
+            log(f"{self.client_address[0]} {agent['id']} clear asked")
+            return self.send(202, {"clear": True})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -512,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
         m = VOICE_PATH.fullmatch(path)
-        if not (m or path in ("api/reply", "api/heard")):
+        if not (m or path in ("api/reply", "api/heard", "api/state")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -528,6 +558,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(404, "no such reply")
             return self.send(200, {"id": m[1], "pages": pages})
         obj, err = self.body()
+        if path == "api/state":
+            st = {k: obj.get(k) for k in ("used", "window", "model", "busy")} if obj else {}
+            if not (isinstance(st.get("used"), int) and isinstance(st.get("window"), int) and st["window"] > 0
+                    and 0 <= st["used"] <= 10 * st["window"] and isinstance(st.get("model"), str)
+                    and len(st["model"]) <= 40 and st.get("busy") in (True, False, None)):
+                return self.fail(400, err or "used, window, model, busy")
+            return self.send(200, {"pages": hub.set_state(st)})
         if path == "api/heard":
             mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
             if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:
