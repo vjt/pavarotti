@@ -183,11 +183,13 @@ emit() {
 }
 
 WATCHER=$$
+STATE_PID= INW_CHILD=
+# Children die with the watcher: an orphaned inotifywait lingers until the next inbox event.
+trap 'kill $STATE_PID $INW_CHILD 2>/dev/null' EXIT
+trap 'exit 143' TERM INT
 if [[ -n $PROJ && -d $PROJ ]]; then
   state_loop </dev/null >/dev/null 2>&1 &
   STATE_PID=$!
-  trap 'kill $STATE_PID 2>/dev/null' EXIT
-  trap 'exit 143' TERM INT
 else
   log "state: no transcript dir (WATCHD_DIR or VOCE_TRANSCRIPTS), no context bar"
 fi
@@ -196,6 +198,7 @@ fi
 # second time it is gone (emit skips a missing file).
 coproc INW { exec inotifywait -m -e close_write -e moved_to --format '%f' "$INBOX" 2>&1; }
 exec 3<&"${INW[0]}"   # a copy: bash drops INW[] as soon as the coprocess exits
+INW_CHILD=$INW_PID
 while IFS= read -r l <&3; do
   [[ $l == "Watches established." ]] && break
 done
