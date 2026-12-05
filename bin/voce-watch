@@ -233,7 +233,7 @@ read_state() {
 }
 
 state_loop() {
-  local f key last="" st="" list subl="-" sa="" ps full short posted="" at=0
+  local f key last="" st="" list subl="-" sa="" ps in seen="" full short posted="" at=0
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
     if [[ -n $f ]]; then
@@ -243,6 +243,11 @@ state_loop() {
     list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -15 -printf '%T@ %p\n' 2>/dev/null)
     [[ $list != "$subl" ]] && { subl=$list; sa=$(subagents <<<"$list"); }
     ps=$(pane_state)
+    (( EPOCHSECONDS - at >= 60 )) && posted="" seen=""  # once a minute anyway: a restarted server knows nothing
+    # the same inputs make the same state (the spinner's seconds aside): composed only when one changed
+    in="$st $sa ${ps%,\"took\":*}"
+    [[ $in == "$seen" ]] && { sleep 3; continue; }
+    seen=$in
     # posted when it changes, `short` of it: the percent, not the tokens; since when it works and when a
     # subagent last wrote change on their own, so the latter counts by 15 s
     { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" \
@@ -255,9 +260,8 @@ state_loop() {
                   | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,55}\\z"))][:8]}
       | ., (del(.work.since) | .used = (.used * 100 / .window | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
            | tojson)' 2>/dev/null)
-    (( EPOCHSECONDS - at >= 60 )) && posted=""  # once a minute anyway: a restarted server knows nothing
     if [[ -n $full && $short != "$posted" ]]; then
-      "${SAY[@]}" --state <<<"$full" >/dev/null 2>&1 && { posted=$short; at=$EPOCHSECONDS; }
+      if "${SAY[@]}" --state <<<"$full" >/dev/null 2>&1; then posted=$short; at=$EPOCHSECONDS; else seen=""; fi
     fi
     sleep 3
   done
