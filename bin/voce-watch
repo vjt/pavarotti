@@ -148,16 +148,19 @@ read_state() {
 }
 
 state_loop() {
-  local f key last="" st short posted=""
+  local f key last="" st short posted="" at=0
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
     if [[ -n $f ]]; then
       key="$f $(stat -c %s "$f" 2>/dev/null)"
-      if [[ $key != "$last" ]]; then
+      (( EPOCHSECONDS - at >= 60 )) && posted=""  # once a minute anyway: a restarted server knows nothing
+      if [[ $key != "$last" || -z $posted ]]; then
         last=$key
         st=$(read_state "$f")
         short=$(jq -r '"\(.used * 100 / .window | floor) \(.model) \(.busy)"' <<<"$st" 2>/dev/null)
-        if [[ -n $st && $short != "$posted" ]] && "${SAY[@]}" --state <<<"$st" >/dev/null 2>&1; then posted=$short; fi
+        if [[ -n $st && $short != "$posted" ]]; then
+          if "${SAY[@]}" --state <<<"$st" >/dev/null 2>&1; then posted=$short; at=$EPOCHSECONDS; else last=""; fi
+        fi
       fi
     fi
     sleep 3
