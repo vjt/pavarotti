@@ -16,6 +16,11 @@
 #                                    the caption "" when none was typed. The session reads it (Read) from that
 #                                    path. HEIC becomes a JPEG next to it, and the line names the JPEG: Read
 #                                    does not open HEIC (a failed conversion names the HEIC).
+#   {id, time, text, file: "<name>", filename, size}  any other file (a PDF, a document, a video, …), <name> in
+#                                    <agent>/files/ where it stays: ONE line `FILE <id> <absolute path> "<caption as
+#                                    a JSON string>"`. <name> is the server's (time-id.ext, the extension from the
+#                                    bytes for an image or a PDF, else from the original name, sanitized); the
+#                                    original name is in the page's history only.
 #   {wake:true, time}                a page opened: bin/wake powers the remote on if it is down, in the
 #                                    background (never holds up a transcription). Older than 10 min: dropped.
 #   {clear:true, time}               the page's «azzera»: SIGUSR1 to claude-watchdog@<instance>, the agent's
@@ -36,11 +41,12 @@
 # Nothing else of the transcript leaves this script.
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
-# stdout is the session's: only MSG, IMG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
+# stdout is the session's: only MSG, IMG, FILE and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
 # is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
 # parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
 #
-# Reply: bin/voce-say --agent <agent> --re <id> <<< "text". Lost track: bin/voce-say --agent <agent> --pending.
+# Reply: bin/voce-say --agent <agent> --re <id> <<< "text"; a file: bin/voce-say --agent <agent> --file <path> <<< "caption"
+# (an image is shown on the page, anything else is a card). Lost track: bin/voce-say --agent <agent> --pending.
 # VOCE_DATA_DIR (default web/data next to bin/), VOCE_ENV (voce-say's --env).
 set -uo pipefail
 export LC_ALL=C STT_LANG=${STT_LANG:-it,en}
@@ -122,16 +128,18 @@ audio_msg() {
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
 }
 
-image_msg() {
-  local f=$1 name img
-  name=$(jq -er '.image' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
-  img="$DATA/images/$name"
-  if [[ ! $name =~ ^[0-9A-Za-z-]+\.(jpg|png|gif|webp|heic)$ || ! -f $img ]]; then
-    bad "$f" "image message without its image"
+# An image (IMG, in images/) or any other file (FILE, in files/): the line names where it stays, only the .json goes.
+kept_msg() {
+  local f=$1 kind=$2 tag name p
+  [[ $kind == image ]] && tag=IMG || tag=FILE
+  name=$(jq -er --arg k "$kind" '.[$k]' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
+  p="$DATA/${kind}s/$name"
+  if [[ ! $name =~ ^[0-9A-Za-z-]+\.[a-z0-9]{1,10}$ || ! -f $p ]]; then
+    bad "$f" "$kind message without its $kind"
     return
   fi
-  if [[ $img == *.heic ]] && magick "$img" -quality 90 "${img%.heic}.jpg" 2>/dev/null; then img=${img%.heic}.jpg; fi
-  if jq -er --arg p "$img" '"IMG \(.id | tostring) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
+  if [[ $p == *.heic ]] && magick "$p" -quality 90 "${p%.heic}.jpg" 2>/dev/null; then p=${p%.heic}.jpg; fi
+  if jq -er --arg t "$tag" --arg p "$p" '"\($t) \(.id | tostring) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
     rm -f -- "$f"
   else
     bad "$f" "unreadable message"
@@ -334,13 +342,14 @@ emit() {
   name=${f##*/}
   [[ $name == *.json && $name != .* && -f $f ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
-                 elif .audio == true then "audio" elif (.image | type) == "string" then "image" else "text" end' "$f" 2>/dev/null)
+                 elif .audio == true then "audio" elif (.image | type) == "string" then "image"
+                 elif (.file | type) == "string" then "file" else "text" end' "$f" 2>/dev/null)
   case $kind in
     wake) wake "$f" ;;
     clear) clear_session "$f" ;;
     model) model "$f" ;;
     audio) audio_msg "$f" ;;
-    image) image_msg "$f" ;;
+    image|file) kept_msg "$f" "$kind" ;;
     text) text_msg "$f" ;;
     *) bad "$f" "unreadable message" ;;
   esac

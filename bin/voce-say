@@ -6,10 +6,14 @@
                                      the audio, which the pages play: `voiced id=<id> where=remote|local
                                      ms=<synthesis> bytes=<n> pages=<n>`, or `voice: none (<why>)`
     voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
+    voce-say --file <path> < caption a file as the reply, the caption (stdin) may be empty: an image is
+                                     shown (a HEIC as a JPEG), anything else is a card the phone opens or
+                                     saves; 50 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
+                                     then the caption is spoken as above. --re and --no-voice apply
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> "<text>"` or `IMG <id> <path> "<caption>"` line each
-                                     (the watcher's format); a spoken one counts once transcribed, and
-                                     not when nothing was understood
+                                     `MSG <id> "<text>"`, `IMG <id> <path> "<caption>"` or
+                                     `FILE <id> <path> "<caption>"` line each (the watcher's format); a
+                                     spoken one counts once transcribed, and not when nothing was understood
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
@@ -34,6 +38,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -49,6 +54,8 @@ def load_env(path):
 
 
 PAV = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+MAX_FILE = 50 * 1024 * 1024  # the server's cap
+HEIC = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
 
 
 def call(env, method, path, body=None, ctype="application/json"):
@@ -96,11 +103,29 @@ def voice(env, rid, text):
     print(f"voiced id={rid} where={where} ms={ms} bytes={len(data)} pages={r['pages']}")
 
 
+def send_file(env, path, caption, re_id):
+    """The file to api/reply-file under its own name; a HEIC as a JPEG, which every browser shows."""
+    if not os.path.isfile(path):
+        sys.exit(f"voce-say: no such file {path}")
+    if os.path.getsize(path) > MAX_FILE:
+        sys.exit(f"voce-say: {path} is {os.path.getsize(path) / 1e6:.1f} MB, the cap is 50 MB")
+    with open(path, "rb") as f:
+        data = f.read()
+    name = os.path.basename(path)
+    if data[4:8] == b"ftyp" and data[8:12] in HEIC:
+        p = subprocess.run(["magick", path, "-quality", "90", "jpg:-"], capture_output=True)
+        if p.returncode == 0:
+            data, name = p.stdout, os.path.splitext(name)[0] + ".jpg"
+    q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {})})
+    return call(env, "POST", f"reply-file?{q}", data, "application/octet-stream")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
     ap.add_argument("--agent", default=os.environ.get("VOCE_AGENT") or "claude")
     ap.add_argument("--re", help="id of the message this answers")
+    ap.add_argument("--file", metavar="PATH", help="send this file; stdin: its caption, may be empty")
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
@@ -114,20 +139,22 @@ def main():
             sys.exit(f"voce-say: {k} missing in {a.env}")
 
     if a.pending:
-        images = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent, "images")
+        data = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent)
         for e in call(env, "GET", "history")["entries"]:
             if e["who"] != "user" or e.get("answered"):
                 continue
-            if e.get("image"):  # the path the watcher gave: the JPEG it made of a HEIC
-                p = os.path.join(images, e["image"])
+            caption = json.dumps(e["text"], ensure_ascii=False)
+            kept = ("IMG", "images", e["image"]) if e.get("image") else ("FILE", "files", e["file"]) if e.get("file") else None
+            if kept:  # the path the watcher gave: the JPEG it made of a HEIC
+                p = os.path.join(data, kept[1], kept[2])
                 jpg = p.removesuffix(".heic") + ".jpg"
-                print(f"IMG {e['id']} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} "
-                      f"{json.dumps(e['text'], ensure_ascii=False)}")
+                print(f"{kept[0]} {e['id']} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} {caption}")
             elif e.get("text"):
-                print(f"MSG {e['id']} {json.dumps(e['text'], ensure_ascii=False)}")
+                print(f"MSG {e['id']} {caption}")
         return
 
-    text = sys.stdin.read().strip()
+    # a file's caption may be empty: run from a terminal, there is none to wait for
+    text = "" if a.file and sys.stdin.isatty() else sys.stdin.read().strip()
     if a.state or a.model_done:
         r = call(env, "POST", "state" if a.state else "model-done", json.loads(text))
         print(f"{'state' if a.state else 'model-done'} pages={r['pages']}")
@@ -136,14 +163,15 @@ def main():
         r = call(env, "POST", "heard", {"id": a.heard, "text": text})
         print(f"heard id={r['id']} pages={r['pages']}")
         return
-    if not text:
+    if a.file:
+        r = send_file(env, a.file, text, a.re)
+        print(f"sent id={r['id']} pages={r['pages']} file={r['file']}", flush=True)
+    elif not text:
         sys.exit("voce-say: empty text on stdin")
-    body = {"text": text}
-    if a.re:
-        body["re"] = a.re
-    r = call(env, "POST", "reply", body)
-    print(f"sent id={r['id']} pages={r['pages']}", flush=True)
-    if not a.no_voice:
+    else:
+        r = call(env, "POST", "reply", {"text": text, **({"re": a.re} if a.re else {})})
+        print(f"sent id={r['id']} pages={r['pages']}", flush=True)
+    if text and not a.no_voice:
         try:
             voice(env, r["id"], text)
         except (OSError, subprocess.SubprocessError) as e:

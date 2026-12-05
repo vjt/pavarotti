@@ -80,9 +80,11 @@ its first second, for 450 ms): talking over the reply stops it (barge-in), and t
 as usual; the reply's own echo, after the phone's echo cancellation, stays under the gate. A microphone
 track that goes mute, ends, or sends only zeros is opened again. Typed messages (`POST api/say`) still
 work: the box grows with its lines up to 4, the return key makes a new line, «invia» sends (⌘/Ctrl+Enter
-from a real keyboard), and the line breaks reach the session. An image, from «foto» (the photo library or the camera) or pasted into the text box, goes to
-`POST api/image` (jpeg, png, gif, webp or heic, 20 MB at most) with the words in the box as its caption,
-and the session gets its path. Every path above is under `/a/<agent>/`.
+from a real keyboard), and the line breaks reach the session. A file, from the paperclip (the photo library,
+the camera or the files) or pasted into the text box, waits over the box and goes with the words in it as its
+caption: an image to `POST api/image` (jpeg, png, gif, webp or heic), anything else to `POST api/file`, 50 MB
+at most; the session gets its path. The session sends files back with `voce-say --file`. Every path above is
+under `/a/<agent>/`.
 
 ```
 cd web && cp .env.example .env     # fill in, chmod 600; mkdir data acme owned by VOCE_UID
@@ -91,7 +93,8 @@ bin/voce-agent add <id> "<title>"  # an agent: its link goes to ~/.config/voce/<
 bin/voce-agent icon <id>           # its Home-screen icon, from $VOCE_DATA/<id>/avatar.jpg (ImageMagick)
 bin/voce-watch <id>                # the agent's watcher, run as a watch of its session: MSG lines on stdout
 bin/voce-say --agent <id> < reply  # `sent id=N pages=N`, then `voiced …`; --re <id> answers one message
-bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id> "<text>"` (or `IMG …`)
+bin/voce-say --agent <id> --file <path> < caption  # a file as the reply (the caption may be empty)
+bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id> "<text>"` (or `IMG …`, `FILE …`)
 ```
 
 - **Server** `web/server.py`, Python standard library only, in a container with its own LAN address
@@ -110,7 +113,8 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
   added to the Home screen.
 - **Inbox** `$VOCE_DATA/<id>/inbox/<time>-<id>.json`, written atomically (rename): `{id, time, text}` typed,
   `{id, time, text: "", audio: true}` spoken, with `<time>-<id>.wav` written before it; `{id, time, text,
-  image: "<name>"}` an image, written first to `$VOCE_DATA/<id>/images/<name>`, where it stays. A page opening the
+  image: "<name>"}` an image, written first to `$VOCE_DATA/<id>/images/<name>`, where it stays; `{id, time, text,
+  file: "<name>", filename, size}` any other file, the same in `$VOCE_DATA/<id>/files/`. A page opening the
   event stream also drops a `{wake: true, time}` file, at most every 10 minutes: the watcher runs
   `bin/wake`, which powers the remote on (`VOICE_WAKE`) if it is down, so that the transcriptions go to it.
   `$VOCE_DATA/<id>/history.json` keeps the last 100 messages, so a reloaded page shows them and
@@ -125,8 +129,19 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
 - **Watcher** `bin/voce-watch <id>`: `inotifywait` on the agent's inbox, `bin/stt` on each WAV,
   `voce-say --heard`, and one `MSG <id> "<text>"` line per message on stdout; an image is one
   `IMG <id> <absolute path> "<caption>"` line, a HEIC converted to a JPEG next to it first (ImageMagick),
-  since Claude Code's Read does not open HEIC. On noise or silence whisper writes stock phrases
-  («Grazie.»): those are dropped, not handed over.
+  since Claude Code's Read does not open HEIC; any other file is one `FILE <id> <absolute path> "<caption>"`
+  line. On noise or silence whisper writes stock phrases («Grazie.»): those are dropped, not handed over.
+- **Files**, both ways: `voce-say --file <path> < caption` posts the file (`POST api/reply-file`, reply side;
+  a HEIC as a JPEG) as a reply: the page shows an image in its bubble and anything else as a card (name,
+  size). A tap on a card fetches the file with the page's cookie and, in an iPhone's Home-screen app, opens
+  the share sheet (open in another app, save to Files, print), since there a link or a download replaces the
+  app with the file and no way back; elsewhere it is a download. Its push says `📎 <name>` and the caption.
+  Every file and image is kept for good under a name of the server's (`<time>-<id>.<ext>`, the extension from
+  the bytes for images and PDFs, else from the original name, sanitized; the original name is shown, never
+  used as a path), 50 MB at most, and goes back (`GET api/file/<name>`) only with the agent's cookie or the
+  reply token. Only images and PDFs are served inline, as their own type; anything else is
+  `application/octet-stream` and `Content-Disposition: attachment`; all with `nosniff` and
+  `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
 - **Session**: the watcher posts the session's state every 3 s when it changes (`voce-say --state`): the
   context fill and model of the last reply, from the end of its newest transcript; working or not, since when
   and the spinner's text, from its tmux pane (claude running in `$WATCHD_DIR`); its subagents, running (no
