@@ -57,7 +57,7 @@
      read whole, never cut by the bar), and at its right end, under the two buttons, the model. It is as tall as the
      sparkles whether they show or not: nothing moves when they come and go */
   #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; min-height: 2.3rem; }
-  #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; }
+  #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; cursor: pointer; }
   #status.bad { color: var(--bad); }
   /* an agent's state, the same everywhere: a big ✨ while the session works, a smaller, fainter one with the count while
      its subagents do, both when both, 💤 when nothing works; the sparkles twinkle, still for whoever asked the system for
@@ -151,8 +151,11 @@
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
   header button.icon { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; }
   header button.icon svg { width: 1.3rem; height: 1.3rem; }
-  /* «filtro»: on, off (struck through), wanted but not running here */
-  #nr { color: var(--on); }
+  /* A control is lit while its feature is on (the microphone heard, the replies spoken, the noise filter): tinted, its
+     icon and border in the accent. Off it is plain and dim, its icon struck through: never red. */
+  #mute:not([aria-pressed="true"]):not(:disabled), #speak:not([aria-pressed="true"]), #nr:not(.off):not(.na) {
+    background: var(--it); background: color-mix(in srgb, var(--on) 22%, var(--it)); border-color: var(--on); color: var(--on); }
+  /* «filtro»: on (lit), off (dim, struck through), wanted but not running here (yellow) */
   #nr.off { color: var(--dim); }
   #nr.na { color: #d9a400; }
   #nr:not(.off) .slash { display: none; }
@@ -203,22 +206,26 @@
                      border-radius: 50%; background: var(--send); }
   #level.muted #meter { visibility: hidden; }  /* «muto»: flat, whatever the microphone hears */
   #mic { display: flex; gap: .5rem; }
+  /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); lit red, glowing,
+     while it is open and listening (the one place red means on); open but muted, its red frame without the light */
   #toggle {
-    font: 600 1.3rem/1 system-ui, sans-serif; padding: 1.2rem; border: 0; border-radius: 1rem; flex: 1;
-    background: var(--fg); color: var(--bg); touch-action: manipulation;
+    font: 800 1.25rem/1 system-ui, sans-serif; letter-spacing: .14em; padding: 1.15rem; border: 2px solid var(--line);
+    border-radius: 1rem; flex: 1; background: var(--it); color: var(--dim); touch-action: manipulation;
+    transition: background .2s, box-shadow .2s, color .2s;
   }
-  #toggle.on { background: var(--on); color: #fff; }
-  /* «muto»: a microphone, struck through and red when on */
+  #toggle.on { background: #d0021b; border-color: #ff4d4d; color: #fff; text-shadow: 0 0 .45rem #fffb;
+               box-shadow: 0 0 .5rem #ff2a2aaa, 0 0 1.4rem #ff2a2a66, inset 0 0 .6rem #fff4; }
+  #toggle.on.muted { background: var(--it); border-color: #d0021b; color: #e0434f; text-shadow: none; box-shadow: none; }
+  /* «muto»: a microphone; lit while it hears, dim and struck through when muted */
   #mute { flex: none; width: 4.2rem; padding: 0; border: 1px solid var(--line); border-radius: 1rem; background: var(--it);
           color: var(--dim); display: grid; place-items: center; touch-action: manipulation; }
   #mute svg { width: 1.6rem; height: 1.6rem; }
-  #mute[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff; }
-  #mute:not([aria-pressed="true"]) .slash { display: none; }
-  /* the speaker: the agent's replies spoken to this person or not, as «muto» red and struck through when off */
+  #mute:not([aria-pressed="true"]):not(:disabled) .slash { display: none; }
+  #mute:disabled { opacity: .45; }  /* off air: the microphone is closed */
+  /* the speaker: the agent's replies spoken to this person or not; lit when spoken, as «muto» struck through when not */
   #speak { flex: none; width: 4.2rem; padding: 0; border: 1px solid var(--line); border-radius: 1rem; background: var(--it);
            color: var(--dim); display: grid; place-items: center; touch-action: manipulation; }
   #speak svg { width: 1.6rem; height: 1.6rem; }
-  #speak[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff; }
   #speak:not([aria-pressed="true"]) .slash, #speak[aria-pressed="true"] .wave { display: none; }
   /* a file waiting for «invia», over the box: an image's thumbnail, or the name and size of anything else */
   #attach { position: relative; align-self: flex-start; max-width: 100%; }
@@ -266,7 +273,7 @@
   <div id="mic"><button id="speak" type="button" aria-label="risposte senza voce" title="risposte a voce: sì" aria-pressed="false"><svg
       viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
       stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M16.5 9.5a3.5 3.5 0 0 1 0 5M19 7a7 7 0 0 1 0 10"/><path
-      class="slash" d="M3 3l18 18"/></svg></button><button id="toggle" type="button">parla</button><button id="mute" type="button" aria-label="muto" title="muto"
+      class="slash" d="M3 3l18 18"/></svg></button><button id="toggle" type="button" aria-pressed="false" aria-label="in pausa: tocca per parlare">ON AIR</button><button id="mute" type="button" aria-label="muto" title="muto"
       aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z"/><path
       d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3"/><path class="slash" d="M3 3l18 18"/></svg></button></div>

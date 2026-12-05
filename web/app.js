@@ -852,8 +852,10 @@ async function wakeLock() {
 function setOn(on, why = "tap") {
   trace(`${why} ${on ? "parla" : "pausa"}`);
   st.on = on;
-  $("toggle").textContent = on ? "pausa" : "parla";
+  // the «ON AIR» sign: lit while the microphone is open (its words say so to a screen reader); the status says the rest
   $("toggle").classList.toggle("on", on);
+  $("toggle").setAttribute("aria-pressed", on);
+  $("toggle").setAttribute("aria-label", on ? "in onda: tocca per la pausa" : "in pausa: tocca per parlare");
   if (on) {
     if (!AC || !navigator.mediaDevices) {
       setOn(false, "no audio:");
@@ -895,7 +897,7 @@ function setOn(on, why = "tap") {
     if (st.ctx) st.ctx.suspend().catch(() => {});
     if (st.wake) st.wake.release().catch(() => {});
   }
-  render();
+  showMute();  // «muto» follows the sign; it renders
 }
 
 // ---- wiring
@@ -1015,12 +1017,11 @@ const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 function stateLines() {
   const s = sess, out = [];
   // the session alone here, as the header's glyph; each subagent has its own below
-  // the session idle while subagents work reads as such: «in attesa · 1 subagente al lavoro»
-  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job"), c = counts(s);
+  // the session's own state only: its subagents are in their block below
+  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job");
   const first = para([busy ? " lavorando" : bg ? ` in attesa di ${jobs} in background` : " in attesa",
-                      busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`, busy && bg && `${jobs} in background`,
-                      !busy && c.subs && `${plural(c.subs, "subagente", "subagenti")} al lavoro`,
-                      !busy && c.wait && `${plural(c.wait, "subagente", "subagenti")} in attesa del background`].filter(Boolean).join(" · "));
+                      busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`, busy && bg && `${jobs} in background`]
+    .filter(Boolean).join(" · "));
   first.prepend(glyphs(document.createElement("span"), { busy, bg }));
   out.push(first);
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
@@ -1327,11 +1328,11 @@ document.addEventListener("touchmove", (ev) => {
 }, { passive: false });
 
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
-$("busy").onclick = () => togglePop("state");  // and the ✨/⏳/💤 at the start of the second line
+$("busy").onclick = $("status").onclick = () => togglePop("state");  // and the second line: ✨/⏳/💤, «pausa»…
 $("model").onclick = () => { if (models().length && mayAct()) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
-  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread, #busy")) closePop();
+  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread, #busy, #status")) closePop();
 });
 
 $("clear").onclick = async () => {
@@ -1361,8 +1362,11 @@ $("nr").onclick = () => {
 };
 // «muto»: kept by this browser too. A sentence being said is dropped, not sent; back on, the noise floor starts again
 // from what the microphone hears then, and a reply that waited for that sentence plays.
+// Off air the microphone is closed: «muto» is dim, struck through and does nothing (going on air lifts a mute anyway).
 function showMute() {
   $("mute").setAttribute("aria-pressed", st.muted);
+  $("mute").disabled = !st.on;
+  $("toggle").classList.toggle("muted", st.muted);  // on air but muted: the sign's frame, not its light
   $("level").classList.toggle("muted", st.muted);
   render();
 }
@@ -1399,6 +1403,20 @@ $("speak").onclick = async () => {
 };
 showSpeak();
 $("pick").onclick = () => $("file").click();
+// A tap on a control by the box, while you type, leaves the keyboard up: the button never takes the focus (the default
+// of its pointerdown moves it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets
+// it back in the same tap. The clip is left out: its picker takes the screen.
+for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #unattach, #down, #nr")) {
+  let had = false;
+  b.addEventListener("pointerdown", (ev) => {
+    had = document.activeElement === $("text");
+    if (had) ev.preventDefault();
+  });
+  b.addEventListener("click", () => {
+    if (had && document.activeElement !== $("text")) $("text").focus({ preventScroll: true });
+    had = false;
+  }, true);
+}
 $("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
 $("unattach").onclick = () => setAttached(null);
 // a file pasted (into the box, on iOS) is attached, not pasted as text

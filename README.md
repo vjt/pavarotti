@@ -381,12 +381,12 @@ The page's labels are Italian:
 
 | label | meaning |
 |---|---|
-| «parla» / «pausa» | talk / pause |
-| «muto» (microphone, red and struck through when on) | mute |
-| the speaker (left of «parla», red and struck through when off) | the agent's replies spoken to you, or only written |
+| «ON AIR» (the big button) | talk / pause: lit red while the microphone is open and listening, unlit (an outline) in pausa, a red frame without the light while muted; called «parla» / «pausa» below |
+| «muto» (microphone: lit while it hears, dim and struck through when muted) | mute |
+| the speaker (left of «parla»: lit when the replies are spoken, dim and struck through when not) | the agent's replies spoken to you, or only written |
 | «invia» | send |
 | «azzera» (↺) | clear the session's context |
-| «filtro» (sound bars) | the noise filter: green on, struck through off, yellow wanted but not running |
+| «filtro» (sound bars) | the noise filter: lit on, dim and struck through off, yellow wanted but not running |
 | «notifiche» | notifications |
 | «ascolto», «sento…», «risposta», «muto» | listening, hearing speech, a reply playing, muted |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
@@ -463,7 +463,8 @@ With the keyboard up, iOS would otherwise pan the whole app, header and all. Scr
 log's corner goes back to the end, with a dot when something came meanwhile; a reply that comes then leaves
 the log where it is, a message of yours brings it to the end.
 
-**Typing.** The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
+**Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓, «filtro») leaves the
+keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
 ⌘/Ctrl+Enter from a real keyboard, and the line breaks reach the session.
 
 **Files.** A file from the paperclip (the photo library, the camera or the files on iOS), or pasted into
@@ -501,8 +502,8 @@ user only.
   the session works; else a big ⏳ with the count of the background work it waits on (commands run in the background,
   Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨ with how many work, ⏳ with how
   many wait on background work of their own. The same glyphs in the agents list; in the panel, the session's on its
-  first line (idle while subagents work: «in attesa · 1 subagente al lavoro») and each subagent's on its block, with
-  its count of background jobs. A tap on them opens the panel, as on the bar. Only the glyph moves, inside its own
+  first line (the session's own state only) and each subagent's on its block, with its count of background jobs. A
+  tap on them, or on the status words after them, opens the panel, as on the bar. Only the glyph moves, inside its own
   box: its count and what follows stay put. The sparkles twinkle, still with reduced motion; the
   line keeps their height, so nothing moves when they come and go. The first row keeps only the avatar, the name, the
   bars and the buttons, so the name has its room on a 375 px phone.
