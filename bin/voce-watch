@@ -41,7 +41,7 @@
 #   over the transcript's, since when and the spinner's text (work);
 # - its subagents (subagents below), and the models it may be switched to;
 # - the subscription's budget, when the agent has `budget` in agents.json (voce-agent budget) and VOCE_BUDGET
-#   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines}: claude-tgbot's
+#   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines, week?, today?}: claude-tgbot's
 #   `python3 <claude-tgbot>/usage.py <its consumer dir>`, run every BUDGET_EVERY s. It reads that bridge's own
 #   usage samples: no second reader of the OAuth token, no extra call to the usage endpoint.
 # Nothing else of the transcript leaves this script.
@@ -272,7 +272,9 @@ read_state() {
 budget() {
   [[ -n $BUDGET ]] && jq -e --arg a "$AGENT" 'any(.agents[]?; .id == $a and .budget == true)' "$AGENTS" >/dev/null 2>&1 || return
   timeout 20 bash -c "$BUDGET" 2>/dev/null | jq -c 'select((.at | type) == "number" and (.level | IN(0, 1, 2, 3))
-    and (.lines | type) == "array") | {at: (.at | floor), level, lines: [.lines[] | strings | .[:300]][:6]}' 2>/dev/null
+    and (.lines | type) == "array") | {at: (.at | floor), level, lines: [.lines[] | strings | .[:300]][:6]}
+    + ({week: (.week | objects | {pct, line} | select(all(.[]; type == "number")))} // {})
+    + ({today: (.today | objects | {spent, budget} | select(all(.[]; type == "number")))} // {})' 2>/dev/null
 }
 
 state_loop() {

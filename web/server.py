@@ -34,7 +34,7 @@ Under /a/<id>/:
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
                                  what), its running and just finished subagents, the models it may be
-                                 switched to, the subscription's budget {at, level, lines} → the pages (event
+                                 switched to, the subscription's budget {at, level, lines, week?, today?} → the pages (event
                                  `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
@@ -231,7 +231,10 @@ def state_ok(st):
                 and (st.get("budget") is None or isinstance(st["budget"]["at"], int)
                      and type(st["budget"]["level"]) is int and 0 <= st["budget"]["level"] <= 3
                      and isinstance(st["budget"]["lines"], list)
-                     and len(st["budget"]["lines"]) <= 6 and all(isinstance(x, str) for x in st["budget"]["lines"]))
+                     and len(st["budget"]["lines"]) <= 6 and all(isinstance(x, str) for x in st["budget"]["lines"])
+                     # week {pct, line}, today {spent, budget}: numbers, percents of the week (NaN fails the bound)
+                     and all(type(x) in (int, float) and abs(x) <= 1000
+                             for k in ("week", "today") for x in (st["budget"].get(k) or {}).values()))
                 and len(json.dumps(st)) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False

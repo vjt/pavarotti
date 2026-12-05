@@ -18,6 +18,9 @@
 // output, 44.1 kHz). There the microphone goes through RNNoise (rnnoise.js, an AudioWorklet) before the detector
 // and the recording: an iPhone page gets echo cancellation from the system, not its noise suppression. «filtro»
 // turns it off, to compare; a browser that cannot run it gets the microphone as it is.
+//
+// «muto» leaves the microphone open and throws away what it hears: no utterance, no barge-in, nothing sent, and the
+// replies play as while listening. Closing it, as «pausa» does, lets iOS ask for it again from a minute later.
 
 // Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
 // floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
@@ -59,6 +62,7 @@ const SIMD = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123
 
 const st = {
   on: false,        // «parla» pressed and not paused
+  muted: false,     // «muto»: the microphone stays open, what it hears goes nowhere (this browser's choice, kept)
   ctx: null,        // AudioContext, made and resumed inside the first tap
   sink: null,       // a silent node: the processor must lead somewhere to run
   stream: null,     // the open microphone
@@ -101,7 +105,7 @@ function trace(ev) {
 // ---- status line: «microphone · conversation»
 
 function render() {
-  const mic = !st.on ? "pausa" : !st.stream ? "…" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto";
+  const mic = !st.on ? "pausa" : !st.stream ? "…" : st.muted ? "muto" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto";
   const s = $("status");
   s.textContent = st.conv ? `${mic} · ${st.conv}` : mic;
   s.classList.toggle("bad", st.bad);
@@ -519,7 +523,7 @@ function frame(x, v, rate) {
   st.peak = Math.max(st.peak, db);
   // -70 dB empty, 0 dB (a shout into the phone) 88%: normal speech, peaking -12..-6 on the iPhone, sits at 70-80%
   $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 80) * 100))}%`;
-  if (!st.on) {
+  if (!st.on || st.muted) {
     if (st.pre.length || st.utt) vadReset();
     return;
   }
@@ -819,7 +823,29 @@ function showState(s) {
   $("model").classList.toggle("pick", models().length > 0);
   $("session").hidden = $("model").hidden = false;
   $("gear").hidden = !s.busy;
+  showBudget(s.budget);
   if (pop === "state") openPop("state");
+}
+
+// The subscription's budget, for an agent that has it (claude-tgbot's usage.py, through the watcher): ⚠ left of the
+// context bar when the verdict is at risk (yellow), over or the tokens gone (red); at the end of the status line, a
+// bar of today's spend against today's budget, or of the week's percent against its line when today is not known
+// (an older watcher sends neither). Both dim when the newest sample is older than BUDGET_OLD s.
+const BUDGET_OLD = 1800;
+function showBudget(b) {
+  const tone = !b || !b.level ? "" : b.level === 1 ? "risk" : "over";
+  const old = Boolean(b) && Date.now() / 1000 - b.at > BUDGET_OLD;
+  const [part, n, of] = b && b.today ? ["oggi", b.today.spent, b.today.budget]
+    : b && b.week ? ["settimana", b.week.pct, b.week.line] : [];
+  $("warn").hidden = !tone;
+  $("warn").className = `${tone}${old ? " old" : ""}`;
+  $("day").hidden = !part;
+  $("day").classList.toggle("old", old);
+  if (!part) return;
+  $("daybar").style.width = `${of > 0 ? Math.min(100, Math.max(0, (100 * n) / of)) : 100}%`;
+  $("daybar").className = tone;
+  $("day").title = `${part} ${Math.round(n)}% su ${Math.round(of)}%`;
+  $("day").setAttribute("aria-label", $("day").title);
 }
 
 // "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
@@ -912,10 +938,10 @@ document.addEventListener("touchmove", (ev) => {
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();
 }, { passive: false });
 
-$("session").onclick = () => togglePop("state");
+$("session").onclick = $("day").onclick = () => togglePop("state");
 $("model").onclick = () => { if (models().length) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
-document.addEventListener("pointerdown", (ev) => { if (pop && !ev.target.closest("#pop, #session, #model")) closePop(); });
+document.addEventListener("pointerdown", (ev) => { if (pop && !ev.target.closest("#pop, #session, #model, #day")) closePop(); });
 
 $("clear").onclick = async () => {
   const title = document.querySelector("h1").textContent;
@@ -938,6 +964,25 @@ $("nr").onclick = () => {
   trace(`filtro ${st.nr ? 1 : 0}`);
   showNr();
   if (st.stream) { closeMic(); openMic(); }  // the microphone again, through it or not
+};
+// «muto»: kept by this browser too. A sentence being said is dropped, not sent; back on, the noise floor starts again
+// from what the microphone hears then, and a reply that waited for that sentence plays.
+function showMute() {
+  $("mute").setAttribute("aria-pressed", st.muted);
+  $("level").classList.toggle("muted", st.muted);
+  render();
+}
+try { st.muted = localStorage.getItem("voce-mute") === "1"; } catch { /* no storage: not muted */ }
+if (st.muted) trace("mute 1 kept");
+showMute();
+$("mute").onclick = () => {
+  st.muted = !st.muted;
+  try { localStorage.setItem("voce-mute", st.muted ? "1" : "0"); } catch { /* for this page only */ }
+  trace(`mute ${st.muted ? 1 : 0}`);
+  vadReset();
+  st.floor = null;
+  showMute();
+  pump();
 };
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
