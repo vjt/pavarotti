@@ -43,6 +43,7 @@
   /* the name with its model under it, the two buttons at the side; the bars end the status line under them */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
   #tools { display: flex; gap: .4rem; }
+  #daypct { font-size: 1em; }  /* the session button sets the size: as the 347k by the context bar */
   #name { display: flex; align-items: center; gap: .45rem; max-width: 100%; min-width: 0; }
   header h1 { font-size: 1.1rem; margin: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
@@ -156,7 +157,7 @@
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span><span id="daypct"></span></span></span></button></div>
+    id="daybar"></span></span><small id="daypct"></small></span></span></button></div>
   <button id="notify" type="button" hidden>notifiche</button><div id="tools"><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
     stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button
