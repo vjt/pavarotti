@@ -471,8 +471,10 @@ user only.
 
 - **The bar**: the context of the last reply, in tokens («122k»), whatever the window: what counts is its
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
-- **The model**: the model of the last reply.
-- **A gear**: shown while the session works.
+- **The model**: the model of the last reply, on the line under the header's first row, at its right end, under
+  the two buttons.
+- **A gear**: shown while the session works, at the start of that line, before the status. The first row keeps
+  only the avatar, the name, the bars and the buttons, so the name has its room on a 375 px phone.
 - **A tap on the bar** opens a panel, in blocks: working (⚙️, with the spinner's verb and since when) or idle
   (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
   (description, then model, start, last tool and when), the running ones and those finished in the last 10

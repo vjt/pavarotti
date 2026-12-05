@@ -38,11 +38,11 @@
   /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
      keyboard: there it is only an empty strip between the box and the keyboard */
   body:has(#text:focus) { padding-bottom: .5rem; }
-  /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps room on a 390 px phone with the gear, ⚠, the
+  /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps its room on a 375 px phone next to ⚠, the
      bars and the two buttons */
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
-  /* one row on a phone, the status aside: the title gives way first */
-  /* the name with its model under it; at the side the bars, stacked, then the two buttons */
+  /* one row on a phone: the avatar and the name, the bars stacked, the two buttons; the title gives way first. The gear,
+     the status and the model go on the line under it */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
   #tools { display: flex; gap: .3rem; }
   #daypct { font-size: 1em; }  /* the session button sets the size: as the 347k by the context bar */
@@ -53,15 +53,16 @@
   header h1.pick { text-decoration: underline dotted; text-underline-offset: .2em; cursor: pointer; }
   #unread { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); cursor: pointer; }
   #unread[hidden], #avatar[hidden] { display: none; }
-  /* a line of its own under the title row: an error is read whole, never cut by the bar; the day's budget at its end */
-  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .6rem; }
+  /* a line of its own under the title row: the gear while the session works, the status (an error is read whole, never
+     cut by the bar), and at its right end, under the two buttons, the model */
+  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; }
   #status { flex: 1; min-width: 0; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #gear { display: inline-block; flex: none; font-size: 1.6rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
+  #gear { display: inline-block; flex: none; font-size: 1.3rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
   #gear[hidden], #session[hidden], #model[hidden], #warn[hidden], #day[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
-  #model { color: var(--dim); font-size: .75rem; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #model { flex: none; color: var(--dim); font-size: .8rem; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
   /* the bar and the model look as before, as text; a tap on them opens #pop */
   header button.bare { border: 0; padding: 0; background: none; }
@@ -193,7 +194,8 @@
 </head>
 <body>
 <header>{{avatar}}<div id="who"><div id="name"><h1 id="title">{{title}}</h1><span id="unread" hidden
-    aria-label="risposte nuove"></span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span></div><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span></div>
+    aria-label="risposte nuove"></span></div></div><div id="line2"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span
+    id="status">…</span><button id="model" class="bare" type="button" hidden></button></div>
   <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
