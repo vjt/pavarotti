@@ -413,6 +413,9 @@ because there a link or a download replaces the app with the file and gives no w
 downloads the file.
 
 **The header.**
+
+<img src="assets/panel.jpg" width="360" alt="The header and the panel a tap on the bar opens: idle, the context, the week's budget drawn against its line, the reset, today's spend">
+
 - **The bar**: the context of the last reply, in tokens («122k»), whatever the window: what counts is its
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
 - **The model**: the model of the last reply.
