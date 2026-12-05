@@ -36,6 +36,13 @@ const RATE = 16000;          // what is sent
 const LEVEL_EVERY_MS = 5000; // a level line in the trace, while on: shows whether the microphone still hears
 
 const $ = (id) => document.getElementById(id);
+// Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
+// api/file (a FILE line); 50 MB at most, the server's cap. Of the files, the page shows as pictures those the
+// server stored as one (it names them by their bytes); the others are cards.
+const IMAGE_TYPE = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
+const PICTURE = /\.(jpg|png|gif|webp)$/;
+const MAX_FILE = 50 * 1024 * 1024;
+const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const AC = window.AudioContext || window.webkitAudioContext;
 
 const st = {
@@ -145,13 +152,16 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
-    if (e.image) {
+    const pic = e.image ? `api/image/${e.image}` : e.file && PICTURE.test(e.file) ? `api/file/${e.file}` : null;
+    if (pic) {
       const img = document.createElement("img");
-      img.src = `api/image/${e.image}`;
+      img.src = pic;
       img.alt = "immagine";
       img.loading = "lazy";
       img.onload = toEnd;  // it grows the bubble once loaded
       el.append(img);
+    } else if (e.file) {
+      el.append(fileCard(e));
     }
     el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
@@ -183,6 +193,7 @@ function unauthorized() { conv("serve il link con la chiave", true); }
 async function post(path, ctype, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": ctype }, body });
   if (r.status === 401) { unauthorized(); throw Object.assign(new Error("chiave"), { quiet: true }); }
+  if (r.status === 413) throw new Error("troppo grande, al massimo 50 MB");
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.json()).entry;
 }
@@ -200,34 +211,82 @@ async function send(text) {
   }
 }
 
-// An image, from the picker (photo library or camera) or pasted; the words in the box go with it.
-async function sendImage(f, text) {
+// A file, from the picker (photo library, camera, files) or pasted; the words in the box go with it.
+async function sendFile(f, text) {
   conv("invio…");
+  const image = IMAGE_TYPE.test(f.type), q = `text=${encodeURIComponent(text)}`;
   try {
-    upsert(await post(`api/image?text=${encodeURIComponent(text)}`, f.type, f), "inviato");
+    upsert(await post(image ? `api/image?${q}` : `api/file?name=${encodeURIComponent(f.name)}&${q}`,
+                      f.type || "application/octet-stream", f), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
-    failed(`(immagine) ${text}`.trim(), () => sendImage(f, text));
+    failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text));
   }
 }
 
-// A picked or pasted image waits over the box, as Telegram's, and «invia» sends it with the box's words; the box
-// is left alone. One at a time: another one takes its place.
+// A picked or pasted file waits over the box, as Telegram's, an image as its thumbnail, anything else as its name
+// and size; «invia» sends it with the box's words, and the box is left alone. One at a time: another one takes its
+// place.
 let attached = null;
 function setAttached(f) {
   const img = $("attach").querySelector("img");
   if (img.src) URL.revokeObjectURL(img.src);
   attached = f;
-  if (f) img.src = URL.createObjectURL(f); else img.removeAttribute("src");
+  const pic = Boolean(f && IMAGE_TYPE.test(f.type));
+  if (pic) img.src = URL.createObjectURL(f); else img.removeAttribute("src");
+  img.hidden = !pic;
+  $("attname").textContent = f && !pic ? `📄 ${f.name} · ${bytes(f.size)}` : "";
   $("attach").hidden = !f;
 }
 
-function takeImage(f, how) {
-  if (!f || !f.type.startsWith("image/")) return false;
-  trace(`image ${how} type=${f.type} bytes=${f.size}`);
-  setAttached(f);
+function take(f, how) {
+  if (!f) return false;
+  trace(`${IMAGE_TYPE.test(f.type) ? "image" : "file"} ${how} type=${f.type || "-"} bytes=${f.size}`);
+  if (f.size > MAX_FILE) conv(`${f.name}: troppo grande, al massimo 50 MB`, true);
+  else setAttached(f);
   return true;
+}
+
+// A file that is not a picture, in a bubble: its name and size; a tap gives it to the phone. On an iPhone's
+// Home-screen app that is the share sheet (open in another app, save to Files, print): there a link or a download
+// opens the file in place of the app, with no way back (cicchetto measured it). Elsewhere it is a download. The
+// bytes come with the page's cookie at the first tap and are kept; the sheet must open within the tap's few
+// seconds, so when the fetch took them the second tap opens it.
+const fetched = new Map();  // stored name → File
+function fileCard(e) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "file";
+  b.textContent = `📄 ${e.filename} · ${bytes(e.size)}`;
+  b.onclick = () => openFile(e);
+  return b;
+}
+async function openFile(e) {
+  try {
+    let f = fetched.get(e.file);
+    if (!f) {
+      const r = await fetch(`api/file/${e.file}`);
+      if (r.status === 401) return unauthorized();
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const blob = await r.blob();
+      f = new File([blob], e.filename, { type: blob.type });
+      fetched.set(e.file, f);
+    }
+    if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [f] })) {
+      await navigator.share({ files: [f] });
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(f);
+      a.download = e.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+  } catch (err) {
+    trace(`file open ${err.name}`);
+    if (err.name === "NotAllowedError") conv(`${e.filename}: pronto, tocca di nuovo`);
+    else if (err.name !== "AbortError") conv(`${e.filename}: ${err.message || err.name}`, true);  // Abort: the sheet closed
+  }
 }
 
 async function sendAudio(wav, ms) {
@@ -752,17 +811,16 @@ $("clear").onclick = async () => {
 
 $("toggle").onclick = () => setOn(!st.on);
 $("pick").onclick = () => $("file").click();
-$("file").onchange = () => { takeImage($("file").files[0], "pick"); $("file").value = ""; };
+$("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
 $("unattach").onclick = () => setAttached(null);
-// an image pasted (into the box, on iOS) is attached, not pasted as text
+// a file pasted (into the box, on iOS) is attached, not pasted as text
 document.addEventListener("paste", (ev) => {
-  const item = [...(ev.clipboardData ? ev.clipboardData.items : [])]
-    .find((i) => i.kind === "file" && i.type.startsWith("image/"));
-  if (item && takeImage(item.getAsFile(), "paste")) ev.preventDefault();
+  const item = [...(ev.clipboardData ? ev.clipboardData.items : [])].find((i) => i.kind === "file");
+  if (item && take(item.getAsFile(), "paste")) ev.preventDefault();
 });
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
-  if (attached) sendImage(attached, $("text").value.trim());
+  if (attached) sendFile(attached, $("text").value.trim());
   else send($("text").value);
   setAttached(null);
   clearBox();

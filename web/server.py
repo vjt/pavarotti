@@ -15,11 +15,16 @@ Under /a/<id>/:
     POST api/image?text=<caption>  (image/*: jpeg, png, gif, webp, heic) page → images/<name>.<ext>, kept,
                                  and <name>.json {id, time, text, image: "<name>.<ext>"} in the inbox
                                  → 202 {id}; GET api/image/<name>.<ext> shows it
+    POST api/file?name=<its name>&text=<caption>  (any other file) page → files/<name>.<ext>, kept, and
+                                 <name>.json {id, time, text, file: "<name>.<ext>", filename, size} in the inbox
+                                 → 202 {id}; GET api/file/<name>.<ext> gives it back
     POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
     GET  api/events              Server-Sent Events to the agent's open pages: messages and their state.
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
+    POST api/reply-file?name=<its name>&text=<caption>&re=<id>   reply side: a file as a reply, kept in
+                                 files/ as the page's → the pages (an image shown, anything else a card)
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own
@@ -54,6 +59,11 @@ Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, defa
 VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
 VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100), VOCE_DOMAIN (the VAPID `sub`).
 
+Files and images, from either side, are never deleted, and go back only to the agent's cookie or the reply
+token. Their content never runs on this origin, which is the agent's session: stored under a name of ours,
+only images and PDFs whose bytes say so are served inline, as their own type; anything else is a download,
+application/octet-stream; all of them nosniff and CSP sandbox.
+
 Web Push needs http_ece, cryptography and py_vapid (the image has them); without them it is off. Its VAPID
 key is made once, $VOCE_DATA/vapid.pem (600).
 """
@@ -74,6 +84,7 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -107,9 +118,11 @@ MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
-MAX_IMAGE = 20 * 1024 * 1024
+MAX_FILE = 50 * 1024 * 1024  # an image or any other file, from either side
 IMAGES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic"}
-IMAGE_PATH = re.compile(r"api/image/(\d{8}T\d{9}-[0-9a-f]{8}\.(?:jpg|png|gif|webp|heic))")
+# a file served inline, as this type: only when its bytes said so on the way in (file_ext)
+INLINE = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf"}
+KEPT_PATH = re.compile(r"api/(image|file)/(\d{8}T\d{9}-[0-9a-f]{8}\.([a-z0-9]{1,10}))")
 ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
@@ -149,6 +162,25 @@ def image_kind(b):
     if b[4:8] == b"ftyp" and b[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
         return "heic"
     return None
+
+
+def file_ext(name, data):
+    """A kept file's extension: from its bytes for an image or a PDF, else from its name, sanitized, and never
+    one that is served inline (a .pdf that is not one is a .bin)."""
+    kind = image_kind(data)
+    if kind in INLINE:
+        return kind
+    if data[:5] == b"%PDF-":
+        return "pdf"
+    ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
+    return ext if re.fullmatch(r"[a-z0-9]{1,10}", ext) and ext not in INLINE else "bin"
+
+
+def file_label(name):
+    """A file's own name, shown and given back as its name only: the last part of a path, without control and
+    format characters (a right-to-left override would show another extension)."""
+    name = "".join(c for c in name.replace("\\", "/").rsplit("/", 1)[-1] if unicodedata.category(c)[0] != "C")
+    return name.strip()[:200] or "file"
 
 
 def tidy(text):
@@ -215,7 +247,8 @@ class Hub:
         self.keep = keep
         self.voice_dir = os.path.join(data, "voice")
         self.image_dir = os.path.join(data, "images")  # never pruned: the session reads them when it wants
-        for d in (self.inbox, self.voice_dir, self.image_dir):
+        self.file_dir = os.path.join(data, "files")  # the same, for any other file, and for the session's
+        for d in (self.inbox, self.voice_dir, self.image_dir, self.file_dir):
             os.makedirs(d, exist_ok=True)
         self.lock = threading.Lock()
         self.pages = set()
@@ -262,9 +295,19 @@ class Hub:
         t = time.time()  # names sort by time: the watcher takes what it finds oldest first
         return os.path.join(self.inbox, time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)) + f"{int(t * 1000) % 1000:03d}-{tag}")
 
-    def say(self, text, wav=None, image=None):
+    def store(self, base, data, ext, filename=None):
+        """An image from the page (no filename) into images/, any other file into files/, for good; the
+        fields of its message that name it."""
+        name = f"{os.path.basename(base)}.{ext}"
+        if filename is None:
+            write_atomic(os.path.join(self.image_dir, name), data)
+            return {"image": name}
+        write_atomic(os.path.join(self.file_dir, name), data)
+        return {"file": name, "filename": filename, "size": len(data)}
+
+    def say(self, text, wav=None, kept=None):
         """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard), or an
-        image (data, kind) with its caption."""
+        image (data, kind) or a file (data, ext, its name) with its caption."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False}
         msg = {"id": mid, "time": entry["time"], "text": text}
@@ -272,13 +315,14 @@ class Hub:
             entry.update(audio=True, heard=False)
             msg["audio"] = True
         base = self._name(mid)
-        if image is not None:
-            entry["image"] = msg["image"] = f"{os.path.basename(base)}.{image[1]}"
+        # the WAV or the file before the .json, which is what the watcher acts on
+        if kept is not None:
+            names = self.store(base, *kept)
+            msg.update(names)
+            entry.update(names)
         with self.lock:
             if wav is not None:
-                write_atomic(base + ".wav", wav)  # before the .json, which is what the watcher acts on
-            if image is not None:
-                write_atomic(os.path.join(self.image_dir, msg["image"]), image[0])
+                write_atomic(base + ".wav", wav)
             write_atomic(base + ".json", json.dumps(msg, ensure_ascii=False))
             self.waiting[base + ".json"] = mid
             self.history.append(entry)
@@ -319,10 +363,12 @@ class Hub:
             self._broadcast("agent", state)
             return len(self.pages)
 
-    def reply(self, text, re):
+    def reply(self, text, re, kept=None):
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
         if re:
             entry["re"] = re
+        if kept is not None:  # a file (data, ext, its name)
+            entry.update(self.store(self._name(entry["id"]), *kept))
         with self.lock:
             answered = []
             for e in self.history:  # a reply to one message answers it; one without `re` answers them all
@@ -659,13 +705,19 @@ class Handler(BaseHTTPRequestHandler):
         if rest in ICONS:  # like the page: no cookie, the phone fetches them while installing
             png = read_file(os.path.join(hub.data, rest))
             return self.send(200, png, "image/png") if png else self.fail(404, "no icon")
-        m = IMAGE_PATH.fullmatch(rest)
+        m = KEPT_PATH.fullmatch(rest)
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
-            img = read_file(os.path.join(hub.image_dir, m[1]))
-            return (self.send(200, img, IMAGES[m[1].rsplit(".", 1)[1]], cache="private, max-age=31536000, immutable")
-                    if img else self.fail(404, "no such image"))
+            image = m[1] == "image"
+            ctype = (IMAGES if image else INLINE).get(m[3])
+            data = read_file(os.path.join(hub.image_dir if image else hub.file_dir, m[2])) if ctype or not image else None
+            if not data:
+                return self.fail(404, f"no such {m[1]}")
+            # the names never change; whatever the bytes are, they never run here as a page
+            return self.send(200, data, ctype or "application/octet-stream", cache="private, max-age=31536000, immutable",
+                             headers=[("Content-Disposition", "inline" if ctype else "attachment"),
+                                      ("Content-Security-Policy", "sandbox")])
         m = VOICE_PATH.fullmatch(rest)
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):
@@ -709,19 +761,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             entry = hub.say("", wav)
             return self.send(202, {"id": entry["id"], "entry": entry})
-        if path == "api/image":
+        if path in ("api/image", "api/file"):
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            text = tidy(parse_qs(urlsplit(self.path).query).get("text", [""])[0])
+            q = parse_qs(urlsplit(self.path).query)
+            text = tidy(q.get("text", [""])[0])
             if len(text) > MAX_SAY:
                 return self.fail(400, "text")
-            img = self.upload(lambda t: t.startswith("image/"), MAX_IMAGE)
-            if img is None:
+            data = self.upload(lambda t: path == "api/file" or t.startswith("image/"), MAX_FILE)
+            if data is None:
                 return
-            kind = image_kind(img)
-            if not kind:
+            kind = image_kind(data)
+            if path == "api/file":
+                name = q.get("name", [""])[0]
+                entry = hub.say(text, kept=(data, file_ext(name, data), file_label(name)))
+            elif kind:
+                entry = hub.say(text, kept=(data, kind))
+            else:
                 return self.fail(400, "jpeg, png, gif, webp or heic only")
-            entry = hub.say(text, image=(img, kind))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/push":
             if not self.cookie_ok(agent):
@@ -765,7 +822,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
         m = VOICE_PATH.fullmatch(path)
-        if not (m or path in ("api/reply", "api/heard", "api/state", "api/model-done")):
+        if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -780,6 +837,18 @@ class Handler(BaseHTTPRequestHandler):
             if pages is None:
                 return self.fail(404, "no such reply")
             return self.send(200, {"id": m[1], "pages": pages})
+        if path == "api/reply-file":
+            q = parse_qs(urlsplit(self.path).query)
+            text, re_, name = (q.get(k, [""])[0] for k in ("text", "re", "name"))
+            if len(text) > MAX_SAY:
+                return self.fail(400, "text")
+            data = self.upload(lambda t: True, MAX_FILE)
+            if data is None:
+                return
+            entry, pages = hub.reply(text.strip(), re_, (data, file_ext(name, data), file_label(name)))
+            if not pages and self.server.push:
+                self.server.push.send(hub, agent["title"], f"📎 {entry['filename']}\n{entry['text']}".strip())
+            return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"]})
         obj, err = self.body()
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
