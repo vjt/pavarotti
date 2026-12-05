@@ -10,10 +10,12 @@ Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
     rnnoise.js  rnnoise/*.wasm   the page's noise filter (an AudioWorklet and its WebAssembly)
-    POST api/say    {text}       page → one JSON file in the agent's inbox, which a watcher hands to its
+    POST api/say    {text, re?}  page → one JSON file in the agent's inbox, which a watcher hands to its
                                  session and then removes → 202 {id}. This and the three below write the
                                  sender, from its token, in the message and its history entry: from (the
-                                 user's name) and role
+                                 user's name) and role. re (a body field, or ?re= for the three below): the
+                                 message it answers (Telegram's reply), an id in the history: the message gets
+                                 `re`, the entry `reply` {id, who, text}, an excerpt made here
     POST api/audio?speech=<ms>&voiced=<ms>  (audio/wav)  page → <name>.wav and <name>.json {id, time,
                                  text: "", audio: true, speech?, voiced?} in the inbox: the watcher
                                  transcribes it, then as above → 202 {id}. speech: ms over the page's level
@@ -185,6 +187,7 @@ MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
 MAX_SUBS = 8    # push subscriptions per agent: one per device, the oldest goes
 PUSH_TEXT = 500  # a reply's characters in its notification
+QUOTE_TEXT = 140  # a quoted message's characters, in the reply that quotes it
 
 
 def now():
@@ -412,13 +415,27 @@ class Hub:
         write_atomic(os.path.join(self.file_dir, name), data)
         return {"file": name, "filename": filename, "size": len(data)}
 
-    def say(self, sender, text, wav=None, kept=None, hint=None):
+    def quote(self, mid):
+        """{id, who, text} of message `mid` in the history, for a reply to it: who is "claude" for the agent's, the
+        sender's name for the page's; text an excerpt (a file's name, an image's mark, before its words). None if
+        there is no such message."""
+        e = next((e for e in reversed(self.history) if e["id"] == mid), None) if isinstance(mid, str) else None
+        if not e:
+            return None
+        head = f"📄 {e['filename']}" if e.get("filename") else "📷" if e.get("image") else "🎤" if e.get("audio") else ""
+        text = " ".join(f"{head} {e.get('text') or ''}".split())
+        return {"id": mid, "who": "claude" if e["who"] == "claude" else e.get("from") or "user",
+                "text": text if len(text) <= QUOTE_TEXT else text[:QUOTE_TEXT - 1] + "…"}
+
+    def say(self, sender, text, wav=None, kept=None, hint=None, reply=None):
         """A message from the page, from `sender` {from, role}: its text, or a WAV to transcribe (text "" until
         /api/heard, `hint` for the watcher next to it), or an image (data, kind) or a file (data, ext, its name)
-        with its caption."""
+        with its caption; `reply`, a quote(), when it answers another message."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False, **sender}
         msg = {"id": mid, "time": entry["time"], "text": text, **sender}
+        if reply:
+            entry["reply"], msg["re"] = reply, reply["id"]
         if wav is not None:
             entry.update(audio=True, heard=False)
             msg.update(hint or {}, audio=True)
@@ -939,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             text = obj.get("text") if obj else None
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_SAY:
                 return self.fail(400, err or "text")
-            entry = hub.say(self.sender(agent), tidy(text))
+            entry = hub.say(self.sender(agent), tidy(text), reply=hub.quote(obj.get("re")))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/audio":
             if not self.cookie_ok(agent):
@@ -950,7 +967,7 @@ class Handler(BaseHTTPRequestHandler):
             # how much of it the page heard as speech: the watcher drops whisper's stock phrases made up on noise
             q = parse_qs(urlsplit(self.path).query)
             hint = {k: int(q[k][0]) for k in ("speech", "voiced") if re.fullmatch(r"\d{1,6}", q.get(k, [""])[0])}
-            entry = hub.say(self.sender(agent), "", wav, hint=hint)
+            entry = hub.say(self.sender(agent), "", wav, hint=hint, reply=hub.quote(q.get("re", [None])[0]))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path in ("api/image", "api/file"):
             if not self.cookie_ok(agent):
@@ -965,9 +982,10 @@ class Handler(BaseHTTPRequestHandler):
             kind = image_kind(data)
             if path == "api/file":
                 name = q.get("name", [""])[0]
-                entry = hub.say(self.sender(agent), text, kept=(data, file_ext(name, data), file_label(name)))
+                entry = hub.say(self.sender(agent), text, kept=(data, file_ext(name, data), file_label(name)),
+                                reply=hub.quote(q.get("re", [None])[0]))
             elif kind:
-                entry = hub.say(self.sender(agent), text, kept=(data, kind))
+                entry = hub.say(self.sender(agent), text, kept=(data, kind), reply=hub.quote(q.get("re", [None])[0]))
             else:
                 return self.fail(400, "jpeg, png, gif, webp or heic only")
             return self.send(202, {"id": entry["id"], "entry": entry})

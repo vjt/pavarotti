@@ -227,6 +227,27 @@
            color: var(--dim); display: grid; place-items: center; touch-action: manipulation; }
   #speak svg { width: 1.6rem; height: 1.6rem; }
   #speak:not([aria-pressed="true"]) .slash, #speak[aria-pressed="true"] .wave { display: none; }
+  /* the message you answer (Telegram's reply), over the box: who and its words, ✕ to drop it */
+  #reply { display: flex; align-items: center; gap: .5rem; padding: .35rem .5rem .35rem .7rem; border-left: 3px solid var(--send);
+           border-radius: .4rem; background: var(--it); font-size: .9rem; }
+  #reply[hidden] { display: none; }
+  #replytext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  #replytext b { color: var(--send); margin-right: .35rem; }
+  #unreply { flex: none; width: 1.8rem; height: 1.8rem; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--dim);
+             font: 1rem/1 system-ui, sans-serif; touch-action: manipulation; }
+  /* a reply's quote, on top of its bubble: a tap goes to the message */
+  .msg .quote { display: block; width: 100%; margin: 0 0 .3rem; padding: .2rem .5rem; border: 0; border-left: 3px solid var(--send);
+                border-radius: .3rem; background: #0000000f; color: inherit; font: inherit; font-size: .85rem; text-align: left;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: manipulation; }
+  .msg .quote b { color: var(--send); margin-right: .35rem; }
+  .msg.flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 .3rem var(--send); } to { box-shadow: 0 0 0 0 transparent; } }
+  /* a file or picture: ⤴ shares it (the phone's sheet), small, at the bubble's corner */
+  .msg { position: relative; }
+  .msg .share { position: absolute; top: .25rem; right: .25rem; width: 1.9rem; height: 1.9rem; padding: 0; border: 0; border-radius: 50%;
+                background: #000a; color: #fff; display: grid; place-items: center; touch-action: manipulation; }
+  .msg .share svg { width: 1rem; height: 1rem; }
+  .msg:has(> button.file) { padding-right: 2.5rem; }  /* the card keeps clear of it; a picture lets it sit on its corner */
   /* a file waiting for «invia», over the box: an image's thumbnail, or the name and size of anything else */
   #attach { position: relative; align-self: flex-start; max-width: 100%; }
   #attach img { display: block; height: 4.5rem; max-width: 60vw; object-fit: cover; border-radius: .6rem; }
@@ -277,6 +298,7 @@
       aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
       stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z"/><path
       d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3"/><path class="slash" d="M3 3l18 18"/></svg></button></div>
+  <div id="reply" hidden><span id="replytext"></span><button id="unreply" type="button" aria-label="non rispondere">✕</button></div>
   <div id="attach" hidden><img alt="immagine da inviare"><span id="attname"></span><button id="unattach" type="button"
       aria-label="togli l'allegato">✕</button></div>
   <form id="type"><button id="pick" type="button" aria-label="allega"><svg viewBox="0 0 24 24" aria-hidden="true"

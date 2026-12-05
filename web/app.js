@@ -180,6 +180,103 @@ new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, chara
 // iOS settles the layout of a turned screen in steps, some after the last resize
 window.addEventListener("orientationchange", () => setTimeout(toEnd, 400));
 
+// ---- replies, as Telegram's: a bubble swiped right (a finger) or double clicked (a mouse) is the message you answer;
+// it waits over the box with ✕, and the next message (typed, said, a file) carries it (re=), the server quoting it. A
+// reply shows its quote on top; a tap on the quote goes to the message.
+let replying = null;  // the id of the message answered
+const quoteWho = (who) => (who === "claude" ? cur.title : me && who === me.name ? "tu" : who === "user" ? "tu" : who);
+function excerpt(e) {
+  return [e.filename ? `📄 ${e.filename}` : e.image ? "📷" : e.audio && !e.text ? "🎤" : "", e.text || ""].join(" ").trim();
+}
+function setReply(id) {
+  const m = msgs.get(id);
+  if (!m) return;
+  replying = id;
+  const t = $("replytext");
+  t.replaceChildren(Object.assign(document.createElement("b"), { textContent: quoteWho(m.e.who === "claude" ? "claude" : m.e.from || "user") }),
+                    excerpt(m.e));
+  $("reply").hidden = false;
+  trace(`reply to=${id}`);
+  $("text").focus({ preventScroll: true });
+}
+function takeReply() {
+  const id = replying;
+  replying = null;
+  $("reply").hidden = true;
+  return id;
+}
+$("unreply").onclick = () => takeReply();
+function quoteOf(q) {
+  const b = Object.assign(document.createElement("button"), { type: "button", className: "quote" });
+  b.append(Object.assign(document.createElement("b"), { textContent: quoteWho(q.who) }), q.text || "");
+  b.onclick = () => {
+    const m = msgs.get(q.id);
+    if (!m) return conv("il messaggio citato non è più nella storia");
+    m.el.scrollIntoView({ block: "center", behavior: "smooth" });
+    m.el.classList.remove("flash");
+    void m.el.offsetWidth;  // the flash again on a second tap
+    m.el.classList.add("flash");
+  };
+  return b;
+}
+// the swipe: a bubble follows the finger right, up to 80 px; let go past 56, it is answered. A vertical drag is the log's
+let swipeMsg = null;
+log.addEventListener("touchstart", (ev) => {
+  const el = ev.target.closest(".msg");
+  swipeMsg = el && el.dataset.id && ev.touches.length === 1 && !ev.target.closest("a, button, audio, video")
+    ? { el, x: ev.touches[0].clientX, y: ev.touches[0].clientY, dx: 0, on: false } : null;
+}, { passive: true });
+log.addEventListener("touchmove", (ev) => {
+  const w = swipeMsg;
+  if (!w) return;
+  const dx = ev.touches[0].clientX - w.x, dy = ev.touches[0].clientY - w.y;
+  if (!w.on) {
+    if (Math.abs(dy) > 12 || dx < -12) { swipeMsg = null; return; }
+    if (dx < 12) return;
+    w.on = true;
+  }
+  w.dx = Math.max(0, Math.min(80, dx));
+  w.el.style.transform = `translateX(${w.dx}px)`;
+}, { passive: true });
+log.addEventListener("touchend", () => {
+  const w = swipeMsg;
+  swipeMsg = null;
+  if (!w || !w.on) return;
+  w.el.style.transform = "";
+  if (w.dx >= 56) setReply(w.el.dataset.id);
+});
+log.addEventListener("dblclick", (ev) => {
+  const el = ev.target.closest(".msg");
+  if (el && el.dataset.id && !ev.target.closest("a, button, audio, video, img")) setReply(el.dataset.id);
+});
+
+// ⤴ on a file or a picture: the phone's share sheet with the file itself; where files cannot be shared, the sheet with
+// its address (which opens only with this app's key); with no sheet at all, the address copied. The bytes come at the
+// first tap: when that used up the tap, the next one shares.
+const SHARE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+function shareButton(e) {
+  const b = Object.assign(document.createElement("button"), { type: "button", className: "share", title: "condividi" });
+  b.setAttribute("aria-label", "condividi");
+  b.innerHTML = SHARE_ICON;  // a constant of this file, never the message's words
+  b.onclick = (ev) => { ev.stopPropagation(); shareKept(e); };
+  return b;
+}
+async function shareKept(e) {
+  const name = e.filename || e.file || e.image, url = new URL(at(`api/${e.file ? "file" : "image"}/${e.file || e.image}`), location.href).href;
+  try {
+    const f = await keptFile(e);
+    if (!f) return;
+    if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f] });
+    else if (navigator.share) await navigator.share({ url, title: name });
+    else { await navigator.clipboard.writeText(url); conv(`${name}: link copiato`); }
+    trace("share ok");
+  } catch (err) {
+    trace(`share ${err.name}`);
+    if (err.name === "NotAllowedError") conv(`${name}: pronto, tocca di nuovo`);
+    else if (err.name !== "AbortError") conv(`${name}: ${err.message || err.name}`, true);
+  }
+}
+
 // ---- links and media
 // A bubble's words, as DOM nodes: http(s) addresses, in anyone's message, become links, never markup from the text.
 // Another site's link opens over the app (a browser sheet, from an iPhone's Home-screen app, with its way back). One of
@@ -265,9 +362,12 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
+    el.dataset.id = e.id;
     if (e.who === "user" && e.from && me && e.from !== me.name) {
       el.append(Object.assign(document.createElement("b"), { className: "from", textContent: e.from }));
     }
+    if (e.reply) el.append(quoteOf(e.reply));
+    if (e.image || e.file) el.append(shareButton(e));
     const pic = e.image ? at(`api/image/${e.image}`) : e.file && PICTURE.test(e.file) ? at(`api/file/${e.file}`) : null;
     if (pic) {
       const img = document.createElement("img");
@@ -324,26 +424,26 @@ async function post(path, ctype, body) {
   return (await r.json()).entry;
 }
 
-async function send(text) {
+async function send(text, re = takeReply()) {
   text = text.trim();
   if (!text) return;
   stopReply("typed");
   conv("invio…");
   try {
-    upsert(await post("api/say", "application/json", JSON.stringify({ text })), "inviato");
+    upsert(await post("api/say", "application/json", JSON.stringify({ text, ...(re ? { re } : {}) })), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
     if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
-    failed(text, () => send(text));
+    failed(text, () => send(text, re));
   }
 }
 
 // A file, from the picker (photo library, camera, files) or pasted; the words in the box go with it.
-async function sendFile(f, text) {
+async function sendFile(f, text, re = takeReply()) {
   stopReply("file");
   conv("invio…");
-  const image = IMAGE_TYPE.test(f.type), q = `text=${encodeURIComponent(text)}`;
+  const image = IMAGE_TYPE.test(f.type), q = `text=${encodeURIComponent(text)}${re ? `&re=${re}` : ""}`;
   try {
     upsert(await post(image ? `api/image?${q}` : `api/file?name=${encodeURIComponent(f.name)}&${q}`,
                       f.type || "application/octet-stream", f), "inviato");
@@ -351,7 +451,7 @@ async function sendFile(f, text) {
   } catch (err) {
     if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
-    failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text));
+    failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text, re));
   }
 }
 
@@ -392,17 +492,24 @@ function fileCard(e) {
   b.onclick = () => openFile(e);
   return b;
 }
+// a kept file or image as a File, fetched with the page's cookie once and kept; null without the key
+async function keptFile(e) {
+  const name = e.file || e.image;
+  let f = fetched.get(name);
+  if (!f) {
+    const r = await fetch(at(`api/${e.file ? "file" : "image"}/${name}`));
+    if (r.status === 401) { unauthorized(); return null; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const blob = await r.blob();
+    f = new File([blob], e.filename || name, { type: blob.type });
+    fetched.set(name, f);
+  }
+  return f;
+}
 async function openFile(e) {
   try {
-    let f = fetched.get(e.file);
-    if (!f) {
-      const r = await fetch(at(`api/file/${e.file}`));
-      if (r.status === 401) return unauthorized();
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const blob = await r.blob();
-      f = new File([blob], e.filename, { type: blob.type });
-      fetched.set(e.file, f);
-    }
+    const f = await keptFile(e);
+    if (!f) return;
     if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [f] })) {
       await navigator.share({ files: [f] });
     } else {
@@ -686,7 +793,8 @@ function uttSend(u, rate, why) {
   const wav = toWav(u.chunks, rate);
   // how much of it was speech, for the host: whisper makes up stock phrases on noise («Thank you.»)
   const voiced = u.chunks.reduce((a, c) => a + c.voiced, 0);
-  const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}`;
+  const re = takeReply();  // a reply bar over the box: the sentence said answers that message
+  const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}${re ? `&re=${re}` : ""}`;
   trace(`utt ${why} ms=${Math.round(u.ms)} ${q.replace("&", " ")} bytes=${wav.size}`);
   sendAudio(wav, Math.round(u.ms), q);
 }
@@ -1252,6 +1360,7 @@ function switchTo(id) {
   if (u && !u.barge && st.ctx) uttSend(u, st.ctx.sampleRate, "switch");
   vadReset();
   stopReply("switch");
+  takeReply();  // a message of that agent: nothing to answer here
   if (es) { es.close(); es = null; }
   cur = a;
   try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }
