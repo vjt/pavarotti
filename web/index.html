@@ -69,7 +69,9 @@
   #warn { font-size: 1.05rem; line-height: 1; }
   #warn.risk { color: #d9a400; }
   #warn.over { color: var(--bad); }
-  #day { flex: none; padding: .4rem 0; }
+  #day { flex: none; padding: .4rem 0; display: flex; align-items: center; gap: .25rem; }
+  /* what each bar measures, at a glance: 🧠 the context, 🧾 the bill (as Telegram's /bolletta) */
+  header i.ico { font-style: normal; font-size: .85rem; line-height: 1; }
   #day > span { display: block; width: 2.6rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
   #daybar { display: block; height: 100%; width: 0; background: var(--on); }
   #daybar.risk { background: #d9a400; }
@@ -145,9 +147,9 @@
 </head>
 <body>
 <header>{{avatar}}<h1>{{title}}</h1><div id="line2"><span id="status">…</span><button id="day" class="bare" type="button"
-    hidden><span><span id="daybar"></span></span></button></div><button id="session" class="bare" type="button" hidden
+    hidden><i class="ico" aria-hidden="true">🧾</i><span><span id="daybar"></span></span></button></div><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="warn"
-    hidden>⚠&#xFE0E;</span><span id="ctx"><span id="ctxbar"></span></span><span
+    hidden>⚠&#xFE0E;</span><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></button><button id="model" class="bare" type="button" hidden></button>
   <button id="notify" type="button" hidden>notifiche</button><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
