@@ -212,10 +212,21 @@ async function sendImage(f, text) {
   }
 }
 
-function takeImage(f) {
+// A picked or pasted image waits over the box, as Telegram's, and «invia» sends it with the box's words; the box
+// is left alone. One at a time: another one takes its place.
+let attached = null;
+function setAttached(f) {
+  const img = $("attach").querySelector("img");
+  if (img.src) URL.revokeObjectURL(img.src);
+  attached = f;
+  if (f) img.src = URL.createObjectURL(f); else img.removeAttribute("src");
+  $("attach").hidden = !f;
+}
+
+function takeImage(f, how) {
   if (!f || !f.type.startsWith("image/")) return false;
-  sendImage(f, $("text").value.trim());
-  clearBox();
+  trace(`image ${how} type=${f.type} bytes=${f.size}`);
+  setAttached(f);
   return true;
 }
 
@@ -653,16 +664,19 @@ $("clear").onclick = async () => {
 
 $("toggle").onclick = () => setOn(!st.on);
 $("pick").onclick = () => $("file").click();
-$("file").onchange = () => { takeImage($("file").files[0]); $("file").value = ""; };
-// an image pasted (into the box, on iOS) is sent, not pasted as text
+$("file").onchange = () => { takeImage($("file").files[0], "pick"); $("file").value = ""; };
+$("unattach").onclick = () => setAttached(null);
+// an image pasted (into the box, on iOS) is attached, not pasted as text
 document.addEventListener("paste", (ev) => {
   const item = [...(ev.clipboardData ? ev.clipboardData.items : [])]
     .find((i) => i.kind === "file" && i.type.startsWith("image/"));
-  if (item && takeImage(item.getAsFile())) ev.preventDefault();
+  if (item && takeImage(item.getAsFile(), "paste")) ev.preventDefault();
 });
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
-  send($("text").value);
+  if (attached) sendImage(attached, $("text").value.trim());
+  else send($("text").value);
+  setAttached(null);
   clearBox();
 };
 // The box grows with its lines, as Telegram's, up to its CSS max-height (4 lines), then scrolls. The return key

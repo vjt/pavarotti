@@ -29,6 +29,10 @@
     /* the status bar's room plus a margin on top; the home indicator's room already is one below */
     padding: calc(env(safe-area-inset-top) + .5rem) 0 max(.5rem, calc(env(safe-area-inset-bottom) - .5rem));
   }
+  /* An installed app on recent iOS gets a blur along the top edge of the screen, drawn by the system over the
+     page whatever it shows: it fades out about 100 CSS px down, 38 under a 62 px status bar, and the header
+     text sat in it. The header starts under it, where cicchetto's header sits (a Safari tab has no band). */
+  @media (display-mode: standalone) { body { padding-top: calc(env(safe-area-inset-top) + 2rem); } }
   /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
      keyboard: there it is only an empty strip between the box and the keyboard */
   body:has(#text:focus) { padding-bottom: .5rem; }
@@ -64,6 +68,11 @@
     background: var(--fg); color: var(--bg); touch-action: manipulation;
   }
   #toggle.on { background: var(--on); color: #fff; }
+  /* an image waiting for «invia», over the box */
+  #attach { position: relative; align-self: flex-start; }
+  #attach img { display: block; height: 4.5rem; max-width: 60vw; object-fit: cover; border-radius: .6rem; }
+  #attach button { position: absolute; top: .25rem; right: .25rem; width: 1.6rem; height: 1.6rem; padding: 0; border: 0;
+                   border-radius: 50%; background: #000a; color: #fff; font: .9rem/1 system-ui, sans-serif; touch-action: manipulation; }
   form { display: flex; align-items: flex-end; gap: .4rem; }
   /* one line, growing with its lines (app.js) up to 4, then it scrolls */
   form textarea { flex: 1; font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: .6rem;
@@ -81,6 +90,7 @@
 <div id="level"><div id="meter"></div></div>
 <footer>
   <button id="toggle" type="button">parla</button>
+  <div id="attach" hidden><img alt="immagine da inviare"><button id="unattach" type="button" aria-label="togli l'immagine">✕</button></div>
   <form id="type"><button id="pick" type="button" aria-label="foto"><svg viewBox="0 0 24 24" aria-hidden="true"
       fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path transform="rotate(45 12 12)"
       d="M14 8v8a2 2 0 0 1-4 0V6a4 4 0 0 1 8 0v10a6 6 0 0 1-12 0V9"/></svg></button>
