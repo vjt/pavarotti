@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""voce-agent — the agents of the voce page (web/): one page, link and Home-screen app per session.
+
+    voce-agent add <id> "<title>"    a new agent with a new token; its link (VOCE_URL/a/<id>/?t=<token>)
+                                     is written once to ~/.config/voce/<id>.link (600) and only that path
+                                     is printed. --token-stdin takes the token from stdin instead.
+    voce-agent revoke <id>           the agent is gone: its link stops working (its data stays)
+    voce-agent list                  ids and titles, never tokens
+
+agents.json keeps only each token's SHA-256. The server re-reads it within seconds: no restart.
+Data dir: --data, else $VOCE_DATA_DIR, else web/data next to bin/. VOCE_URL from --env (default
+~/.config/voce/env).
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)["agents"]
+    except FileNotFoundError:
+        return []
+
+
+def save(path, agents):
+    tmp = os.path.join(os.path.dirname(path), ".tmp-agents.json")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"agents": agents}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def env_url(path):
+    with open(path) as f:
+        for line in f:
+            k, _, v = line.strip().partition("=")
+            if k == "VOCE_URL":
+                return v.strip().strip('"').strip("'").rstrip("/")
+    sys.exit(f"voce-agent: VOCE_URL missing in {path}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default=os.environ.get("VOCE_DATA_DIR") or os.path.join(HERE, "web", "data"))
+    ap.add_argument("--env", default=os.path.expanduser("~/.config/voce/env"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("add")
+    p.add_argument("id")
+    p.add_argument("title")
+    p.add_argument("--token-stdin", action="store_true")
+    sub.add_parser("revoke").add_argument("id")
+    sub.add_parser("list")
+    a = ap.parse_args()
+    path = os.path.join(a.data, "agents.json")
+    agents = load(path)
+
+    if a.cmd == "list":
+        for x in agents:
+            print(f"{x['id']}\t{x['title']}")
+        return
+    if a.cmd == "revoke":
+        if not any(x["id"] == a.id for x in agents):
+            sys.exit(f"voce-agent: no agent {a.id}")
+        save(path, [x for x in agents if x["id"] != a.id])
+        print(f"revoked {a.id}")
+        return
+
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.id):
+        sys.exit("voce-agent: id: a lowercase letter, then up to 31 of a-z 0-9 -")
+    if any(x["id"] == a.id for x in agents):
+        sys.exit(f"voce-agent: {a.id} exists: revoke it first")
+    title = " ".join(a.title.split())
+    if not title or len(title) > 40:
+        sys.exit("voce-agent: title: 1 to 40 characters")
+    token = sys.stdin.read().strip() if a.token_stdin else secrets.token_hex(32)
+    if len(token) < 32:
+        sys.exit("voce-agent: token too short")
+    url = env_url(a.env)
+    agents.append({"id": a.id, "title": title, "token_sha256": hashlib.sha256(token.encode()).hexdigest()})
+    link = os.path.join(os.path.dirname(a.env), f"{a.id}.link")
+    fd = os.open(link, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{url}/a/{a.id}/?t={token}\n")
+    os.chmod(link, 0o600)
+    save(path, agents)
+    print(link)
+
+
+if __name__ == "__main__":
+    main()
