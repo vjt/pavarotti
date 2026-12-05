@@ -46,8 +46,8 @@
   #ctxbar { display: block; height: 100%; width: 0; background: var(--on); }  /* a span: inline ignores width and height */
   #ctxbar.warn { background: #d9a400; }
   #ctxbar.full { background: var(--bad); }
-  #clear { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
-           background: var(--it); color: var(--fg); touch-action: manipulation; }
+  header button { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
+                  background: var(--it); color: var(--fg); touch-action: manipulation; }
   .msg a { color: inherit; text-decoration: underline; }
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -64,21 +64,29 @@
     background: var(--fg); color: var(--bg); touch-action: manipulation;
   }
   #toggle.on { background: var(--on); color: #fff; }
-  form { display: flex; gap: .4rem; }
-  form input { flex: 1; font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--it); color: var(--fg); }
-  form button { font: inherit; padding: .45rem .8rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--it); color: var(--fg); }
+  form { display: flex; align-items: flex-end; gap: .4rem; }
+  /* one line, growing with its lines (app.js) up to 4, then it scrolls */
+  form textarea { flex: 1; font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: .6rem;
+                  background: var(--it); color: var(--fg); resize: none; overflow-y: auto; max-height: calc(5.6em + .9rem + 2px); }
+  form button { font: inherit; padding: .45rem 1.2rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--it);
+                color: var(--fg); touch-action: manipulation; }
+  form svg { display: block; width: 1.4em; height: 1.4em; }
 </style>
 </head>
 <body>
 <header>{{avatar}}<h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
   <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="pct"></span><span id="model"></span></span>
-  <button id="clear" type="button">azzera</button></header>
+  <button id="notify" type="button" hidden>notifiche</button><button id="clear" type="button">azzera</button></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>
   <button id="toggle" type="button">parla</button>
-  <form id="type"><button id="pick" type="button" aria-label="immagine">foto</button>
-    <input id="text" autocomplete="off" placeholder="oppure scrivi"><button>invia</button></form>
+  <form id="type"><button id="pick" type="button" aria-label="foto"><svg viewBox="0 0 24 24" aria-hidden="true"
+      fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path transform="rotate(45 12 12)"
+      d="M14 8v8a2 2 0 0 1-4 0V6a4 4 0 0 1 8 0v10a6 6 0 0 1-12 0V9"/></svg></button>
+    <textarea id="text" rows="1" autocomplete="off" placeholder="oppure scrivi"></textarea><button id="send"
+      aria-label="invia"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="currentColor"
+      stroke-width="1.5" stroke-linejoin="round"><path d="M3 3l18 9-18 9 3-9z"/></svg></button></form>
   <input id="file" type="file" accept="image/*" hidden>
 </footer>
 <script src="app.js"></script>

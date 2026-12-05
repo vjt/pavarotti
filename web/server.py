@@ -2,8 +2,9 @@
 """voce — the phone's side of spoken conversations with Claude Code sessions, one per agent.
 
 The phone records and plays; transcription and synthesis happen on the host, outside this server, which
-only moves files and text, with the standard library alone. Each agent (a session) has its own page,
-cookie, history, inbox and audio, all under /a/<id>/; one agent's page or token never reaches another's.
+only moves files and text, with the standard library alone, Web Push aside. Each agent (a session) has its
+own page, cookie, history, inbox and audio, all under /a/<id>/; one agent's page or token never reaches
+another's.
 Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
@@ -27,6 +28,11 @@ Under /a/<id>/:
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
     POST api/trace  {ev}         the page's microphone and playback events, to the log
+    GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
+    POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
+                                 kept in push.json. A reply that comes while no page of the agent has its
+                                 event stream open (a page closes it when hidden) is pushed to each one,
+                                 {title, body}, and the service worker shows it. 404/410 drops it
     icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
                                  (bin/voce-agent icon): index.html and the manifest name them only then
 
@@ -41,8 +47,12 @@ VOCE_REPLY_FROM. Every request must come from a private address.
 
 Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
 VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
-VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100).
+VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100), VOCE_DOMAIN (the VAPID `sub`).
+
+Web Push needs http_ece, cryptography and py_vapid (the image has them); without them it is off. Its VAPID
+key is made once, $VOCE_DATA/vapid.pem (600).
 """
+import base64
 import hashlib
 import hmac
 import html
@@ -52,15 +62,27 @@ import os
 import queue
 import re
 import secrets
+import select
 import signal
+import socket
 import ssl
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+
+try:
+    import http_ece
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from py_vapid import Vapid
+except ImportError:
+    http_ece = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = {  # outside the agents: a diagnostic page
@@ -90,6 +112,8 @@ CLEAR_EVERY = 60
 MAX_SAY = 4000
 MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
+MAX_SUBS = 8    # push subscriptions per agent: one per device, the oldest goes
+PUSH_TEXT = 500  # a reply's characters in its notification
 
 
 def now():
@@ -114,6 +138,26 @@ def image_kind(b):
     if b[4:8] == b"ftyp" and b[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
         return "heic"
     return None
+
+
+def tidy(text):
+    """Spaces collapsed within each line, the lines kept: the page's box has several."""
+    return "\n".join(" ".join(line.split()) for line in text.strip().splitlines())
+
+
+def b64url(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def subscription(obj):
+    """A PushSubscription's toJSON(), {endpoint, keys: {p256dh, auth}}, checked; None if it is not one."""
+    try:
+        sub = {"endpoint": obj["endpoint"], "keys": {k: obj["keys"][k] for k in ("p256dh", "auth")}}
+        ok = (sub["endpoint"].startswith("https://") and len(sub["endpoint"]) <= 1024
+              and len(b64url(sub["keys"]["p256dh"])) == 65 and len(b64url(sub["keys"]["auth"])) == 16)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+    return sub if ok else None
 
 
 def read_file(path):
@@ -149,6 +193,8 @@ class Hub:
         self.woke = None   # time.monotonic() of the last wake file
         self.cleared = None  # and of the last clear file
         self.state = None  # the session's context fill, model and busy flag, from the watcher
+        self.push_file = os.path.join(data, "push.json")
+        self.subs = json.loads(read_file(self.push_file) or b"[]")
         try:
             with open(self.history_file, encoding="utf-8") as f:
                 self.history = json.load(f)
@@ -260,6 +306,13 @@ class Hub:
                 self._broadcast("status", {"id": mid, "state": "risposta"})
             return entry, len(self.pages)
 
+    def subscribe(self, sub, keep=True):
+        """A device's push subscription, kept (replacing its older one) or dropped."""
+        with self.lock:
+            self.subs = [s for s in self.subs if s["endpoint"] != sub["endpoint"]] + ([sub] if keep else [])
+            self.subs = self.subs[-MAX_SUBS:]
+            write_atomic(self.push_file, json.dumps(self.subs))
+
     def snapshot(self):
         with self.lock:
             return list(self.history)
@@ -333,6 +386,53 @@ class Agents:
             if aid not in self.hubs:
                 self.hubs[aid] = Hub(os.path.join(self.data, aid), self.keep)
             return self.hubs[aid]
+
+
+class Push:
+    """Web Push of a reply to the agent's subscribed devices: payload encrypted for each one (RFC 8291,
+    http_ece), the push service told who sends it (VAPID, RFC 8292, py_vapid). It goes in a thread of its
+    own: the reply is out already, and a push service can be slow."""
+
+    def __init__(self, data, sub):
+        path = os.path.join(data, "vapid.pem")
+        if not os.path.exists(path):
+            pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                f.write(pem)
+            log("push: new VAPID key")
+        self.vapid = Vapid(serialization.load_pem_private_key(read_file(path), None))
+        raw = self.vapid.public_key.public_bytes(serialization.Encoding.X962,
+                                                 serialization.PublicFormat.UncompressedPoint)
+        self.key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        self.sub = sub
+
+    def send(self, hub, title, text):
+        if hub.subs:
+            body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…"}
+            threading.Thread(target=self._send, args=(hub, json.dumps(body, ensure_ascii=False).encode()),
+                             daemon=True).start()
+
+    def _send(self, hub, body):
+        for s in hub.subs:
+            url = urlsplit(s["endpoint"])
+            try:
+                data = http_ece.encrypt(body, private_key=ec.generate_private_key(ec.SECP256R1()),
+                                        dh=b64url(s["keys"]["p256dh"]), auth_secret=b64url(s["keys"]["auth"]))
+                auth = self.vapid.sign({"aud": f"{url.scheme}://{url.netloc}", "exp": int(time.time()) + 3600,
+                                        "sub": self.sub})
+                req = urllib.request.Request(s["endpoint"], data, {
+                    **auth, "TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm",
+                    "Content-Type": "application/octet-stream"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except Exception as e:  # logged; the other devices are still tried
+                code = type(e).__name__
+            if code in (404, 410):  # gone: the app removed, or its notifications turned off
+                hub.subscribe(s, keep=False)
+            log(f"push {os.path.basename(hub.data)} {url.hostname} {code}")
 
 
 class TLS:
@@ -550,7 +650,11 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            return self.events(hub)
+            return self.events(agent, hub)
+        if rest == "api/push":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            return self.send(200, {"key": self.server.push.key}) if self.server.push else self.fail(404, "no push")
         self.fail(404, "not found")
 
     def do_POST(self):
@@ -565,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
             text = obj.get("text") if obj else None
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_SAY:
                 return self.fail(400, err or "text")
-            entry = hub.say(" ".join(text.split()))
+            entry = hub.say(tidy(text))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/audio":
             if not self.cookie_ok(agent):
@@ -578,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/image":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            text = " ".join(parse_qs(urlsplit(self.path).query).get("text", [""])[0].split())
+            text = tidy(parse_qs(urlsplit(self.path).query).get("text", [""])[0])
             if len(text) > MAX_SAY:
                 return self.fail(400, "text")
             img = self.upload(lambda t: t.startswith("image/"), MAX_IMAGE)
@@ -589,6 +693,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, "jpeg, png, gif, webp or heic only")
             entry = hub.say(text, image=(img, kind))
             return self.send(202, {"id": entry["id"], "entry": entry})
+        if path == "api/push":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.server.push:
+                return self.fail(404, "no push")
+            obj, err = self.body()
+            sub = subscription(obj)
+            if not sub:
+                return self.fail(400, err or "endpoint, keys")
+            hub.subscribe(sub)
+            log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname}")
+            return self.send(200, {"push": True})
         if path == "api/clear":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -645,6 +761,8 @@ class Handler(BaseHTTPRequestHandler):
         if re_ is not None and not isinstance(re_, str):
             return self.fail(400, "re")
         entry, pages = hub.reply(text.strip(), re_)
+        if not pages and self.server.push:  # nobody is looking: a notification on the phone
+            self.server.push.send(hub, agent["title"], entry["text"])
         return self.send(200, {"id": entry["id"], "pages": pages})
 
     def page(self, agent, hub, rest):
@@ -676,12 +794,16 @@ class Handler(BaseHTTPRequestHandler):
                         "display": "standalone", "background_color": "#111111", "theme_color": "#111111",
                         **({"icons": icons} if icons else {})}, "application/manifest+json")
 
-    def events(self, hub):
+    def events(self, agent, hub):
         q = hub.join()
         if q is None:
             return self.fail(503, "too many pages")
         hub.wake()
         self.close_connection = True
+        t0 = time.monotonic()
+        # A phone gone off the network sends no close: with this the kernel gives up on the stream 30 s after a
+        # ping is not acknowledged, not after its 15 minutes of retries, and the replies go as pushes.
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 30000)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -689,16 +811,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             self.chunk(b"retry: 3000\n\n")
+            idle = 0
             while True:
                 try:
-                    data = q.get(timeout=20)
+                    data = q.get(timeout=1)
                 except queue.Empty:
+                    # The page sends nothing after its request: something to read is its close (it went to the
+                    # background), seen within a second, so that a reply then goes as a push.
+                    if select.select([self.connection], [], [], 0)[0]:
+                        break
+                    idle += 1
+                    if idle < 20:
+                        continue
                     data = b": ping\n\n"  # keeps the stream open, and finds a page that went away
+                idle = 0
                 self.chunk(data)
         except OSError:
             pass
         finally:
             hub.leave(q)
+            log(f"{self.client_address[0]} {agent['id']} events end after {time.monotonic() - t0:.1f} s")
 
     def chunk(self, data):
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
@@ -715,6 +847,9 @@ def main():
     srv.reply_from = {ipaddress.ip_address(a.strip())
                       for a in env.get("VOCE_REPLY_FROM", "127.0.0.1,::1").split(",") if a.strip()}
     srv.agents = Agents(env.get("VOCE_DATA", "/data"), int(env.get("VOCE_HISTORY", "100")))
+    srv.push = Push(srv.agents.data, f"https://{env.get('VOCE_DOMAIN') or 'localhost'}") if http_ece else None
+    if not srv.push:
+        log("push: off, no http_ece / cryptography / py_vapid")
     cert = env.get("VOCE_CERT", "/acme/live/fullchain.pem")
     srv.tls = TLS(cert, env.get("VOCE_KEY", "/acme/live/key.pem")) if cert else None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

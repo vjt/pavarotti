@@ -79,7 +79,8 @@ detector keeps listening behind a stricter gate (over -30 dB and 10 dB over the 
 its first second, for 450 ms): talking over the reply stops it (barge-in), and that utterance is sent
 as usual; the reply's own echo, after the phone's echo cancellation, stays under the gate. A microphone
 track that goes mute, ends, or sends only zeros is opened again. Typed messages (`POST api/say`) still
-work. An image, from «foto» (the photo library or the camera) or pasted into the text box, goes to
+work: the box grows with its lines up to 4, the return key makes a new line, «invia» sends (⌘/Ctrl+Enter
+from a real keyboard), and the line breaks reach the session. An image, from «foto» (the photo library or the camera) or pasted into the text box, goes to
 `POST api/image` (jpeg, png, gif, webp or heic, 20 MB at most) with the words in the box as its caption,
 and the session gets its path. Every path above is under `/a/<agent>/`.
 
@@ -126,6 +127,18 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
   `IMG <id> <absolute path> "<caption>"` line, a HEIC converted to a JPEG next to it first (ImageMagick),
   since Claude Code's Read does not open HEIC. On noise or silence whisper writes stock phrases
   («Grazie.»): those are dropped, not handed over.
+- **Push**: «notifiche» in the header (shown only where the page can subscribe: a Home-screen app on iOS
+  16.4+, not a Safari tab) asks the permission, subscribes with the server's VAPID key (`GET api/push`) and
+  posts the subscription (`POST api/push`), kept per agent in `$VOCE_DATA/<id>/push.json`, one per device, and
+  posted again at each start. A page closes its event stream when it goes to the background, so the
+  server's count of open streams is the count of pages in front (a close is seen within a second; a phone
+  gone off the network, 30 s after a ping). A reply that comes with none open is pushed to every
+  subscription: `{title, body}` (the agent's title, the reply's first 500 characters), encrypted for the
+  device (RFC 8291, `http_ece`) and signed with VAPID (RFC 8292, `py_vapid`), TTL a day. The service worker
+  shows it; a tap opens the agent's app. A 404/410 from the push service drops the subscription. The
+  VAPID key is made by the server on its first start, `$VOCE_DATA/vapid.pem` (600): losing it means
+  subscribing again. The log has `push <agent> <push service host> <status>`, and
+  `events end after <s>` for each closed stream.
 - **Trace**: the page posts its microphone, utterance, upload and voice events to `POST api/trace`,
   logged by the server with the agent's id (names and numbers, never words): `docker logs voce | grep page:`.
 

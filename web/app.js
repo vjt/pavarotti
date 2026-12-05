@@ -215,7 +215,7 @@ async function sendImage(f, text) {
 function takeImage(f) {
   if (!f || !f.type.startsWith("image/")) return false;
   sendImage(f, $("text").value.trim());
-  $("text").value = "";
+  clearBox();
   return true;
 }
 
@@ -254,8 +254,11 @@ async function load() {
 
 // ---- event stream
 
+// Open only while the page is in front: the server pushes a reply to the phone when no page of the agent has
+// its stream open, and iOS keeps the stream of a page in the background open for a while.
 let es = null;
 function connect() {
+  if (document.hidden) return;  // the return to the front connects
   es = new EventSource("api/events");
   es.addEventListener("msg", (ev) => {
     const e = JSON.parse(ev.data);
@@ -660,17 +663,80 @@ document.addEventListener("paste", (ev) => {
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
   send($("text").value);
-  $("text").value = "";
+  clearBox();
+};
+// The box grows with its lines, as Telegram's, up to its CSS max-height (4 lines), then scrolls. The return key
+// makes a new line (the iOS keyboard has no other); «invia» sends, or ⌘/Ctrl+Enter from a real keyboard.
+function grow() {
+  const t = $("text");
+  t.style.height = "auto";
+  t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
+}
+function clearBox() { $("text").value = ""; grow(); }
+$("text").addEventListener("input", grow);
+$("text").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); $("type").requestSubmit(); }
+});
+
+// ---- notifications: Web Push, for a Home-screen app (iOS 16.4+; a Safari tab has no PushManager)
+
+const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+async function keepSub(sub) {
+  const r = await fetch("api/push", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify(sub.toJSON()) });
+  trace(`push sub ${r.status}`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+}
+
+// At the start: a subscription is posted again (the server may have lost it); without one, «notifiche», once
+// the server's key is here: iOS wants subscribe() straight from the tap, nothing awaited before it.
+let pushReg = null, pushKey = null;
+async function pushCheck() {
+  if (!canPush) return;
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  trace(`push ${Notification.permission} sub=${sub ? 1 : 0}`);
+  if (sub) return keepSub(sub);
+  if (Notification.permission === "denied") return;
+  const r = await fetch("api/push");
+  if (!r.ok) return;
+  const key = (await r.json()).key.replace(/-/g, "+").replace(/_/g, "/");
+  [pushReg, pushKey] = [reg, Uint8Array.from(atob(key), (c) => c.charCodeAt(0))];
+  $("notify").hidden = false;
+}
+
+// In front, the agent's notifications are read: they go, as Telegram's do.
+function unnotify() {
+  if (canPush) navigator.serviceWorker.ready.then((reg) => reg.getNotifications())
+    .then((ns) => ns.forEach((n) => n.close())).catch(() => {});
+}
+
+// subscribe() asks for the permission itself
+$("notify").onclick = async () => {
+  try {
+    await keepSub(await pushReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey }));
+    $("notify").hidden = true;
+    conv("notifiche attive");
+  } catch (err) {
+    const perm = Notification.permission;
+    trace(`push fail ${err.name} ${err.message} permission=${perm}`);
+    $("notify").hidden = perm === "denied";
+    conv(perm === "granted" ? `notifiche: ${err.message || err.name}` : "notifiche non permesse", true);
+  }
 };
 // In the background iOS leaves the microphone stuck: «pausa», and back in front a tap on «parla», which
-// iOS needs to open audio again anyway. A reply that came meanwhile plays then, as in any «pausa».
+// iOS needs to open audio again anyway. The event stream closes too, so that the server pushes the replies;
+// back in front it opens again, its history brings what came meanwhile, and that plays, as in any «pausa».
 document.addEventListener("visibilitychange", () => {
   trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}`);
   if (document.visibilityState !== "visible") {
     if (st.on) setOn(false, "hidden");
+    if (es) es.close();
     return;
   }
-  if (es && es.readyState === EventSource.CLOSED) connect();
+  if (!es || es.readyState === EventSource.CLOSED) connect();
+  unnotify();
   pump();
 });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -678,3 +744,5 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 render();
 load();
 connect();
+pushCheck().catch(() => {});
+unnotify();
