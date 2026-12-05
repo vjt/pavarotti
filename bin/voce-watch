@@ -117,7 +117,7 @@ log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
 # Claude Code's transcripts: a start is a tool result that begins with the harness's own words (the same words quoted
 # elsewhere do not count); an end is that task's <task-notification>, whatever its status (completed, failed, killed,
 # stopped), a user line in the session's transcript and a queued_command attachment in a subagent's, or a TaskStop.
-# Not known: a finished subagent's (no notice reaches its transcript), work started before a /clear (another
+# Not known: work started before a /clear (another
 # transcript), and anything started with & or nohup. The whole file is read, through grep: ~50 ms for 11 MB.
 BG_RE='in background with ID: |moved to the background \(ID: |Monitor started \(task |Async agent launched successfully|Resuming agent |task-notification>|Successfully stopped task: '
 BG_JQ='# The tasks a transcript started in the background and has not seen end, by id: a Bash run in the background (or
@@ -289,7 +289,10 @@ pane_state() {
 # Subagents: Claude Code keeps <session>/subagents/agent-<id>.jsonl and .meta.json, in every session of the
 # project (one in the background outlives a /clear; a new session copies the metas, not the jsonl). Running =
 # no `finished` in the meta and the jsonl written in the last 15 min (a killed session never writes
-# `finished`); finished ones go along too, the page shows those of the last 10 min. Of each: description,
+# `finished`), or background work of its own not ended. The meta says `finished` each time its turn ends, also
+# when it only waits on that work: the harness resumes it when the work ends, and that work's notice lands in its
+# transcript (measured 2026-12-05, a subagent waiting on a 33-min generation was hidden as finished). Finished
+# ones with no work left go along too, the page shows those of the last 10 min. Of each: description,
 # model, start (the jsonl's first line), its last tool (only the tail is read) and its last write. Reads the
 # `find -printf '%T@ %p'` lines on stdin; {subs, done}.
 # One subagent's JSON line from its transcript (the end of it: its last tool, whether it works) and its .meta.json, with
@@ -355,10 +358,10 @@ state_loop() {
       done <<<"$list"
       for j in "${!subc[@]}"; do [[ $list == *" $j"* ]] || unset 'subc[$j]'; done
       sa=$(jq -cs --argjson now "$EPOCHSECONDS" '
-        {subs: map(select((.finished | not) and ($now - .last < 900 or .bg > 0))
+        {subs: map(select(((.finished | not) and $now - .last < 900) or .bg > 0)
                    | {desc, model, start, tool, last} + (if .bg > 0 then {bg} else {} end) + (if .busy then {} else {wait: true} end))
                | sort_by(.start),
-         done: map(select(.finished) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
+         done: map(select(.finished and .bg == 0) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
     fi
     ps=$(pane_state)
     (( EPOCHSECONDS - bat >= BUDGET_EVERY )) && { bat=$EPOCHSECONDS; bu=$(budget); }
