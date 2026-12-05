@@ -127,6 +127,16 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
   `IMG <id> <absolute path> "<caption>"` line, a HEIC converted to a JPEG next to it first (ImageMagick),
   since Claude Code's Read does not open HEIC. On noise or silence whisper writes stock phrases
   («Grazie.»): those are dropped, not handed over.
+- **Session**: the watcher posts the session's state every 3 s when it changes (`voce-say --state`): the
+  context fill and model of the last reply, from the end of its newest transcript; working or not, since when
+  and the spinner's text, from its tmux pane (claude running in `$WATCHD_DIR`); its subagents, running (no
+  `finished` in Claude Code's `subagents/agent-<id>.meta.json`, jsonl written in the last 15 min) and just
+  finished, with description, model, start, last tool and last write. The header shows the bar, the model
+  and a gear while it works; a tap on the bar opens the rest. «azzera» clears the session through
+  `claude-watchdog@<instance>` (`bin/voce-agent watchdog <id> <instance>`). With
+  `bin/voce-agent models <id> "opus sonnet haiku"` a tap on the model's name lists those: the watcher types
+  `/model <name>` into the pane only when the session is idle with an empty input box, and the page shows
+  Claude Code's answer. No list, no switch.
 - **Push**: «notifiche» in the header (shown only where the page can subscribe: a Home-screen app on iOS
   16.4+, not a Safari tab) asks the permission, subscribes with the server's VAPID key (`GET api/push`) and
   posts the subscription (`POST api/push`), kept per agent in `$VOCE_DATA/<id>/push.json`, one per device, and

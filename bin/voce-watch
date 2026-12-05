@@ -22,11 +22,18 @@
 #                                    `watchdog` in agents.json (voce-agent watchdog), which clears the session
 #                                    at the end of its turn. Nothing else is ever run from it; older than 2 min,
 #                                    or within a minute of the last, dropped.
-# The session's state, from its transcript (the newest *.jsonl in VOCE_TRANSCRIPTS, default the Claude Code
-# project dir of $WATCHD_DIR), every 3 s, only the end of the file read: context fill = input + cache read +
-# cache creation tokens of the last assistant message over VOCE_CONTEXT_WINDOW (1000000), its model, and
-# busy (the last user/assistant line is not an assistant message that ended the turn, nor an interruption).
-# Posted with `voce-say --state` when it changes; nothing else of the transcript leaves this script.
+#   {model:"<name>", time}           the page's choice of model: `/model <name>` typed into the session's tmux
+#                                    pane (model_switch), <name> one of the agent's `models` in agents.json
+#                                    (voce-agent models); the outcome goes to the page, never to stdout.
+# The session's state, every 3 s, posted with `voce-say --state` when it changes:
+# - from its transcript (the newest *.jsonl in VOCE_TRANSCRIPTS, default the Claude Code project dir of
+#   $WATCHD_DIR), only the end of the file read: context fill = input + cache read + cache creation tokens of
+#   the last assistant message over VOCE_CONTEXT_WINDOW (1000000), its model, and busy (the last user/assistant
+#   line is not an assistant message that ended the turn, nor an interruption);
+# - from its tmux pane (claude running in $WATCHD_DIR), as claude-tgbot's /status reads it: busy, which wins
+#   over the transcript's, since when and the spinner's text (work);
+# - its subagents (subagents below), and the models it may be switched to.
+# Nothing else of the transcript leaves this script.
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
 # stdout is the session's: only MSG, IMG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
@@ -44,10 +51,15 @@ INBOX="$DATA/inbox"
 LOG="$DATA/stt.log"
 AGENTS="${VOCE_DATA_DIR:-$PAV/web/data}/agents.json"
 WINDOW=${VOCE_CONTEXT_WINDOW:-1000000}
+# tmux reports a pane's cwd from /proc: resolved, as this
+SESSION_DIR=$( [[ -n ${WATCHD_DIR:-} ]] && readlink -f "$WATCHD_DIR")
 if [[ -n ${VOCE_TRANSCRIPTS:-} ]]; then PROJ=$VOCE_TRANSCRIPTS
 elif [[ -n ${WATCHD_DIR:-} ]]; then PROJ="$HOME/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$WATCHD_DIR")"
 else PROJ=; fi
 LAST_CLEAR=0
+LAST_MODEL=0
+MODEL_EVERY=10
+MODEL_RE='^[A-Za-z0-9][]A-Za-z0-9._[-]{0,55}$'  # claude-tgbot's MODEL_NAME: it is typed into a terminal
 SAY=("$PAV/bin/voce-say" --agent "$AGENT" ${VOCE_ENV:+--env "$VOCE_ENV"})
 # whisper on noise or silence, measured: "Grazie." Lower case, punctuation gone, the whole transcript.
 NOISE='^(grazie|grazie a tutti|grazie per la visione|buona visione|sottotitoli .*|.*amara\.org.*|.*qtss.*)$'
@@ -151,6 +163,57 @@ clear_session() {
   fi
 }
 
+# The session's tmux pane: claude running in its dir. Exact match only, never another agent's pane.
+pane() {
+  [[ -n $SESSION_DIR ]] || return 1
+  timeout 5 tmux list-panes -a -F $'#{pane_id}\t#{pane_current_command}\t#{pane_current_path}' 2>/dev/null |
+    awk -F'\t' -v d="$SESSION_DIR" '$2 == "claude" && $3 == d { print $1; f = 1; exit } END { exit !f }'
+}
+
+# Claude Code's screen, read as claude-tgbot reads it (_working, SPINNER, _input_box): working while "esc to
+# interrupt" is in its last 6 lines; the spinner "✻ Elucidating… (14s · ↓ 804 tokens)"; the input box, a "❯"
+# at column 0 right under a ─── rule, down to the next rule: "" when empty, null when none is on screen (a
+# dialog or a picker replaces it).
+PANE_JQ='
+def working: sub("\\s+\\z"; "") | split("\n") | .[-6:] | join("\n") | contains("esc to interrupt");
+def spinner: [split("\n")[] | capture("^\\s*\\S\\s+(?<what>.+?…)\\s+\\((?<took>[^·)]+)")] | last;
+def rule: gsub("^\\s+|\\s+\\z"; "") | length >= 8 and test("^─+\\z");
+def box: [split("\n")[] | sub("\\s+\\z"; "")] as $l
+  | ([range(($l | length) - 1; 0; -1) | select(($l[.] | startswith("❯")) and ($l[. - 1] | rule))] | first) as $i
+  | ([range(($i // 0) + 1; $l | length) | select($l[.] | rule)] | first) as $j
+  | if $i == null or $j == null then null
+    else $l[$i:$j] | [.[0][1:]] + .[1:] | join(" ") | gsub("\u00a0"; " ") | [splits("\\s+") | select(. != "")] | join(" ") end;'
+
+# {busy, what, took (s)} from the session's pane; nothing without one.
+pane_state() {
+  local p
+  p=$(pane) || return
+  timeout 5 tmux capture-pane -p -t "$p" 2>/dev/null | jq -Rsc "$PANE_JQ"'
+    working as $w | spinner as $s
+    | {busy: $w} + if $w and $s then {what: $s.what, took: ([$s.took | scan("(\\d+)([hms])")
+        | (.[0] | tonumber) * {h: 3600, m: 60, s: 1}[.[1]]] | add // 0)} else {} end' 2>/dev/null
+}
+
+# Subagents: Claude Code keeps <session>/subagents/agent-<id>.jsonl and .meta.json, in every session of the
+# project (one in the background outlives a /clear; a new session copies the metas, not the jsonl). Running =
+# no `finished` in the meta and the jsonl written in the last 15 min (a killed session never writes
+# `finished`); finished ones go along too, the page shows those of the last 10 min. Of each: description,
+# model, start (the jsonl's first line), its last tool (only the tail is read) and its last write. Reads the
+# `find -printf '%T@ %p'` lines on stdin; {subs, done}.
+subagents() {
+  local t j
+  while read -r t j; do
+    [[ -f ${j%.jsonl}.meta.json ]] || continue
+    jq -c --argjson last "${t%.*}" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
+      --arg tool "$(tail -c 262144 "$j" | jq -Rr 'fromjson? | select(.type == "assistant")
+                    | .message.content[]? | select(.type == "tool_use") | .name' 2>/dev/null | tail -n1)" '
+      {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
+       start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), tool: $tool[:40], last: $last,
+       finished: (.finished == true)}' "${j%.jsonl}.meta.json" 2>/dev/null
+  done | jq -cs '{subs: map(select(.finished | not) | del(.finished)) | sort_by(.start),
+                  done: map(select(.finished) | {desc, at: .last})}'
+}
+
 # Context fill, model and busy from the end of the newest transcript; one JSON line, or nothing.
 read_state() {
   tail -c 524288 "$1" | jq -cRn --argjson w "$WINDOW" '
@@ -170,34 +233,108 @@ read_state() {
 }
 
 state_loop() {
-  local f key last="" st short posted="" at=0
+  local f key last="" st="" list subl="-" sa="" ps full short posted="" at=0
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
     if [[ -n $f ]]; then
       key="$f $(stat -c %s "$f" 2>/dev/null)"
-      (( EPOCHSECONDS - at >= 60 )) && posted=""  # once a minute anyway: a restarted server knows nothing
-      if [[ $key != "$last" || -z $posted ]]; then
-        last=$key
-        st=$(read_state "$f")
-        short=$(jq -r '"\(.used * 100 / .window | floor) \(.model) \(.busy)"' <<<"$st" 2>/dev/null)
-        if [[ -n $st && $short != "$posted" ]]; then
-          if "${SAY[@]}" --state <<<"$st" >/dev/null 2>&1; then posted=$short; at=$EPOCHSECONDS; else last=""; fi
-        fi
-      fi
+      [[ $key != "$last" ]] && { last=$key; st=$(read_state "$f"); }
+    fi
+    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -15 -printf '%T@ %p\n' 2>/dev/null)
+    [[ $list != "$subl" ]] && { subl=$list; sa=$(subagents <<<"$list"); }
+    ps=$(pane_state)
+    # posted when it changes, `short` of it: the percent, not the tokens; since when it works and when a
+    # subagent last wrote change on their own, so the latter counts by 15 s
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" \
+        --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" '
+      ($ps | fromjson? // null) as $p
+      | ($st | fromjson) + ($sa | fromjson? // {})
+      + (if $p then {busy: $p.busy, work: (if $p.busy then {since: ($now - ($p.took // 0)), what: ($p.what // "")}
+                                           else null end)} else {} end)
+      + {models: [$ag | fromjson? | .agents[]? | select(.id == $a) | .models // [] | .[]
+                  | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,55}\\z"))][:8]}
+      | ., (del(.work.since) | .used = (.used * 100 / .window | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
+           | tojson)' 2>/dev/null)
+    (( EPOCHSECONDS - at >= 60 )) && posted=""  # once a minute anyway: a restarted server knows nothing
+    if [[ -n $full && $short != "$posted" ]]; then
+      "${SAY[@]}" --state <<<"$full" >/dev/null 2>&1 && { posted=$short; at=$EPOCHSECONDS; }
     fi
     sleep 3
   done
+}
+
+model() {
+  local f=$1 name fresh
+  name=$(jq -r '.model' "$f" 2>/dev/null)
+  fresh=$(jq -r '(.time | fromdateiso8601) > (now - 60)' "$f" 2>/dev/null)
+  rm -f -- "$f"
+  if [[ $fresh != true ]]; then log "model: stale marker dropped"; return; fi
+  if (( EPOCHSECONDS - LAST_MODEL < MODEL_EVERY )); then log "model: within ${MODEL_EVERY}s of the last, dropped"; return; fi
+  if [[ ! $name =~ $MODEL_RE ]] || ! jq -e --arg a "$AGENT" --arg n "$name" \
+       'any(.agents[] | select(.id == $a) | .models // [] | .[]; . == $n)' "$AGENTS" >/dev/null 2>&1; then
+    model_done "${name:0:64}" bad_name
+    return
+  fi
+  LAST_MODEL=$EPOCHSECONDS
+  model_switch "$name" </dev/null >/dev/null 2>&1 &  # seconds of waiting on the pane: never hold up a message
+}
+
+model_done() {  # <name> <result> [<line>] → the log and the page
+  log "model: $1 $2${3:+ ($3)}"
+  jq -nc --arg n "$1" --arg r "$2" --arg l "${3:-}" '{name: $n, result: $r, line: $l[:300]}' |
+    "${SAY[@]}" --model-done >/dev/null 2>&1 || log "model: the page was not told"
+}
+
+# 200 lines of history: a «Set model to» counted before and after typing must not scroll out in between
+screen() { timeout 5 tmux capture-pane -p -J -S -200 -t "$1" 2>/dev/null; }
+
+# claude-tgbot's _model_agent: typed only with no turn running and nothing in the input box; text and Enter in
+# two send-keys (in one the line stays unsubmitted); text that does not show as typed is taken back out, never
+# submitted; Claude Code's «Set model to …» is the answer.
+model_switch() {
+  local name=$1 line="/model $1" p s before i ok=
+  p=$(pane) || { model_done "$name" no_agent; return; }
+  s=$(timeout 5 tmux capture-pane -p -t "$p" 2>/dev/null)
+  [[ $(jq -Rs "$PANE_JQ working" <<<"$s") == true ]] && { model_done "$name" busy; return; }
+  case $(jq -Rsc "$PANE_JQ box" <<<"$s") in
+    null) model_done "$name" no_box; return ;;
+    '""') ;;
+    *) model_done "$name" typing; return ;;
+  esac
+  before=$(screen "$p" | grep -c 'Set model to .')
+  timeout 5 tmux send-keys -t "$p" -l -- "$line" || { model_done "$name" failed send-keys; return; }
+  for ((i = 0; i < 12; i++)); do
+    sleep 0.25
+    [[ $(screen "$p" | jq -Rsr "$PANE_JQ"' box // ""') == "$line" ]] && { ok=1; break; }
+  done
+  if [[ -z $ok ]]; then
+    timeout 5 tmux send-keys -t "$p" -N "${#line}" BSpace
+    model_done "$name" failed "not in the input box"
+    return
+  fi
+  timeout 5 tmux send-keys -t "$p" Enter || { model_done "$name" failed "send-keys Enter"; return; }
+  for ((i = 0; i < 20; i++)); do
+    sleep 0.25
+    s=$(screen "$p")
+    (( $(grep -c 'Set model to .' <<<"$s") > before )) && break
+  done
+  if (( $(grep -c 'Set model to .' <<<"$s") > before )); then
+    model_done "$name" done "$(grep -o 'Set model to .*' <<<"$s" | tail -n1 | tr -d '`' | sed 's/[[:space:]]*$//')"
+  else
+    model_done "$name" sent
+  fi
 }
 
 emit() {
   local f=$1 name kind
   name=${f##*/}
   [[ $name == *.json && $name != .* && -f $f ]] || return 0
-  kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif .audio == true then "audio"
-                 elif (.image | type) == "string" then "image" else "text" end' "$f" 2>/dev/null)
+  kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
+                 elif .audio == true then "audio" elif (.image | type) == "string" then "image" else "text" end' "$f" 2>/dev/null)
   case $kind in
     wake) wake "$f" ;;
     clear) clear_session "$f" ;;
+    model) model "$f" ;;
     audio) audio_msg "$f" ;;
     image) image_msg "$f" ;;
     text) text_msg "$f" ;;
