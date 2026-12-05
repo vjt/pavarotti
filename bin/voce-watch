@@ -4,8 +4,12 @@
 #
 # The server writes into $VOCE_DATA_DIR/<agent>/inbox, atomically (a dotfile renamed into place: moved_to;
 # close_write covers a plain write), one <time>-<id>.json per message:
-#   {id, time, text}                 typed. ONE stdout line `MSG <id> "<text as a JSON string>"` (jq tojson:
-#                                    never a raw newline), then the file is removed: handed over.
+#   {id, time, text, from, role}     typed. ONE stdout line `MSG <id> FROM=<name> ROLE=<role> "<text as a JSON
+#                                    string>"` (jq tojson: never a raw newline), then the file is removed: handed
+#                                    over. from and role: who sent it, the user of the page's token (voce-agent
+#                                    user), role admin, publisher or viewer; on every message below too (IMG <id>
+#                                    FROM=… ROLE=… <path> "<caption>"). A message without them (written before
+#                                    users had names) has no FROM/ROLE: the line is as it was.
 #   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
 #                                    (the remote when it answers, here otherwise), the same MSG line,
 #                                    `voce-say --heard` puts the words on the page, both files removed.
@@ -47,7 +51,8 @@
 # Nothing else of the transcript leaves this script.
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
-# stdout is the session's: only MSG, IMG, FILE and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
+# stdout is the session's: only MSG, IMG, FILE and VOCE-WATCH-ERROR lines; split at spaces up to the first ",
+# whose JSON string runs to the end of the line. The page shows «ricevuto» when the .json
 # is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
 # parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
 #
@@ -102,6 +107,10 @@ if [[ ! -d $INBOX ]]; then
 fi
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+# ` FROM=<name> ROLE=<role>` of a message, for its line: only a name with no space, quote or = and a known role
+WHO='def who: if (.from | type) == "string" and (.from | test("^[^\\s\"=]{1,32}$")) and ((.role | type) == "string")
+       and (.role | IN("admin", "publisher", "viewer")) then " FROM=\(.from) ROLE=\(.role)" else "" end;'
+
 now_ms() { echo $(( ${EPOCHREALTIME/./} / 1000 )); }
 
 bad() {
@@ -113,7 +122,7 @@ bad() {
 
 text_msg() {
   local f=$1 line
-  if line=$(jq -er '"MSG \(.id | tostring) \(.text | tojson)"' "$f" 2>/dev/null); then
+  if line=$(jq -er "$WHO"' "MSG \(.id | tostring)\(who) \(.text | tojson)"' "$f" 2>/dev/null); then
     printf '%s\n' "$line"
     rm -f -- "$f"
   else
@@ -150,7 +159,7 @@ audio_msg() {
        elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
     | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
   [[ $noise == true* ]] && text=
-  [[ -n $text ]] && jq -nr --arg id "$id" --arg t "$text" '"MSG \($id) \($t | tojson)"'
+  [[ -n $text ]] && jq -r --arg t "$text" "$WHO"' "MSG \(.id | tostring)\(who) \($t | tojson)"' "$f"
   heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || echo "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
   rm -f -- "$f" "$wav"
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
@@ -167,7 +176,7 @@ kept_msg() {
     return
   fi
   if [[ $p == *.heic ]] && magick "$p" -quality 90 "${p%.heic}.jpg" 2>/dev/null; then p=${p%.heic}.jpg; fi
-  if jq -er --arg t "$tag" --arg p "$p" '"\($t) \(.id | tostring) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
+  if jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
     rm -f -- "$f"
   else
     bad "$f" "unreadable message"

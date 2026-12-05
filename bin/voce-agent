@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """voce-agent — the agents of the voce page (web/), one per session, and the users who open them.
 
-A user is a token (a link) and the agents it opens: its page switches among them. The server checks the
-list on every request, so a link opens its user's agents and no other, and does not even list them.
+A user is a person's link: a token, the agents it opens (its page switches among them), the person's name and
+role. The server checks the list on every request, so a link opens its user's agents and no other, and does
+not even list them; every message the page sends carries the name and role, down to the session's line
+(FROM=<name> ROLE=<role>). Roles, as claude-tgbot's: admin and publisher act; a viewer only talks (the session
+decides what that is worth), and cannot clear the session or switch its model. The token is the only
+credential: no login. Several links may carry one name (one person, several apps).
 
     voce-agent add <id> "<title>"    a new agent, and a user of the same id who opens it alone: a new token, whose
                                      link (VOCE_URL/a/<id>/?t=<token>) is written once to ~/.config/voce/<id>.link
                                      (600); only that path is printed. --token-stdin takes the token from stdin.
     voce-agent user add <user> <agent>...    a new user who opens these agents; its link, to the first, is
-                                     written once to ~/.config/voce/<user>.link (600). --token-stdin as above
+                                     written once to ~/.config/voce/<user>.link (600). --token-stdin as above;
+                                     --name <name> (default: the user's id), --role admin|publisher|viewer
+                                     (default publisher), here and on add
+    voce-agent user name <user> <name>       who the user is: letters, digits, . _ -, up to 32
+    voce-agent user role <user> admin|publisher|viewer
     voce-agent user agents <user> <agent>...  the agents the user opens, in place of the ones it had: its link
                                      keeps working, its page lists the new ones at its next load
     voce-agent user revoke <user>    its link stops working
@@ -20,8 +28,8 @@ list on every request, so a link opens its user's agents and no other, and does 
                                      voce-watch), e.g. "opus sonnet haiku"; - for none: no switch
     voce-agent budget <id> on|off    the subscription's budget in the page's status panel (voce-watch runs
                                      VOCE_BUDGET); the subscription is the account's, so one per agent
-    voce-agent list                  ids, titles, watchdogs, models and budget; then each user and its agents,
-                                     never tokens
+    voce-agent list                  ids, titles, watchdogs, models and budget; then each user, its name, role
+                                     and agents; never tokens
     voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
                                      -192 and -512.png next to it, cropped square, which the page and its
                                      manifest then name. Again when the avatar changes; reinstall the app.
@@ -44,6 +52,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 ID = r"[a-z][a-z0-9-]{0,31}"  # an agent's or a user's
+NAME = r"[\w.-]{1,32}"  # a person's, in the session's lines as FROM=<name>: no space, quote or =
+ROLES = ("admin", "publisher", "viewer")
 
 
 def load(path):
@@ -79,7 +89,7 @@ def new_user(a, users, uid, ids):
     if any(u["token_sha256"] == h for u in users):
         sys.exit("voce-agent: that token is another user's")
     url = env_url(a.env)
-    users.append({"id": uid, "token_sha256": h, "agents": ids})
+    users.append({"id": uid, "token_sha256": h, "agents": ids, "name": a.name or uid, "role": a.role})
     link = os.path.join(os.path.dirname(a.env), f"{uid}.link")
     fd = os.open(link, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -106,6 +116,8 @@ def main():
     p.add_argument("id")
     p.add_argument("title")
     p.add_argument("--token-stdin", action="store_true")
+    p.add_argument("--name")
+    p.add_argument("--role", choices=ROLES, default="publisher")
     sub.add_parser("revoke").add_argument("id")
     p = sub.add_parser("watchdog")
     p.add_argument("id")
@@ -119,11 +131,15 @@ def main():
     sub.add_parser("list")
     sub.add_parser("icon").add_argument("id")
     p = sub.add_parser("user")
-    p.add_argument("do", choices=("add", "agents", "revoke"))
+    p.add_argument("do", choices=("add", "agents", "name", "role", "revoke"))
     p.add_argument("user")
-    p.add_argument("agents", nargs="*")
+    p.add_argument("agents", nargs="*", help="the agents; for name, the name; for role, the role")
     p.add_argument("--token-stdin", action="store_true")
+    p.add_argument("--name")
+    p.add_argument("--role", choices=ROLES, default="publisher")
     a = ap.parse_args()
+    if a.cmd in ("add", "user") and a.name is not None and not re.fullmatch(NAME, a.name):
+        sys.exit("voce-agent: name: letters, digits, . _ -, up to 32")
     path = os.path.join(a.data, "agents.json")
     agents, users = load(path)
 
@@ -144,7 +160,7 @@ def main():
             print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}"
                   f"\t{'budget' if x.get('budget') else '-'}")
         for u in users:
-            print(f"user {u['id']}\t{' '.join(u['agents']) or '-'}")
+            print(f"user {u['id']}\t{u.get('name') or u['id']}\t{u.get('role') or 'publisher'}\t{' '.join(u['agents']) or '-'}")
         return
     if a.cmd == "user":
         u = next((u for u in users if u["id"] == a.user), None)
@@ -153,6 +169,18 @@ def main():
                 sys.exit(f"voce-agent: no user {a.user}")
             save(path, agents, [x for x in users if x is not u])
             print(f"revoked user {a.user}")
+            return
+        if a.do in ("name", "role"):
+            if not u:
+                sys.exit(f"voce-agent: no user {a.user}")
+            v = a.agents[0] if len(a.agents) == 1 else ""
+            if a.do == "name" and not re.fullmatch(NAME, v):
+                sys.exit("voce-agent: user name <user> <name>: letters, digits, . _ -, up to 32")
+            if a.do == "role" and v not in ROLES:
+                sys.exit(f"voce-agent: user role <user> {'|'.join(ROLES)}")
+            u[a.do] = v
+            save(path, agents, users)
+            print(f"user {a.user} {a.do} {v}")
             return
         known = [x["id"] for x in agents]
         if not a.agents or not all(x in known for x in a.agents) or len(set(a.agents)) != len(a.agents):

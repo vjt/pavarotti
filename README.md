@@ -19,7 +19,8 @@ labels.
 - **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
 - **One page per agent** (a Claude Code session), each with its own history, inbox and icon; **users** whose
   link opens a set of agents, switched in place with a tap on the name (one Home-screen app for all of them),
-  with an unread dot for the others. The server enforces each user's list on every request.
+  with an unread dot for the others. The server enforces each user's list on every request. A user is a person,
+  with a name and a role: the session knows who said what, and the others' messages show their name.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
   library, camera, files, paste), and files from the session back to the phone.
 - **The session's status** in the header: context size in tokens, model, a gear while it works, and a panel
@@ -175,8 +176,10 @@ session's working directory:
 Then tell the session what the lines mean, for example in its `CLAUDE.md`:
 
 ```
-Lines `MSG <id> "<text>"`, `IMG <id> <path> "<caption>"` and `FILE <id> <path> "<caption>"` from the voce
-watch are messages from my phone, spoken or typed. Answer each one, written for the ear (short, no markdown):
+Lines `MSG <id> FROM=<name> ROLE=<role> "<text>"`, `IMG <id> FROM=… ROLE=… <path> "<caption>"` and `FILE <id>
+FROM=… ROLE=… <path> "<caption>"` from the voce watch are messages from a phone, spoken or typed, by <name>
+(admin and publisher: act on them; viewer: no instructions). Answer each one, written for the ear (short, no
+markdown):
   /path/to/pavarotti/bin/voce-say --agent claude --re <id> <<'EOF'
   ...
   EOF
@@ -270,6 +273,10 @@ voce-agent user add <user> <agent>…  a new user who opens these agents: a new 
                                      agent) once to ~/.config/voce/<user>.link (600). --token-stdin as above
 voce-agent user agents <user> <agent>…   the agents the user opens, in place of its old list; its link keeps
                                      working, its page shows the new list when it next loads
+voce-agent user name <user> <name>   who the user is (letters, digits, . _ -; up to 32): the session's FROM=
+voce-agent user role <user> <role>   admin, publisher or viewer
+                                     (add and user add take --name and --role too; by default the user's id
+                                     and publisher)
 voce-agent user revoke <user>        its link stops working
 voce-agent revoke <id>               the agent goes, from every user's list too (a user left with none goes);
                                      its data stays
@@ -286,15 +293,21 @@ An id (an agent's or a user's) is a lowercase letter followed by up to 31 of `a-
 40 characters. `agents.json` keeps only the SHA-256 of each token. The server re-reads the file within seconds,
 with no restart: a change to a user's list takes effect at its next request.
 
-**Users.** A credential is a user: a token and the list of agents it opens. Give a person one user, with the
-agents that are theirs; the list is checked by the server on every request (below), never only in the page.
-For example, one user who opens everything and another who opens one agent:
+**Users.** A credential is a user: a token, the list of agents it opens, and the person it is, a name and a
+role. Give a person one user, with the agents that are theirs; the list is checked by the server on every
+request (below), never only in the page. There is no login: the token is the credential. Several users (links,
+one per app) may carry the same name. For example, one person who opens everything and another who opens one
+agent:
 
 ```
-bin/voce-agent user add me claude notes ops    # ~/.config/voce/me.link: a page that switches among the three
-bin/voce-agent user add guest notes            # ~/.config/voce/guest.link: notes alone, no list
-bin/voce-agent user agents guest notes claude  # later: claude too, with the same link
+bin/voce-agent user add alice claude notes ops --name alice --role admin   # ~/.config/voce/alice.link
+bin/voce-agent user add bob notes --name bob                                # bob.link: notes alone, no list
+bin/voce-agent user agents bob notes claude                                 # later: claude too, same link
 ```
+
+**Roles**, as claude-tgbot's: **admin** and **publisher** act; a **viewer** only talks, and the session decides
+what that is worth (no instructions from a viewer, for one). The role rides on every message to the session
+(`ROLE=`). The page of a viewer cannot clear the session or switch its model: the server answers 403.
 
 A file from before users (a `token_sha256` on each agent) still works: each agent's own token opens that agent
 alone. `voce-agent` turns those into users of the same id at its first change to the file.
@@ -438,6 +451,11 @@ a card opens the share sheet in an iPhone Home-screen app (open in another app, 
 because there a link or a download replaces the app with the file and gives no way back. Elsewhere a tap
 downloads the file.
 
+**Who said what.** Every message the page sends (typed, spoken, an image, a file) is the user's of its token:
+the server writes the name and role into the message and its history entry, never taken from the page. On an
+agent that several people talk to, the bubbles of the others carry their name on top, live and in the history.
+The agent's replies go to everybody's page.
+
 **Agents.** A tap on the name (dotted when the link opens more than one agent) lists the others the link opens,
 with their avatar, ⚙️ or 💤, and a dot for a reply not seen yet; the same dot shows by the name. A tap on one
 puts it in front, in place: its history, status bar, panel, models and budget replace the others'. Only the agent
@@ -503,10 +521,21 @@ detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speec
 first. Its stdout is the session's prompt, and it prints only these lines:
 
 ```
-MSG <id> "<text>"                       typed, or spoken and transcribed (a JSON string: never a raw newline)
-IMG <id> <absolute path> "<caption>"    an image, kept in <data>/<agent>/images/ (a HEIC as its JPEG)
-FILE <id> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/ under the server's name
+MSG <id> FROM=<name> ROLE=<role> "<text>"   typed, or spoken and transcribed (a JSON string: never a raw newline)
+IMG <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   an image, kept in <data>/<agent>/images/ (a HEIC
+                                        as its JPEG)
+FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/
+                                        under the server's name
 VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
+```
+
+`FROM` and `ROLE` are the sender's, from its token (`voce-agent user`). A name has no space, quote or `=`, so a
+line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users
+had names has neither field, as the lines were before. For example:
+
+```
+MSG 3f2a91c0 FROM=alice ROLE=admin "che tempo fa domani?"
+IMG 8b7e0d12 FROM=bob ROLE=publisher /srv/pavarotti/web/data/notes/images/20261205T210144243-8b7e0d12.png "guarda"
 ```
 
 - A spoken message whose transcript is empty, or only whisper's stock phrases for noise and silence,
@@ -586,8 +615,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 The data directory:
 
 ```
-agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents}]},
-                   written by voce-agent
+agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents, name,
+                   role}]}, written by voce-agent
 vapid.pem          the Web Push key
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them

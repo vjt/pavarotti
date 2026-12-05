@@ -11,9 +11,10 @@
                                      saves; 50 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
                                      then the caption is spoken as above. --re and --no-voice apply
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> "<text>"`, `IMG <id> <path> "<caption>"` or
-                                     `FILE <id> <path> "<caption>"` line each (the watcher's format); a
-                                     spoken one counts once transcribed, and not when nothing was understood
+                                     `MSG <id> FROM=<name> ROLE=<role> "<text>"`, `IMG <id> FROM=… ROLE=… <path>
+                                     "<caption>"` or `FILE …` line each (the watcher's format, FROM/ROLE only on
+                                     messages that have them); a spoken one counts once transcribed, and not when
+                                     nothing was understood
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
@@ -144,13 +145,14 @@ def main():
             if e["who"] != "user" or e.get("answered"):
                 continue
             caption = json.dumps(e["text"], ensure_ascii=False)
+            who = f" FROM={e['from']} ROLE={e['role']}" if e.get("from") and e.get("role") else ""
             kept = ("IMG", "images", e["image"]) if e.get("image") else ("FILE", "files", e["file"]) if e.get("file") else None
             if kept:  # the path the watcher gave: the JPEG it made of a HEIC
                 p = os.path.join(data, kept[1], kept[2])
                 jpg = p.removesuffix(".heic") + ".jpg"
-                print(f"{kept[0]} {e['id']} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} {caption}")
+                print(f"{kept[0]} {e['id']}{who} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} {caption}")
             elif e.get("text"):
-                print(f"MSG {e['id']} {caption}")
+                print(f"MSG {e['id']}{who} {caption}")
         return
 
     # a file's caption may be empty: run from a terminal, there is none to wait for
