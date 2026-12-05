@@ -383,6 +383,7 @@ The page's labels are Italian:
 |---|---|
 | «parla» / «pausa» | talk / pause |
 | «muto» (microphone, red and struck through when on) | mute |
+| the speaker (left of «parla», red and struck through when off) | the agent's replies spoken to you, or only written |
 | «invia» | send |
 | «azzera» (↺) | clear the session's context |
 | «filtro» (sound bars) | the noise filter: green on, struck through off, yellow wanted but not running |
@@ -405,6 +406,13 @@ recorded or sent, nothing stops a reply, and the replies play as while listening
 is dropped. Back on, it listens at once, with a new noise floor. The level bar stays flat meanwhile. The
 browser remembers it, as «filtro». It differs from «pausa», which closes the microphone: on iOS the next
 «parla» may ask for the microphone again once a minute has passed.
+
+**Speech.** The speaker button, left of «parla», says whether the agent's replies are spoken to you: off, the page
+plays none of them, only shows them. It is kept by the server, for each person and agent (`api/speak`), so it
+follows you across your devices; «parla» never changes it. `voce-say` synthesizes a reply only when somebody wants
+it spoken: one of the people with the agent in front, if any (on an agent two people share, either), else anybody who
+opens the agent (they hear it when they come back). Otherwise it prints `voice: skipped (speech off)` and runs neither
+piper nor the faster machine. The session knows too: each message's line carries `SPEAK=1|0`, the sender's choice.
 
 **Noise.** The microphone goes through RNNoise (`web/rnnoise.js`, an AudioWorklet; its WebAssembly builds,
 SIMD and plain, and its BSD licence in `web/rnnoise/`) before the detector and the recording. The page asks
@@ -490,8 +498,10 @@ user only.
 - **The model**: the model of the last reply, on the line under the header's first row, at its right end, under
   the two buttons.
 - **The state**, at the start of that line, before the status words («pausa», «muto», «risposta»…): a big ✨ while
-  the session works, a smaller one with the count while its subagents do, both when both, 💤 when nothing works. The
-  same glyphs in the agents list and on the panel's first line. The sparkles twinkle, still with reduced motion; the
+  the session works; else a big ⏳ with the count of the background work it waits on (commands run in the background,
+  Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨ with how many work, ⏳ with how
+  many wait on background work of their own. The same glyphs in the agents list; in the panel, the session's on its
+  first line and each subagent's on its block, with its count of background jobs. The sparkles twinkle, still with reduced motion; the
   line keeps their height, so nothing moves when they come and go. The first row keeps only the avatar, the name, the
   bars and the buttons, so the name has its room on a 375 px phone.
 - **A tap on the bar** opens a panel, in blocks: working (✨, with the spinner's verb and since when) or idle
@@ -542,7 +552,8 @@ detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speec
 first. Its stdout is the session's prompt, and it prints only these lines:
 
 ```
-MSG <id> FROM=<name> ROLE=<role> "<text>"   typed, or spoken and transcribed (a JSON string: never a raw newline)
+MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text>"   typed, or spoken and transcribed (a JSON string: never a raw
+                                        newline)
 IMG <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   an image, kept in <data>/<agent>/images/ (a HEIC
                                         as its JPEG)
 FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/
@@ -550,13 +561,14 @@ FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, 
 VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
 ```
 
-`FROM` and `ROLE` are the sender's, from its token (`voce-agent user`). A name has no space, quote or `=`, so a
-line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users
-had names has neither field, as the lines were before. For example:
+`FROM` and `ROLE` are the sender's, from its token (`voce-agent user`), `SPEAK` whether the sender wants the replies
+spoken (the speaker button: with 0 nothing is synthesized for that person). A name has no space, quote or `=`, so a
+line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users had
+names has none of these fields, as the lines were before. IMG and FILE carry them too, before the path. For example:
 
 ```
-MSG 3f2a91c0 FROM=alice ROLE=admin "che tempo fa domani?"
-IMG 8b7e0d12 FROM=bob ROLE=publisher /srv/pavarotti/web/data/notes/images/20261205T210144243-8b7e0d12.png "guarda"
+MSG 3f2a91c0 FROM=alice ROLE=admin SPEAK=1 "che tempo fa domani?"
+IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/images/20261205T210144243-8b7e0d12.png "guarda"
 ```
 
 - A spoken message whose transcript is empty, or only whisper's stock phrases for noise and silence,
@@ -577,8 +589,15 @@ The session's state is collected from three places:
   is busy.
 - **The tmux pane**: the pane running `claude` whose working directory is `WATCHD_DIR`. It gives busy,
   which wins over the transcript's, plus since when and the spinner's text.
-- **The subagents**: Claude Code's `subagents/agent-*.jsonl` written in the last 15 minutes, with their
-  `.meta.json`.
+- **The subagents**: Claude Code's `subagents/agent-*.jsonl` of the last 4 hours with their `.meta.json`: shown while
+  written in the last 15 minutes, or while they wait on background work; finished ones for 10 minutes. Whether each
+  works comes from the end of its transcript (its turn ended: `wait`).
+- **Background work**, the session's (`bg`) and each subagent's: read from the whole transcript, through grep (~50 ms
+  for 11 MB). A start is a tool result that begins with the harness's own words (a command run in or moved to the
+  background, a Monitor started, a background agent launched or resumed); an end is that task's
+  `<task-notification>` (completed, failed, killed or stopped) or a TaskStop. Not known: a finished subagent's (no
+  notice reaches its transcript), work started before a `/clear` (another transcript), anything started with `&` or
+  `nohup`.
 - **The budget**, for an agent with `voce-agent budget <id> on`: `VOCE_BUDGET`'s output, every 5 minutes.
   The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
   reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage
@@ -596,7 +615,8 @@ voce-say [--agent <id>] [--re <id>] < text     a reply: `sent id=<id> pages=<n>`
                                                or `voice: none (<why>)`
 voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption may be empty), 50 MB at most;
                                                a HEIC is sent as a JPEG
-voce-say --no-voice < text                     the text only
+voce-say --no-voice < text                     the text only; without it, `voice: skipped (speech off)` when nobody
+                                               wants the reply spoken (the speaker button): nothing is synthesized
 voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
 voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
@@ -646,6 +666,7 @@ vapid.pem          the Web Push key
   voice/           each reply's WAV, removed when the reply leaves the history
   images/ files/   everything sent either way, kept
   push.json        push subscriptions, one per device
+  speak.json       each person's choice: this agent's replies spoken or not
   stt.log          voce-watch's log
   avatar.jpg, icon-*.png   the Home-screen icon
 ```

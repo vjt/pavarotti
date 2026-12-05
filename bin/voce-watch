@@ -4,12 +4,14 @@
 #
 # The server writes into $VOCE_DATA_DIR/<agent>/inbox, atomically (a dotfile renamed into place: moved_to;
 # close_write covers a plain write), one <time>-<id>.json per message:
-#   {id, time, text, from, role}     typed. ONE stdout line `MSG <id> FROM=<name> ROLE=<role> "<text as a JSON
-#                                    string>"` (jq tojson: never a raw newline), then the file is removed: handed
-#                                    over. from and role: who sent it, the user of the page's token (voce-agent
-#                                    user), role admin, publisher or viewer; on every message below too (IMG <id>
-#                                    FROM=… ROLE=… <path> "<caption>"). A message without them (written before
-#                                    users had names) has no FROM/ROLE: the line is as it was.
+#   {id, time, text, from, role, speak}  typed. ONE stdout line `MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text
+#                                    as a JSON string>"` (jq tojson: never a raw newline), then the file is removed:
+#                                    handed over. from and role: who sent it, the user of the page's token (voce-agent
+#                                    user), role admin, publisher or viewer; speak: whether that person wants the
+#                                    replies spoken (the page's speaker button: voce-say skips the synthesis when
+#                                    nobody does). On every message below too (IMG <id> FROM=… ROLE=… SPEAK=… <path>
+#                                    "<caption>"). A message without them (written before users had names) has none
+#                                    of the three: the line is as it was.
 #   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
 #                                    (the remote when it answers, here otherwise), the same MSG line,
 #                                    `voce-say --heard` puts the words on the page, both files removed.
@@ -43,7 +45,10 @@
 #   line is not an assistant message that ended the turn, nor an interruption);
 # - from its tmux pane (claude running in $WATCHD_DIR), as claude-tgbot's /status reads it: busy, which wins
 #   over the transcript's, since when and the spinner's text (work);
-# - its subagents (subagents below), and the models it may be switched to;
+# - its subagents (sub_entry below), and the models it may be switched to;
+# - the work it and each subagent wait on in the background (bg_tasks below): Bash commands run or moved there,
+#   Monitors, background agents; the session's count as `bg`, each subagent's as its `bg`, and `wait` on a subagent
+#   that is not working (its turn ended: waiting, or idle without any);
 # - the subscription's budget, when the agent has `budget` in agents.json (voce-agent budget) and VOCE_BUDGET
 #   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines, week?, today?, chart?}: claude-tgbot's
 #   `python3 <claude-tgbot>/usage.py <its consumer dir>`, run every BUDGET_EVERY s. It reads that bridge's own
@@ -107,9 +112,49 @@ if [[ ! -d $INBOX ]]; then
 fi
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+# Background work a transcript (the session's or a subagent's) started and has not seen end: how many. Measured on
+# Claude Code's transcripts: a start is a tool result that begins with the harness's own words (the same words quoted
+# elsewhere do not count); an end is that task's <task-notification>, whatever its status (completed, failed, killed,
+# stopped), a user line in the session's transcript and a queued_command attachment in a subagent's, or a TaskStop.
+# Not known: a finished subagent's (no notice reaches its transcript), work started before a /clear (another
+# transcript), and anything started with & or nohup. The whole file is read, through grep: ~50 ms for 11 MB.
+BG_RE='in background with ID: |moved to the background \(ID: |Monitor started \(task |Async agent launched successfully|Resuming agent |task-notification>|Successfully stopped task: '
+BG_JQ='# The tasks a transcript started in the background and has not seen end, by id: a Bash run in the background (or
+# moved there), a Monitor, a background agent (or one resumed by SendMessage). An end is its <task-notification>
+# (completed, failed, killed, stopped: a user line, or a queued_command attachment in a subagent'\''s transcript) or a
+# TaskStop. A start counts only as the harness'\''s own words, a tool result that starts with them: quoted anywhere else,
+# they do not.
+def text: if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end;
+def started: capture("^Command running in background with ID: (?<i>[a-z0-9]+)")
+  // capture("^Command was moved to the background \\(ID: (?<i>[a-z0-9]+)\\)")
+  // capture("^Monitor started \\(task (?<i>[a-z0-9]+)")
+  // capture("^Async agent launched successfully[^\\n]*\\nagentId: (?<i>[a-z0-9]+)")
+  // capture("^\\{\"success\":true,\"message\":\"Resuming agent [^\"]*\",\"resumedAgentId\":\"(?<i>[a-z0-9]+)\"")
+  // null;
+reduce (inputs | fromjson?
+        | if .type == "attachment" then (.attachment | select(.type == "queued_command") | {n: (.prompt | text)})
+          elif .type == "user" then (.message.content | if type == "string" then {n: .}
+            else (.[]? | if .type == "tool_result" then {r: (.content | text)} elif .type == "text" then {n: .text} else empty end) end)
+          else empty end) as $x ({};
+  if $x.r then
+    ($x.r | started) as $s | ($x.r | capture("^\\{\"message\":\"Successfully stopped task: (?<i>[a-z0-9]+)") // null) as $e
+    | if $s then .[$s.i] = true elif $e then del(.[$e.i]) else . end
+  else reduce ($x.n | match("<task-notification>\\s*<task-id>([a-z0-9]+)</task-id>"; "g") | .captures[0].string) as $i (.; del(.[$i])) end)
+| length
+'
+bg_tasks() { local n; n=$(grep -E "$BG_RE" "$1" 2>/dev/null | jq -Rn "$BG_JQ" 2>/dev/null); echo "${n:-0}"; }
+# busy, from the last user or assistant line of a transcript: not an assistant message that ended the turn, nor an
+# interruption (the session's in read_state, a subagent's in sub_entry)
+BUSY='def busy: if .type == "assistant"
+    then (.message.model != "<synthetic>" and ([.message.stop_reason] | inside(["end_turn", "stop_sequence", "max_tokens", "refusal"]) | not))
+    else ([.message.content | if type == "string" then . else (.[]? | .text? // "") end] | join(" ")
+          | startswith("[Request interrupted by user") | not) end;'
+
 # ` FROM=<name> ROLE=<role>` of a message, for its line: only a name with no space, quote or = and a known role
 WHO='def who: if (.from | type) == "string" and (.from | test("^[^\\s\"=]{1,32}$")) and ((.role | type) == "string")
-       and (.role | IN("admin", "publisher", "viewer")) then " FROM=\(.from) ROLE=\(.role)" else "" end;'
+       and (.role | IN("admin", "publisher", "viewer"))
+       then " FROM=\(.from) ROLE=\(.role)" + (if (.speak | type) == "boolean" then " SPEAK=\(if .speak then 1 else 0 end)" else "" end)
+       else "" end;'
 
 now_ms() { echo $(( ${EPOCHREALTIME/./} / 1000 )); }
 
@@ -245,23 +290,24 @@ pane_state() {
 # `finished`); finished ones go along too, the page shows those of the last 10 min. Of each: description,
 # model, start (the jsonl's first line), its last tool (only the tail is read) and its last write. Reads the
 # `find -printf '%T@ %p'` lines on stdin; {subs, done}.
-subagents() {
-  local t j
-  while read -r t j; do
-    [[ -f ${j%.jsonl}.meta.json ]] || continue
-    jq -c --argjson last "${t%.*}" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
-      --arg tool "$(tail -c 262144 "$j" | jq -Rr 'fromjson? | select(.type == "assistant")
-                    | .message.content[]? | select(.type == "tool_use") | .name' 2>/dev/null | tail -n1)" '
-      {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
-       start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), tool: $tool[:40], last: $last,
-       finished: (.finished == true)}' "${j%.jsonl}.meta.json" 2>/dev/null
-  done | jq -cs '{subs: map(select(.finished | not) | del(.finished)) | sort_by(.start),
-                  done: map(select(.finished) | {desc, at: .last})}'
+# One subagent's JSON line from its transcript (the end of it: its last tool, whether it works) and its .meta.json, with
+# the background work it waits on; nothing without a meta. Composed in state_loop.
+sub_entry() {
+  local t=$1 j=$2 tb
+  [[ -f ${j%.jsonl}.meta.json ]] || return 0
+  tb=$(tail -c 262144 "$j" | jq -cRn "$BUSY"'[inputs | fromjson? | select(.type == "assistant" or .type == "user")] as $l
+    | {tool: ([$l[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | .name] | last // ""),
+       busy: ($l | last | if . then busy else true end)}' 2>/dev/null)
+  jq -c --argjson last "${t%.*}" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
+    --argjson tb "${tb:-null}" --argjson bg "$(bg_tasks "$j")" '
+    {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
+     start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), tool: ($tb.tool // "")[:40], last: $last,
+     finished: (.finished == true), busy: ($tb.busy // true), bg: $bg}' "${j%.jsonl}.meta.json" 2>/dev/null
 }
 
 # Context fill, model and busy from the end of the newest transcript; one JSON line, or nothing.
 read_state() {
-  tail -c 524288 "$1" | jq -cRn --argjson w "$WINDOW" '
+  tail -c 524288 "$1" | jq -cRn --argjson w "$WINDOW" "$BUSY"'
     [inputs | fromjson? | select((.type == "assistant" or .type == "user") and .isSidechain != true)] as $l
     | ($l | map(select(.type == "assistant" and .message.usage and .message.model != "<synthetic>")) | last) as $a
     | ($l | last) as $z
@@ -269,11 +315,7 @@ read_state() {
       { used: ($a.message.usage | (.input_tokens // 0) + (.cache_read_input_tokens // 0)
                                 + (.cache_creation_input_tokens // 0)),
         window: $w, model: $a.message.model,
-        busy: (if $z.type == "assistant"
-               then ($z.message.model != "<synthetic>"
-                     and ([$z.message.stop_reason] | inside(["end_turn", "stop_sequence", "max_tokens", "refusal"]) | not))
-               else ([$z.message.content | if type == "string" then . else (.[]? | .text? // "") end] | join(" ")
-                     | startswith("[Request interrupted by user") | not) end) }
+        busy: ($z | busy) }
       end' 2>/dev/null
 }
 
@@ -290,28 +332,45 @@ budget() {
 }
 
 state_loop() {
-  local f key last="" st="" list subl="-" sa="" ps in seen="" full short posted="" at=0 bu="" bat=0
+  local f key last="" st="" sb=0 list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
+  local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
     if [[ -n $f ]]; then
       key="$f $(stat -c %s "$f" 2>/dev/null)"
-      [[ $key != "$last" ]] && { last=$key; st=$(read_state "$f"); }
+      [[ $key != "$last" ]] && { last=$key; st=$(read_state "$f"); sb=$(bg_tasks "$f"); }
     fi
-    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -15 -printf '%T@ %p\n' 2>/dev/null)
-    [[ $list != "$subl" ]] && { subl=$list; sa=$(subagents <<<"$list"); }
+    # the subagents of the last 4 hours: shown while they wrote in the last 15 minutes, or wait on background work;
+    # finished ones for 10 minutes (the page)
+    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -240 -printf '%T@ %p\n' 2>/dev/null)
+    if [[ $list != "$subl" ]] || (( EPOCHSECONDS - sat >= 30 )); then
+      subl=$list sat=$EPOCHSECONDS e=""
+      while read -r t j; do
+        [[ -n $j ]] || continue
+        c=${subc[$j]-}
+        [[ ${c%%$'\t'*} == "$t" ]] || { c="$t"$'\t'"$(sub_entry "$t" "$j")"; subc[$j]=$c; }
+        e+="${c#*$'\t'}"$'\n'
+      done <<<"$list"
+      for j in "${!subc[@]}"; do [[ $list == *" $j"* ]] || unset 'subc[$j]'; done
+      sa=$(jq -cs --argjson now "$EPOCHSECONDS" '
+        {subs: map(select((.finished | not) and ($now - .last < 900 or .bg > 0))
+                   | {desc, model, start, tool, last} + (if .bg > 0 then {bg} else {} end) + (if .busy then {} else {wait: true} end))
+               | sort_by(.start),
+         done: map(select(.finished) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
+    fi
     ps=$(pane_state)
     (( EPOCHSECONDS - bat >= BUDGET_EVERY )) && { bat=$EPOCHSECONDS; bu=$(budget); }
     (( EPOCHSECONDS - at >= 60 )) && posted="" seen=""  # once a minute anyway: a restarted server knows nothing
     # the same inputs make the same state (the spinner's seconds aside): composed only when one changed
-    in="$st $sa ${ps%,\"took\":*} $bu"
+    in="$st $sb $sa ${ps%,\"took\":*} $bu"
     [[ $in == "$seen" ]] && { sleep 3; continue; }
     seen=$in
     # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
     # a subagent last wrote change on their own, so the latter counts by 15 s
-    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" \
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --argjson sb "${sb:-0}" \
         --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" '
       ($ps | fromjson? // null) as $p
-      | ($st | fromjson) + ($sa | fromjson? // {})
+      | ($st | fromjson) + ($sa | fromjson? // {}) + (if $sb > 0 then {bg: $sb} else {} end)
       + (if $p then {busy: $p.busy, work: (if $p.busy then {since: ($now - ($p.took // 0)), what: ($p.what // "")}
                                            else null end)} else {} end)
       + {models: [$ag | fromjson? | .agents[]? | select(.id == $a) | .models // [] | .[]

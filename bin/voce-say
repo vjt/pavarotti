@@ -11,14 +11,16 @@
                                      saves; 50 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
                                      then the caption is spoken as above. --re and --no-voice apply
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> FROM=<name> ROLE=<role> "<text>"`, `IMG <id> FROM=… ROLE=… <path>
+                                     `MSG <id> FROM=<name> ROLE=<role> SPEAK=0|1 "<text>"`, `IMG <id> FROM=… <path>
                                      "<caption>"` or `FILE …` line each (the watcher's format, FROM/ROLE only on
                                      messages that have them); a spoken one counts once transcribed, and not when
                                      nothing was understood
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
-    voce-say --no-voice < text       the text only
+    voce-say --no-voice < text       the text only; and nothing is synthesized when the server says nobody wants
+                                     this reply spoken (the people with the page in front, else anybody who opens
+                                     the agent, turned the speaker off): `voice: skipped (speech off)`
     voce-say --state < json          the watcher: the session's state (context, model, busy, subagents, the
                                      models it may be switched to) → the page
     voce-say --model-done < json     the watcher: {name, result, line}, how a switch of model went → the page
@@ -146,6 +148,8 @@ def main():
                 continue
             caption = json.dumps(e["text"], ensure_ascii=False)
             who = f" FROM={e['from']} ROLE={e['role']}" if e.get("from") and e.get("role") else ""
+            if who and isinstance(e.get("speak"), bool):
+                who += f" SPEAK={int(e['speak'])}"
             kept = ("IMG", "images", e["image"]) if e.get("image") else ("FILE", "files", e["file"]) if e.get("file") else None
             if kept:  # the path the watcher gave: the JPEG it made of a HEIC
                 p = os.path.join(data, kept[1], kept[2])
@@ -173,7 +177,10 @@ def main():
     else:
         r = call(env, "POST", "reply", {"text": text, **({"re": a.re} if a.re else {})})
         print(f"sent id={r['id']} pages={r['pages']}", flush=True)
-    if text and not a.no_voice:
+    if text and not a.no_voice and r.get("speak") is False:
+        # nobody wants it spoken (the page's speaker button): no synthesis, no machine woken for it
+        print("voice: skipped (speech off)")
+    elif text and not a.no_voice:
         try:
             voice(env, r["id"], text)
         except (OSError, subprocess.SubprocessError) as e:
