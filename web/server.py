@@ -26,8 +26,9 @@ Under /a/<id>/:
                                  → 202 {id}; GET api/file/<name>.<ext> gives it back
     POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
     GET  api/events              Server-Sent Events to the agent's open pages: messages and their state;
-                                 and `peer` {id, busy, last} for each other agent the user opens: whether
-                                 its session works, the time of its newest reply (the page's unread dot).
+                                 and `peer` {id, busy, subs, last} for each other agent the user opens:
+                                 whether its session works, how many subagents run, the time of its newest
+                                 reply (the page's unread dot).
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
@@ -36,7 +37,7 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
-                                 for a page, also `agents` [{id, title, icon, busy, last}]: those its user
+                                 for a page, also `agents` [{id, title, icon, busy, subs, last}]: those its user
                                  opens, this one included (the page's switcher), and `me` {name, role}
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
@@ -80,7 +81,8 @@ VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100), VOCE_D
 
 Files and images, from either side, are never deleted, and go back only to the agent's cookie or the reply
 token. Their content never runs on this origin, which is the agent's session: stored under a name of ours,
-only images and PDFs whose bytes say so are served inline, as their own type; anything else is a download,
+only images and PDFs whose bytes say so, and audio and video files by their extension, are served inline, as their
+own type (the page plays the media in place, byte ranges answered); anything else is a download,
 application/octet-stream; all of them nosniff and CSP sandbox.
 
 Web Push needs http_ece, cryptography and py_vapid (the image has them); without them it is off. Its VAPID
@@ -137,8 +139,10 @@ AGENT_ID = r"[a-z][a-z0-9-]{0,31}"
 AGENT_PATH = re.compile(rf"/a/({AGENT_ID})(/.*)?")
 # wasm-unsafe-eval: the noise filter compiles its WebAssembly (served from here) in the page's worklet
 # blob: the thumbnail of a file waiting to be sent (URL.createObjectURL), refused without it
+# media-src https: the native player of an audio or video link in a message, from wherever it points (only https: an
+# http one would be mixed content)
 CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'")
+       "img-src 'self' data: blob:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'")
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
@@ -147,6 +151,12 @@ MAX_FILE = 50 * 1024 * 1024  # an image or any other file, from either side
 IMAGES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic"}
 # a file served inline, as this type: only when its bytes said so on the way in (file_ext)
 INLINE = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf"}
+# audio and video files, served as their type (named so by their extension: the page plays them in a native player). Not
+# a page whatever the bytes are: nosniff and CSP sandbox, as everything kept. Byte ranges: Safari plays media only from
+# a server that answers them (206)
+MEDIA = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "ogg": "audio/ogg", "oga": "audio/ogg",
+         "opus": "audio/ogg", "wav": "audio/wav", "flac": "audio/flac", "mp4": "video/mp4", "m4v": "video/mp4",
+         "mov": "video/quicktime", "webm": "video/webm"}
 KEPT_PATH = re.compile(r"api/(image|file)/(\d{8}T\d{9}-[0-9a-f]{8}\.([a-z0-9]{1,10}))")
 ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
@@ -329,8 +339,10 @@ class Hub:
             q.put(data)
 
     def peer(self):
-        """What a page showing another agent knows of this one: whether it works, the time of its newest reply."""
-        return {"id": self.id, "busy": bool((self.state or {}).get("busy")), "last": self.last}
+        """What a page showing another agent knows of this one: whether it works, how many of its subagents do, the
+        time of its newest reply."""
+        st = self.state or {}
+        return {"id": self.id, "busy": bool(st.get("busy")), "subs": len(st.get("subs") or []), "last": self.last}
 
     def _tell_peeks(self, reply=False):
         p = self.peer()
@@ -832,14 +844,27 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
             image = m[1] == "image"
-            ctype = (IMAGES if image else INLINE).get(m[3])
-            data = read_file(os.path.join(hub.image_dir if image else hub.file_dir, m[2])) if ctype or not image else None
-            if not data:
+            ctype = (IMAGES if image else {**INLINE, **MEDIA}).get(m[3])
+            path = os.path.join(hub.image_dir if image else hub.file_dir, m[2])
+            size = os.path.getsize(path) if (ctype or not image) and os.path.isfile(path) else 0
+            if not size:
                 return self.fail(404, f"no such {m[1]}")
+            # one byte range (a media element asks for them), else the whole file
+            start, end, code = 0, size - 1, 200
+            r = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            if r and (r[1] or r[2]):
+                start, end = (int(r[1]), min(int(r[2] or size - 1), size - 1)) if r[1] else (max(0, size - int(r[2])), size - 1)
+                if start > end:
+                    return self.send(416, {"error": "range"}, headers=[("Content-Range", f"bytes */{size}")])
+                code = 206
+            with open(path, "rb") as f:
+                f.seek(start)
+                data = f.read(end - start + 1)
             # the names never change; whatever the bytes are, they never run here as a page
-            return self.send(200, data, ctype or "application/octet-stream", cache="private, max-age=31536000, immutable",
+            return self.send(code, data, ctype or "application/octet-stream", cache="private, max-age=31536000, immutable",
                              headers=[("Content-Disposition", "inline" if ctype else "attachment"),
-                                      ("Content-Security-Policy", "sandbox")])
+                                      ("Content-Security-Policy", "sandbox"), ("Accept-Ranges", "bytes")]
+                             + ([("Content-Range", f"bytes {start}-{end}/{size}")] if code == 206 else []))
         m = VOICE_PATH.fullmatch(rest)
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):

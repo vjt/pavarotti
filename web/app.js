@@ -173,24 +173,81 @@ new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, chara
 // iOS settles the layout of a turned screen in steps, some after the last resize
 window.addEventListener("orientationchange", () => setTimeout(toEnd, 400));
 
-// A bubble's words, as DOM nodes; in a reply, http(s) addresses become links that open over the app (an
-// in-app browser sheet, from a Home-screen app), never markup from the text.
+// ---- links and media
+// A bubble's words, as DOM nodes: http(s) addresses, in anyone's message, become links, never markup from the text.
+// Another site's link opens over the app (a browser sheet, from an iPhone's Home-screen app, with its way back). One of
+// this site's would be in the app's scope there, and replace the app with no way back: a plain tap hands it to Safari
+// (x-safari-https:, iOS 17+), as cicchetto does. Returns the https addresses of audio and video: a native player each,
+// under the words (an http one would be mixed content).
 const URL_RE = /https?:\/\/[^\s<>"«»]+/g;
-function fill(span, text, links) {
+const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i, VIDEO = /\.(mp4|m4v|mov|webm|m3u8)$/i;
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 0);
+const standalone = () => navigator.standalone === true || Boolean(window.matchMedia && matchMedia("(display-mode: standalone)").matches);
+// "audio", "video" or null, by the address's extension; a playlist (m3u8) only where the browser plays one (Safari)
+function mediaKind(url) {
+  let p;
+  try { p = new URL(url, location.href).pathname; } catch { return null; }
+  if (AUDIO.test(p)) return "audio";
+  if (!VIDEO.test(p)) return null;
+  return !/\.m3u8$/i.test(p) || document.createElement("video").canPlayType("application/vnd.apple.mpegurl") ? "video" : null;
+}
+function leave(ev) {
+  const a = ev.currentTarget;
+  if (!IOS || !standalone() || a.origin !== location.origin || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button) return;
+  ev.preventDefault();
+  location.assign(`x-safari-${a.href}`);
+}
+function fill(span, text) {
   span.replaceChildren();
-  let at = 0;
-  for (const m of links ? text.matchAll(URL_RE) : []) {
+  const media = [];
+  let pos = 0;
+  for (const m of text.matchAll(URL_RE)) {
     const url = m[0].replace(/[.,;:!?)\]}'»”]+$/, "");
-    span.append(text.slice(at, m.index));
+    span.append(text.slice(pos, m.index));
     const a = document.createElement("a");
     a.href = url;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     a.textContent = url;
+    a.onclick = leave;
     span.append(a);
-    at = m.index + url.length;
+    pos = m.index + url.length;
+    const kind = url.startsWith("https://") && mediaKind(url);
+    if (kind && !media.some((x) => x.url === url)) media.push({ url, kind });
   }
-  span.append(text.slice(at));
+  span.append(text.slice(pos));
+  return media;
+}
+
+// A native player, never started by itself: a link's loads nothing before a tap, a kept file its first bytes. Playing it
+// pauses the others and the reply, and puts the microphone in «pausa»: what the phone plays must not become a message.
+function player(url, kind) {
+  const el = document.createElement(kind);
+  el.controls = true;
+  el.preload = url.startsWith("/") ? "metadata" : "none";
+  el.setAttribute("playsinline", "");
+  el.src = url;
+  el.addEventListener("play", () => {
+    trace(`media play ${kind}`);
+    for (const o of log.querySelectorAll("audio, video")) if (o !== el) o.pause();
+    stopReply("media");
+    if (st.on) setOn(false, "media");
+  });
+  return el;
+}
+const pauseMedia = () => { for (const o of log.querySelectorAll("audio, video")) o.pause(); };
+// the players of a bubble's links, under its words: made again only when its addresses change (a transcript)
+function showMedia(m, list) {
+  const key = list.map((x) => x.url).join(" ");
+  if ((m.mediaKey || "") === key) return;
+  m.mediaKey = key;
+  let box = m.el.querySelector(".media");
+  if (!list.length) return box && box.remove();
+  if (!box) {
+    box = Object.assign(document.createElement("div"), { className: "media" });
+    m.el.querySelector("small").before(box);
+  }
+  box.replaceChildren(...list.map((x) => player(x.url, x.kind)));
 }
 
 // Shows a message once (it can come from the POST, the event stream and the history), or updates its
@@ -211,9 +268,12 @@ function upsert(e, state) {
       img.alt = "immagine";
       img.loading = "lazy";
       img.onload = toEnd;  // it grows the bubble once loaded
+      img.onclick = () => view(img);
       el.append(img);
     } else if (e.file) {
       el.append(fileCard(e));
+      const kind = mediaKind(e.file);  // the server's name keeps an audio or video file's extension
+      if (kind) el.append(player(at(`api/file/${e.file}`), kind));
     }
     el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
@@ -222,7 +282,7 @@ function upsert(e, state) {
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
-  fill(m.el.querySelector("span"), words(m.e), m.e.who === "claude");
+  showMedia(m, fill(m.el.querySelector("span"), words(m.e)));
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
@@ -506,6 +566,7 @@ async function pump() {
     // a context that stops running never ends the source: give up a little after its length
     guard = setTimeout(() => finish("timeout"), buf.duration * 1000 + 3000);
     st.playing = src;
+    pauseMedia();
     trace(`play start s=${buf.duration.toFixed(1)} fetch=${Math.round(performance.now() - t0)} ctx=${st.ctx.state} mic=${micState()}`);
     src.start();
     st.playAt = st.ctx.currentTime;
@@ -857,7 +918,7 @@ function showState(s) {
   $("model").textContent = modelName(s.model);
   $("model").classList.toggle("pick", models().length > 0 && mayAct());
   $("session").hidden = $("model").hidden = false;
-  $("gear").hidden = !s.busy;
+  sparks($("busy"), s.busy, (s.subs || []).length);
   showBudget(s.budget);
   if (pop === "state") openPop("state");
 }
@@ -882,6 +943,24 @@ function showBudget(b) {
   $("daypct").textContent = `${Math.round(n)}/${Math.round(of)}%`;
   $("day").title = `${part} ${Math.round(n)}% su ${Math.round(of)}%`;
   $("day").setAttribute("aria-label", $("day").title);
+}
+
+// An agent's state, the same glyphs everywhere (the header, the agents list, the panel): a big ✨ while the session
+// works, a smaller one with the count while its subagents do, both when both; 💤 when nothing works. Returns `el`.
+function sparks(el, busy, n) {
+  const one = (sub) => {
+    const sp = Object.assign(document.createElement("span"), { className: sub ? "spark sub" : "spark", textContent: "✨" });
+    if (sub) sp.append(Object.assign(document.createElement("b"), { textContent: n }));
+    return sp;
+  };
+  const subs = `${n} ${n === 1 ? "subagente" : "subagenti"}`;
+  el.className = "busy";
+  el.replaceChildren(...(busy ? [one(false)] : []), ...(n ? [one(true)] : []),
+                     ...(busy || n ? [] : [Object.assign(document.createElement("span"), { className: "zz", textContent: "💤" })]));
+  el.hidden = false;
+  el.title = busy && n ? `al lavoro, e ${subs}` : busy ? "al lavoro" : n ? `${subs} al lavoro` : "in attesa";
+  el.setAttribute("aria-label", el.title);
+  return el;
 }
 
 // "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
@@ -915,8 +994,11 @@ const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 // (a dot in the bar's colour), its subagents (one block each, running then finished), the subscription's budget.
 function stateLines() {
   const s = sess, out = [];
-  out.push(para(s.work || s.busy ? ["⚙️ lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`]
-    .filter(Boolean).join(" · ") : "💤 in attesa"));
+  const busy = Boolean(s.work || s.busy);
+  const first = para(busy ? [" lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`].filter(Boolean).join(" · ")
+    : " in attesa");
+  first.prepend(sparks(document.createElement("span"), busy, (s.subs || []).length));  // as the header's
+  out.push(first);
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
   out.push(para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
   const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
@@ -1100,7 +1182,7 @@ function agentChoice() {
     b.className = "agent";
     if (a.icon) b.append(Object.assign(document.createElement("img"), { src: at("icon-180.png", a.id), alt: "" }));
     b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
-             Object.assign(document.createElement("small"), { textContent: a.busy ? "⚙️" : "💤", title: a.busy ? "al lavoro" : "in attesa" }));
+             sparks(document.createElement("span"), a.busy, a.subs || 0));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
     b.onclick = () => switchTo(a.id);
     return b;
@@ -1147,7 +1229,8 @@ function switchTo(id) {
   atEnd = true;
   showDown();
   sess = null;
-  $("session").hidden = $("model").hidden = $("gear").hidden = true;
+  $("session").hidden = $("model").hidden = $("busy").hidden = true;
+  if (viewer.open) viewer.close();
   showBudget(null);
   st.loaded = false;  // its history is shown, not played
   conv("");
@@ -1157,12 +1240,55 @@ function switchTo(id) {
   unnotify();
 }
 
+// ---- pictures: a tap on one opens it full screen (#viewer, a <dialog>), with the browser's own pinch zoom: the page's
+// viewport, which forbids zooming the app, allows it while the viewer is open. ‹ ›, the arrow keys or a swipe go through
+// the conversation's pictures; ✕, Esc, a swipe down or a tap beside the picture closes it.
+const viewer = $("viewer"), VP = document.querySelector('meta[name="viewport"]'), VP0 = VP ? VP.content : "";
+let pics = [], pic = 0;
+function view(img) {
+  pics = [...log.querySelectorAll(".msg > img")];
+  pic = Math.max(0, pics.indexOf(img));
+  if (VP) VP.content = VP0.replace("maximum-scale=1, user-scalable=no", "maximum-scale=8");
+  showPic();
+  if (!viewer.open) viewer.showModal();
+  trace(`viewer open n=${pics.length}`);
+}
+function showPic() {
+  viewer.querySelector("img").src = pics[pic].src;
+  $("vprev").hidden = pic === 0;
+  $("vnext").hidden = pic >= pics.length - 1;
+  $("vcount").textContent = pics.length > 1 ? `${pic + 1} / ${pics.length}` : "";
+}
+function step(d) { if (pics[pic + d]) { pic += d; showPic(); } }
+viewer.addEventListener("close", () => { if (VP) VP.content = VP0; viewer.querySelector("img").removeAttribute("src"); });
+$("vprev").onclick = () => step(-1);
+$("vnext").onclick = () => step(1);
+$("vclose").onclick = () => viewer.close();
+viewer.addEventListener("click", (ev) => { if (ev.target === viewer) viewer.close(); });
+viewer.addEventListener("keydown", (ev) => {
+  if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); step(ev.key === "ArrowLeft" ? -1 : 1); }
+});
+let swipe = null;
+const zoomed = () => Boolean(window.visualViewport && visualViewport.scale > 1.05);  // a drag then pans the picture
+viewer.addEventListener("touchstart", (ev) => {
+  swipe = ev.touches.length === 1 && !zoomed() ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
+}, { passive: true });
+viewer.addEventListener("touchend", (ev) => {
+  const t = ev.changedTouches[0];
+  if (!swipe || !t || ev.touches.length) return;
+  const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  swipe = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  else if (dy > 80 && dy > 1.5 * Math.abs(dx)) viewer.close();
+});
+
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
 // page). Only the log scrolls, and the box once its lines overflow: a drag anywhere else is no scroll, and
 // neither is one that pushes either of them past its end, which iOS would hand on to the app.
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
+  if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
   const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)

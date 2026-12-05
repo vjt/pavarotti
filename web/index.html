@@ -41,8 +41,8 @@
   /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps its room on a 375 px phone next to ⚠, the
      bars and the two buttons */
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
-  /* one row on a phone: the avatar and the name, the bars stacked, the two buttons; the title gives way first. The gear,
-     the status and the model go on the line under it */
+  /* one row on a phone: the avatar and the name, the bars stacked, the two buttons; the title gives way first. The
+     sparkles, the status and the model go on the line under it */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
   #tools { display: flex; gap: .3rem; }
   #daypct { font-size: 1em; }  /* the session button sets the size: as the 347k by the context bar */
@@ -53,14 +53,27 @@
   header h1.pick { text-decoration: underline dotted; text-underline-offset: .2em; cursor: pointer; }
   #unread { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); cursor: pointer; }
   #unread[hidden], #avatar[hidden] { display: none; }
-  /* a line of its own under the title row: the gear while the session works, the status (an error is read whole, never
-     cut by the bar), and at its right end, under the two buttons, the model */
-  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; }
-  #status { flex: 1; min-width: 0; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
+  /* a line of its own under the title row: the sparkles while the session or its subagents work, the status (an error is
+     read whole, never cut by the bar), and at its right end, under the two buttons, the model. It is as tall as the
+     sparkles whether they show or not: nothing moves when they come and go */
+  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; min-height: 2.3rem; }
+  #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #gear { display: inline-block; flex: none; font-size: 1.3rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
-  #gear[hidden], #session[hidden], #model[hidden], #warn[hidden], #day[hidden] { display: none; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  /* an agent's state, the same everywhere: a big ✨ while the session works, a smaller, fainter one with the count while
+     its subagents do, both when both, 💤 when nothing works; the sparkles twinkle, still for whoever asked the system for
+     less motion */
+  .busy { display: inline-flex; align-items: center; gap: .2rem; flex: none; line-height: 1; }
+  .busy .spark { display: inline-block; font-size: 2rem; animation: twinkle 1.8s ease-in-out infinite; }
+  .busy .spark.sub { font-size: 1.25rem; opacity: .8; animation-duration: 2.6s; animation-delay: -1.1s; }
+  .busy .spark b { font: 700 .85rem/1 system-ui, sans-serif; color: var(--fg); margin-left: .1rem; vertical-align: .35em; }
+  @keyframes twinkle { 0%, 100% { transform: scale(.82) rotate(-10deg); opacity: .6; } 50% { transform: scale(1.08) rotate(8deg); opacity: 1; } }
+  .busy .zz { font-size: 1.5rem; }
+  @media (prefers-reduced-motion: reduce) { .busy .spark { animation: none; } }
+  /* the panel's first line: the same glyphs, at its text's size */
+  #pop p .busy { vertical-align: -.1em; }
+  #pop p .busy .spark, #pop p .busy .zz { font-size: 1.15em; }
+  #pop p .busy .spark.sub { font-size: .9em; }
+  #busy[hidden], #session[hidden], #model[hidden], #warn[hidden], #day[hidden] { display: none; }
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
   #model { flex: none; color: var(--dim); font-size: .8rem; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
@@ -95,13 +108,16 @@
   #pop .chart .dot.spent { fill: var(--send); stroke: none; }
   #pop .chart .dot.ceil { fill: var(--it); stroke: var(--dim); stroke-width: 1.5; }
   #pop button { margin: .25rem .4rem .25rem 0; font-size: .9rem; padding: .25rem .7rem; }
-  /* the other agents, under the name: one row each, avatar, name, ⚙️ or 💤, a dot for a reply not seen */
+  /* the other agents, under the name: one row each, avatar, name, ✨ (as the header's) or 💤, a dot for a reply not seen */
   #pop.agents { left: .5rem; right: auto; min-width: 12rem; }
   #pop button.agent { display: flex; align-items: center; gap: .55rem; width: 100%; margin: .3rem 0; padding: .35rem .6rem;
                       font-size: 1rem; text-align: left; }
   #pop .agent img { width: 2rem; height: 2rem; border-radius: 50%; }
   #pop .agent span { flex: 1; }
   #pop .agent .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); }
+  #pop .agent .busy .spark { font-size: 1.35rem; }
+  #pop .agent .busy .spark.sub { font-size: 1rem; }
+  #pop .agent .busy .zz { font-size: 1.1rem; }
   #ctx { width: 2.6rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
   #ctxbar { display: block; height: 100%; width: 0; background: var(--on); }  /* a span: inline ignores width and height */
   #ctxbar.warn { background: #d9a400; }
@@ -111,7 +127,7 @@
   #warn { font-size: 1.05rem; line-height: 1; }
   #warn.risk { color: #d9a400; }
   #warn.over { color: var(--bad); }
-  /* the context over the budget, two bars of one width stacked by the gear */
+  /* the context over the budget, two bars of one width stacked */
   #meters { display: flex; flex-direction: column; gap: .2rem; }
   .meter { display: flex; align-items: center; gap: .25rem; }
   /* what each bar measures, at a glance: 🧠 the context, 🧾 the bill (as Telegram's /bolletta) */
@@ -140,7 +156,26 @@
   /* someone else's message, on an agent several people talk to: their name on top */
   .msg b.from { display: block; color: var(--dim); font-size: .8rem; margin-bottom: .1rem; }
   .msg.dim { color: var(--dim); font-style: italic; }
-  .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; }
+  .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; cursor: zoom-in; }
+  /* a native player: an audio or video file, or the address of one in the words (the link stays) */
+  .msg audio, .msg video { display: block; max-width: 100%; margin: .3rem 0 .1rem; }
+  .msg audio { width: 17rem; }
+  .msg video { max-height: 40vh; border-radius: .6rem; background: #000; }
+  /* a picture full screen, over everything: the browser's own pinch zoom (the viewport allows it while this is open);
+     ‹ › through the conversation's pictures; ✕, Esc, a swipe down or a tap beside it closes it */
+  #viewer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0;
+            border: 0; background: #000; color: #fff; overscroll-behavior: none; }
+  #viewer[open] { display: flex; align-items: center; justify-content: center; }
+  #viewer::backdrop { background: #000; }
+  #viewer img { max-width: 100%; max-height: 100%; }
+  #viewer button { position: absolute; width: 2.8rem; height: 2.8rem; padding: 0; border: 0; border-radius: 50%; background: #0009;
+                   color: #fff; font: 1.7rem/1 system-ui, sans-serif; touch-action: manipulation; }
+  #viewer button[hidden] { display: none; }
+  #vclose { top: calc(env(safe-area-inset-top) + .7rem); right: .8rem; font-size: 1.2rem; }
+  #vprev { left: .5rem; top: calc(50% - 1.4rem); }
+  #vnext { right: .5rem; top: calc(50% - 1.4rem); }
+  #vcount { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + .8rem); text-align: center;
+            font-size: .9rem; color: #fffc; }
   /* a file in a bubble: a tap opens it */
   .msg button.file { display: block; font: inherit; font-size: .95rem; text-align: left; color: inherit; padding: .5rem .7rem;
                      margin: .1rem 0 .2rem; border: 1px solid var(--line); border-radius: .6rem; background: #0000000d;
@@ -194,7 +229,7 @@
 </head>
 <body>
 <header>{{avatar}}<div id="who"><div id="name"><h1 id="title">{{title}}</h1><span id="unread" hidden
-    aria-label="risposte nuove"></span></div></div><div id="line2"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span
+    aria-label="risposte nuove"></span></div></div><div id="line2"><span id="busy" class="busy" hidden role="img"></span><span
     id="status">…</span><button id="model" class="bare" type="button" hidden></button></div>
   <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="warn"
@@ -227,6 +262,9 @@
   <!-- no accept: iOS offers the photo library, the camera and the files -->
   <input id="file" type="file" hidden>
 </footer>
+<dialog id="viewer" aria-label="immagine"><img alt=""><button id="vprev" type="button" aria-label="precedente">‹</button><button
+    id="vnext" type="button" aria-label="successiva">›</button><button id="vclose" type="button" aria-label="chiudi">✕</button><span
+    id="vcount"></span></dialog>
 <script src="app.js"></script>
 </body>
 </html>
