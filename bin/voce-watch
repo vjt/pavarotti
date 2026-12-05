@@ -22,7 +22,7 @@
 # cache creation tokens of the last assistant message over VOCE_CONTEXT_WINDOW (1000000), its model, and
 # busy (the last user/assistant line is not an assistant message that ended the turn, nor an interruption).
 # Posted with `voce-say --state` when it changes; nothing else of the transcript leaves this script.
-# STT_LANG defaults to auto here (bin/stt alone defaults to it): whisper forced to one language translates
+# STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
 # stdout is the session's: only MSG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
 # is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
@@ -31,7 +31,7 @@
 # Reply: bin/voce-say --agent <agent> --re <id> <<< "text". Lost track: bin/voce-say --agent <agent> --pending.
 # VOCE_DATA_DIR (default web/data next to bin/), VOCE_ENV (voce-say's --env).
 set -uo pipefail
-export LC_ALL=C STT_LANG=${STT_LANG:-auto}
+export LC_ALL=C STT_LANG=${STT_LANG:-it,en}
 AGENT=${1:?usage: voce-watch <agent>}
 PAV=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 DATA="${VOCE_DATA_DIR:-$PAV/web/data}/$AGENT"

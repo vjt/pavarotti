@@ -1,6 +1,8 @@
 #!/bin/bash
 # stt <audio|-> — transcribe, text on stdout. whisper.cpp in docker (image voice-whisper). `-` reads the audio on stdin.
-# STT_LANG (default it), STT_MODEL (default small: models/ggml-small.bin), STT_THREADS (4), STT_IMAGE, STT_DOCKER_ARGS.
+# STT_LANG (default it): a language, `auto`, or a list like `it,en`: detected among those, and when whisper
+# detects another one (a short Italian sentence read as Icelandic) it transcribes again in the first.
+# STT_MODEL (default small: models/ggml-small.bin), STT_THREADS (4), STT_IMAGE, STT_DOCKER_ARGS.
 # VOICE_REMOTE (user@host) + VOICE_REMOTE_DIR: try that machine's pavarotti first, over ssh, and fall back to the local
 # docker if it is off or unreachable. VOICE_WAKE: a command that powers the remote on (Wake-on-LAN); when the remote
 # is down and the audio lasts VOICE_WAKE_AFTER seconds or more (default 180), stt runs it and keeps trying the remote
@@ -28,6 +30,13 @@ dir=$(dirname "$in"); base=$(basename "$in")
 model=ggml-${STT_MODEL:-small}.bin
 # STT_IMAGE / STT_DOCKER_ARGS: a GPU build on a machine that has one, e.g. voice-whisper-vulkan + "--device /dev/dri".
 # shellcheck disable=SC2086 # STT_DOCKER_ARGS is a list of docker flags
-${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" ${STT_DOCKER_ARGS:-} -v "$V/models:/m:ro" -v "$dir:/in:ro" "${STT_IMAGE:-voice-whisper}" bash -c "
-  ffmpeg -nostdin -loglevel error -y -i '/in/$base' -ar 16000 -ac 1 /tmp/a.wav &&
-  whisper-cli -m /m/$model -f /tmp/a.wav -l ${STT_LANG:-it} -t ${STT_THREADS:-4} -np -nt 2>/dev/null" | sed 's/^ *//'
+${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" ${STT_DOCKER_ARGS:-} -v "$V/models:/m:ro" -v "$dir:/in:ro" "${STT_IMAGE:-voice-whisper}" bash -c '
+  w() { whisper-cli -m "/m/$1" -f /tmp/a.wav -l "$2" -t "$3" -nt "${@:4}"; }
+  ffmpeg -nostdin -loglevel error -y -i "/in/$4" -ar 16000 -ac 1 /tmp/a.wav || exit
+  case $2 in
+    *,*) out=$(w "$1" auto "$3" 2>/tmp/e) || exit
+         got=$(sed -n "s/.*auto-detected language: \([a-z]*\).*/\1/p" /tmp/e)
+         case ",$2," in *",$got,"*) ;; *) out=$(w "$1" "${2%%,*}" "$3" -np 2>/dev/null) || exit ;; esac
+         printf "%s\n" "$out" ;;
+    *) w "$1" "$2" "$3" -np 2>/dev/null ;;
+  esac' _ "$model" "${STT_LANG:-it}" "${STT_THREADS:-4}" "$base" | sed 's/^ *//'

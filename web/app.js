@@ -574,6 +574,9 @@ function setOn(on, why = "tap") {
     st.speaking = false;
     st.playing = null;
     closeMic();
+    // with the microphone closed a play-and-record session plays from the earpiece (iOS): the answers that
+    // still play in pausa go to the loudspeaker
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ }
     if (st.ctx) st.ctx.suspend().catch(() => {});
     if (st.wake) st.wake.release().catch(() => {});
   }
