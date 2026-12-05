@@ -40,7 +40,7 @@
   body:has(#text:focus) { padding-bottom: .5rem; }
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .45rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   /* one row on a phone, the status aside: the title gives way first */
-  /* the name with its model under it, the two buttons at the side; the bars end the status line under them */
+  /* the name with its model under it; at the side the bars, stacked, then the two buttons */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
   #tools { display: flex; gap: .4rem; }
   #daypct { font-size: 1em; }  /* the session button sets the size: as the 347k by the context bar */
@@ -153,12 +153,12 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<div id="who"><div id="name"><h1>{{title}}</h1><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span></div><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span><button id="session" class="bare" type="button" hidden
+<header>{{avatar}}<div id="who"><div id="name"><h1>{{title}}</h1><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span></div><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span></div>
+  <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span><small id="daypct"></small></span></span></button></div>
-  <button id="notify" type="button" hidden>notifiche</button><div id="tools"><button id="nr" class="icon" type="button"
+    id="daybar"></span></span><small id="daypct"></small></span></span></button><div id="tools"><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
     stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button
     id="clear" class="icon" type="button" aria-label="azzera" title="azzera"><svg viewBox="0 0 24 24" aria-hidden="true"
