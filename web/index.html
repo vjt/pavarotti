@@ -69,10 +69,12 @@
   #warn { font-size: 1.05rem; line-height: 1; }
   #warn.risk { color: #d9a400; }
   #warn.over { color: var(--bad); }
-  #day { flex: none; padding: .4rem 0; display: flex; align-items: center; gap: .25rem; }
+  /* the context over the budget, two bars of one width stacked by the gear */
+  #meters { display: flex; flex-direction: column; gap: .2rem; }
+  .meter { display: flex; align-items: center; gap: .25rem; }
   /* what each bar measures, at a glance: 🧠 the context, 🧾 the bill (as Telegram's /bolletta) */
-  header i.ico { font-style: normal; font-size: .85rem; line-height: 1; }
-  #day > span { display: block; width: 2.6rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
+  header i.ico { font-style: normal; font-size: .75rem; line-height: 1; }
+  #day > span { display: block; width: 2.6rem; flex: none; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
   #daybar { display: block; height: 100%; width: 0; background: var(--on); }
   #daybar.risk { background: #d9a400; }
   #daybar.over { background: var(--bad); }
@@ -146,11 +148,11 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<h1>{{title}}</h1><div id="line2"><span id="status">…</span><button id="day" class="bare" type="button"
-    hidden><i class="ico" aria-hidden="true">🧾</i><span><span id="daybar"></span></span></button></div><button id="session" class="bare" type="button" hidden
+<header>{{avatar}}<h1>{{title}}</h1><div id="line2"><span id="status">…</span></div><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="warn"
-    hidden>⚠&#xFE0E;</span><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
-    id="pct"></span></button><button id="model" class="bare" type="button" hidden></button>
+    hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
+    id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
+    id="daybar"></span></span></span></span></button><button id="model" class="bare" type="button" hidden></button>
   <button id="notify" type="button" hidden>notifiche</button><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
     stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button

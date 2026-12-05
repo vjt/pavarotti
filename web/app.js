@@ -938,7 +938,7 @@ document.addEventListener("touchmove", (ev) => {
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();
 }, { passive: false });
 
-$("session").onclick = $("day").onclick = () => togglePop("state");
+$("session").onclick = () => togglePop("state");  // the budget bar is inside it
 $("model").onclick = () => { if (models().length) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => { if (pop && !ev.target.closest("#pop, #session, #model, #day")) closePop(); });
