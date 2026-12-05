@@ -40,16 +40,17 @@
   body:has(#text:focus) { padding-bottom: .5rem; }
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .45rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   /* one row on a phone, the status aside: the title gives way first */
-  /* the name with its model under it; the bars, then the two buttons one over the other, at the side */
+  /* the name with its model under it, the two buttons at the side; the bars end the status line under them */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
-  #tools { display: flex; flex-direction: column; gap: .2rem; }
+  #tools { display: flex; gap: .4rem; }
+  #name { display: flex; align-items: center; gap: .45rem; max-width: 100%; min-width: 0; }
   header h1 { font-size: 1.1rem; margin: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
   /* a line of its own under the title row: an error is read whole, never cut by the bar; the day's budget at its end */
   #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .6rem; }
   #status { flex: 1; min-width: 0; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #gear { display: inline-block; font-size: 1.5rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
+  #gear { display: inline-block; flex: none; font-size: 1.6rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
   #gear[hidden], #session[hidden], #model[hidden], #warn[hidden], #day[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
@@ -84,8 +85,8 @@
   #warn.old, #day.old { opacity: .4; }
   header button { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
-  header button.icon { display: grid; place-items: center; padding: .1rem .25rem; }
-  header button.icon svg { width: .95rem; height: .95rem; }
+  header button.icon { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; }
+  header button.icon svg { width: 1.3rem; height: 1.3rem; }
   /* «filtro»: on, off (struck through), wanted but not running here */
   #nr { color: var(--on); }
   #nr.off { color: var(--dim); }
@@ -151,11 +152,11 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<div id="who"><h1>{{title}}</h1><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span></div><button id="session" class="bare" type="button" hidden
-    aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="warn"
+<header>{{avatar}}<div id="who"><div id="name"><h1>{{title}}</h1><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span></div><button id="model" class="bare" type="button" hidden></button></div><div id="line2"><span id="status">…</span><button id="session" class="bare" type="button" hidden
+    aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span></span></span></button>
+    id="daybar"></span></span><span id="daypct"></span></span></span></button></div>
   <button id="notify" type="button" hidden>notifiche</button><div id="tools"><button id="nr" class="icon" type="button"
     aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
     stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button

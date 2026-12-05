@@ -844,6 +844,7 @@ function showBudget(b) {
   if (!part) return;
   $("daybar").style.width = `${of > 0 ? Math.min(100, Math.max(0, (100 * n) / of)) : 100}%`;
   $("daybar").className = tone;
+  $("daypct").textContent = `${Math.round(n)}/${Math.round(of)}%`;
   $("day").title = `${part} ${Math.round(n)}% su ${Math.round(of)}%`;
   $("day").setAttribute("aria-label", $("day").title);
 }
