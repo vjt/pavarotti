@@ -1,179 +1,518 @@
-# pavarotti — local voice notes for Telegram bots
+# pavarotti
 
-Speech-to-text (whisper.cpp) and text-to-speech (piper) in docker, all on the machine: no
-external services, and no third-party code on the host. Built for a Raspberry Pi 5, with a faster
-machine on the LAN used when it is on (timings below).
+![pavarotti: talk to your agents](assets/cover.jpg)
+
+Talk to your Claude Code sessions out loud from a phone: one installable web page per session listens,
+the host transcribes, the session answers, and the answer is spoken back. It also gives Telegram bots
+voice notes, which is how it started. Speech recognition (whisper.cpp) and synthesis (piper) run in
+docker on your own machines.
+
+The defaults are Italian (whisper's language, the piper voice, the page's labels): see
+[Configuration](#configuration) to change the first two, and [The page](#the-page) for a glossary of the
+labels.
+
+## Features
+
+- **voce**, a spoken conversation from a phone: «parla» (talk) opens the microphone once and keeps it
+  open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host
+  and handed to the session, and the reply is shown, synthesized on the host and played by the page.
+- **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
+- **One page per agent** (a Claude Code session), each with its own link, cookie, history, inbox and
+  Home-screen app with its own icon.
+- **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
+  library, camera, files, paste), and files from the session back to the phone.
+- **The session's status** in the header: context fill, model, a gear while it works, and a panel with what
+  it is doing and its subagents. Switch its model from a list, or clear its context.
+- **Web Push** of a reply when no page of the agent is in front.
+- **Speech recognition** with whisper.cpp: one language, `auto`, or a list such as `it,en`, with a
+  fallback to the first when whisper detects another one. Whisper's stock phrases for noise and silence are
+  dropped, not handed to the session.
+- **A faster machine**, such as a box with a Vulkan GPU, is used over ssh when it is up, and powered on
+  with Wake-on-LAN when it is needed. Otherwise everything runs locally (a Raspberry Pi 5 is enough).
+- **Telegram**: transcribe a voice note by its `file_id`, send an OGG/Opus as a voice note, and a Claude
+  Code skill for bots.
+
+## How it works
 
 ```
-./setup.sh                          # docker images + whisper model + piper voice
-bin/stt note.oga                    # text on stdout
-bin/tts reply.ogg < text.txt        # OGG/Opus, the Telegram voice-note format
-bin/tg-voice get <file_id>          # download a voice note from the Bot API and transcribe it
-bin/tg-voice send <chat_id> r.ogg   # send it as a voice note
-bin/wake                            # power the remote below on if it is down (VOICE_WAKE)
+ phone ──── HTTPS, LAN only ───► voce server ── inbox file ──► voce-watch ── bin/stt
+ (web app, one per agent)        (docker)                          │
+   ▲                              ▲                                │ MSG / IMG / FILE lines
+   │                              │                                ▼
+   │                              │                       Claude Code session
+   │                              │                                │
+   └── event stream, or Web Push ─┴──── bin/voce-say ◄─────────────┘
+
+ bin/voce-say posts the text, then the reply's audio from bin/tts.
+ bin/stt = whisper.cpp in docker · bin/tts = piper in docker · both tried first on a faster machine
+ over ssh (user@gpu-box) when one is configured and up, else run on this machine.
 ```
 
-Settings come from environment variables, or from a `voice.env` next to this file (kept out
-of the repo, every script reads it):
+1. The page records with the phone's microphone and cuts the stream into utterances. Each one goes to the
+   server (`web/server.py`, in a container with its own LAN address) as a 16 kHz mono WAV. The server
+   writes it into the agent's inbox directory with a JSON file next to it.
+2. `bin/voce-watch <agent>` runs as a *watch* of the session: a background process whose stdout lines
+   become prompts. It transcribes the WAV with `bin/stt`, prints one line `MSG <id> "<text>"`, sends the
+   transcript to the page and removes the files. Typed text, images and files arrive the same way, as `MSG`,
+   `IMG` and `FILE` lines.
+3. The session answers with `bin/voce-say --agent <agent> --re <id>`. The text reaches the page at once.
+   Then `bin/tts` synthesizes it, `voce-say` posts the audio, and the page plays it through the same
+   AudioContext that records. A single audio session records and plays, and the page knows exactly when
+   the reply ends.
+4. Every 3 s, `voce-watch` reads the end of the session's transcript and its tmux pane, and posts the
+   session's state (context fill, model, busy, subagents) to the page when it changes.
+
+## Setup from zero
+
+### What you need
+
+- A Linux host with docker and docker compose, bash, curl, python3, ffmpeg, jq, inotify-tools, tmux and
+  ImageMagick 7 (`magick`). Also ssh and rsync if you use a remote machine. whisper.cpp and piper are built
+  and run inside docker images, never on the host.
+- For voce:
+  - a domain whose DNS is on Cloudflare, because the certificate comes from Let's Encrypt over DNS-01;
+  - a LAN where a container can have its own address (macvlan);
+  - a phone on that LAN, or on a VPN into it.
+- Claude Code sessions running in tmux. The watcher is meant to run under
+  [claude-watchd](https://github.com/vjt/claude-watchd), which runs it and sets `WATCHD_DIR`. Clearing a
+  session from the page uses [claude-watchdog](https://github.com/vjt/claude-watchdog).
+
+### 1. Speech: transcription and synthesis
+
+```
+git clone https://github.com/vjt/pavarotti && cd pavarotti
+./setup.sh                                  # images, models/ggml-small.bin, the default piper voice
+echo "Ciao, mi senti?" | bin/tts test.ogg   # OGG/Opus
+bin/stt test.ogg                            # the text on stdout; stderr says where it ran
+```
+
+`setup.sh` is idempotent: it fetches only what is missing. It also creates a stopped container per image
+(`voice-whisper-pin`, `voice-piper-pin`) so that `docker image prune -a` leaves the images alone. If they
+go anyway, run `./setup.sh` again. Settings go in `voice.env` (see [Configuration](#configuration)).
+
+### 2. Optional: a faster machine
+
+```
+./remote-setup.sh user@gpu-box /home/user/pavarotti docker vulkan   # drop `vulkan` without a Vulkan GPU
+cat >> voice.env <<'EOF'
+VOICE_REMOTE=user@gpu-box
+VOICE_REMOTE_DIR=/home/user/pavarotti
+VOICE_WAKE="wakeonlan 00:00:5e:00:53:01"   # optional: whatever powers it on
+EOF
+```
+
+`remote-setup.sh <user@host> <dir> [docker] [vulkan]` copies the tracked code, the whisper model and every
+voice in `piper-voices/`, writes the remote's own `voice.env`, and runs `setup.sh` there, which builds the
+images for the remote's architecture. It is idempotent, so rerun it after any change here. The third
+argument is the docker binary on the remote. With `vulkan`, the remote builds the Vulkan whisper image and
+defaults to `large-v3-turbo` on its GPU. A `STT_MODEL` set on this machine is passed along and wins.
+
+The remote must accept ssh with a key (it is called with `BatchMode`). The host part of `VOICE_REMOTE`
+must also resolve and answer on TCP port 22: it is probed directly, so an ssh config alias alone does not
+do. The remote must not set `VOICE_REMOTE` itself.
+
+### 3. The voce server
+
+A macvlan network gives the container its own LAN address. Linux does not let a host talk to its own
+macvlan containers, so the host also needs a macvlan interface of its own (a "shim") to reach the server.
+Its address is what you put in `VOCE_REPLY_FROM`. For example, with the server on 192.0.2.10 and the
+host's shim on 192.0.2.9 (make it persistent in your network configuration):
+
+```
+docker network create -d macvlan --subnet 192.0.2.0/24 --gateway 192.0.2.1 -o parent=eth0 lan
+ip link add voce-shim link eth0 type macvlan mode bridge
+ip addr add 192.0.2.9/32 dev voce-shim && ip link set voce-shim up
+ip route add 192.0.2.10/32 dev voce-shim
+```
+
+Next, create a **public** DNS A record for `VOCE_DOMAIN` (say `voce.example.org`) that points at the
+server's LAN address. With a public record, a phone on a VPN that does not carry your DNS still resolves
+the name. Resolvers with DNS rebinding protection drop private addresses from public answers, so it will
+not resolve through them.
+
+```
+cd web
+cp .env.example .env && chmod 600 .env      # fill it in (below)
+mkdir -p data acme                          # owned by VOCE_UID:VOCE_GID
+docker compose up -d --build                # first start: the certificate, over DNS-01
+docker logs voce                            # "certificate loaded", "listening on :443 (https)"
+```
+
+HTTPS is required: the microphone and the service worker need a secure context. The container's acme.sh
+checks the renewal daily, and the server reloads a renewed certificate by itself. Nothing is exposed to
+the internet.
+
+### 4. The host side: an agent and its watcher
+
+```
+mkdir -p ~/.config/voce
+cat > ~/.config/voce/env <<'EOF'
+VOCE_URL=https://voce.example.org
+VOCE_REPLY_TOKEN=<the same value as in web/.env>
+EOF
+chmod 600 ~/.config/voce/env
+bin/voce-agent add claude "Claude"          # prints ~/.config/voce/claude.link (600): the page's link
+```
+
+`voce-agent`, `voce-watch` and the container must all run as the same user, `VOCE_UID`. The watcher
+removes the files the server writes, and the server reads the `agents.json` that `voce-agent` writes with
+mode 600.
+
+Run the watcher as a watch of the session. With claude-watchd, add it to `.claude/watchd.json` in the
+session's working directory:
+
+```json
+{ "watches": [ { "name": "voce", "argv": ["bash", "/path/to/pavarotti/bin/voce-watch", "claude"] } ] }
+```
+
+Then tell the session what the lines mean, for example in its `CLAUDE.md`:
+
+```
+Lines `MSG <id> "<text>"`, `IMG <id> <path> "<caption>"` and `FILE <id> <path> "<caption>"` from the voce
+watch are messages from my phone, spoken or typed. Answer each one, written for the ear (short, no markdown):
+  /path/to/pavarotti/bin/voce-say --agent claude --re <id> <<'EOF'
+  ...
+  EOF
+A file: voce-say --agent claude --file <path> <<< "caption". Lost track: voce-say --agent claude --pending.
+```
+
+Optional, per agent:
+
+```
+bin/voce-agent icon claude                  # Home-screen icon from web/data/claude/avatar.jpg
+bin/voce-agent watchdog claude <instance>   # «azzera» clears it through claude-watchdog@<instance>
+bin/voce-agent models claude "opus sonnet haiku"   # the models the page may switch it to
+```
+
+### 5. The phone
+
+Open the agent's link (the content of `~/.config/voce/<id>.link`) on the phone. The link carries the token
+once, and the page turns it into a cookie. On an iPhone, add the page to the Home screen (Share, Add to Home
+Screen) **from the page opened by that link**: the Home-screen app has its own cookies and opens the
+address it was added from, so the manifest has no `start_url` on purpose. In the app, tap «notifiche» to
+get pushes, then «parla».
+
+## Configuration
+
+### `voice.env`: speech and Telegram
+
+`bin/stt`, `bin/tts`, `bin/tg-voice`, `bin/wake`, `setup.sh` and `remote-setup.sh` source `voice.env`
+from the repo's root if it exists. It is bash, and it is kept out of git. Its assignments win over the
+environment unless you write them as `VAR=${VAR:-value}`. Use that form for anything a caller sets per
+call, such as `STT_LANG`, which `voce-watch` sets.
 
 | variable | default | |
 |---|---|---|
-| `STT_LANG` | `it` | whisper language |
-| `STT_MODEL` | `small` | `models/ggml-$STT_MODEL.bin` |
+| `STT_LANG` | `it` | whisper's language: one, `auto`, or a list (`it,en`): detected among those, transcribed again in the first when whisper detects another one. `voce-watch` defaults it to `it,en` |
+| `STT_MODEL` | `small` | `models/ggml-$STT_MODEL.bin`, fetched by `setup.sh` |
 | `STT_THREADS` | `4` | |
-| `STT_IMAGE` | `voice-whisper` | whisper image: `voice-whisper-vulkan` for the GPU build below |
+| `STT_IMAGE` | `voice-whisper` | `voice-whisper-vulkan` for the GPU build |
 | `STT_DOCKER_ARGS` | — | extra `docker run` flags, e.g. `--device /dev/dri` for the GPU build |
-| `TTS_VOICE` | `it_IT-paola-medium` | `piper-voices/$TTS_VOICE.onnx`, catalog at [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) |
-| `TG_TOKEN_FILE` | — | file holding only the bot token, for `tg-voice` |
-| `DOCKER` | `docker` | the docker binary, for a machine where it is not in `PATH` |
-| `VOICE_REMOTE` | — | `user@host` of a faster machine running pavarotti too: tried first, over ssh |
-| `VOICE_REMOTE_DIR` | — | pavarotti's directory on that machine |
-| `TTS_VOICE_REMOTE` | `TTS_VOICE` | voice used when the remote synthesizes (a `-high` one, too slow locally) |
-| `VOICE_WAKE` | — | command that powers the remote on (Wake-on-LAN): run by `stt` for long audio when it is down |
-| `VOICE_WAKE_AFTER` | `180` | seconds of audio from which `stt` wakes the remote |
+| `WHISPER_GPU` | — | `vulkan`: `setup.sh` also builds `voice-whisper-vulkan` |
+| `TTS_VOICE` | `it_IT-paola-medium` | `piper-voices/$TTS_VOICE.onnx`, fetched by `setup.sh` from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) |
+| `TTS_VOICE_REMOTE` | `TTS_VOICE` | the voice when the remote synthesizes (a `-high` one, too slow locally) |
+| `VOICE_REMOTE` | — | `user@host` of a faster machine running pavarotti: tried first, over ssh |
+| `VOICE_REMOTE_DIR` | — | pavarotti's directory there |
+| `VOICE_WAKE` | — | a command that powers the remote on (Wake-on-LAN) |
+| `VOICE_WAKE_AFTER` | `180` | seconds of audio from which `stt` wakes a remote that is down |
 | `VOICE_WAKE_WAIT` | `180` | how long `stt` keeps trying the woken remote before transcribing locally |
-| `STT_LOCAL`, `TTS_LOCAL` | — | `1`: `stt` / `tts` never try the remote. Both say on stderr where they ran: `stt: remote`, `tts: local`… |
+| `STT_LOCAL`, `TTS_LOCAL` | — | `1`: never the remote |
+| `TG_TOKEN_FILE` | — | a file holding only the bot token, for `tg-voice` |
+| `TG_API` | `https://api.telegram.org` | the Bot API server, for `tg-voice` |
+| `DOCKER` | `docker` | the docker binary, where it is not in `PATH` |
+
+### `web/.env`: the server's container
+
+| variable | |
+|---|---|
+| `VOCE_DOMAIN` | the public name: the certificate's, and the VAPID subject of Web Push |
+| `CF_Token`, `CF_Zone_ID` | a Cloudflare API token with DNS Edit and Zone Read on the domain's zone; the zone id is optional. acme.sh keeps them in `VOCE_ACME`, the server never sees them |
+| `VOCE_NETWORK`, `VOCE_IP` | the external macvlan network the container joins, and its address there |
+| `VOCE_DATA`, `VOCE_ACME` | host directories for the data and for acme.sh's state and certificate |
+| `VOCE_UID`, `VOCE_GID` | the host user the container runs as: the owner of both directories, and the user running `voce-watch` |
+| `VOCE_REPLY_TOKEN` | the reply side's bearer token, one for every agent: `openssl rand -hex 32` (32+ characters) |
+| `VOCE_REPLY_FROM` | comma-separated addresses the reply side may come from: the host's shim |
+
+`server.py` also reads `VOCE_PORT` (443), `VOCE_CERT` and `VOCE_KEY` (the acme.sh files; an empty
+`VOCE_CERT` serves plain HTTP), `VOCE_HISTORY` (messages kept per agent, 100) and `VOCE_DATA` (`/data`
+inside the container). `docker-compose.yml` passes only the variables in the table above.
+
+### The host side
+
+`voce-say` reads `VOCE_URL` (the server's `https://` address, by name, so the certificate matches) and
+`VOCE_REPLY_TOKEN` from `~/.config/voce/env`, or from the file named by `--env`. Keep that file at mode
+600. Other variables:
+
+| variable | used by | |
+|---|---|---|
+| `VOCE_DATA_DIR` | `voce-agent`, `voce-watch`, `voce-say --pending` | the data directory, default `web/data`. Set it when `VOCE_DATA` is elsewhere |
+| `VOCE_AGENT` | `voce-say` | the default `--agent`, else `claude` |
+| `VOCE_ENV` | `voce-watch` | the `--env` it passes to `voce-say` |
+| `WATCHD_DIR` | `voce-watch` | the session's working directory (claude-watchd sets it). It is used to find the session's transcripts and its tmux pane |
+| `VOCE_TRANSCRIPTS` | `voce-watch` | the transcript directory, instead of the Claude Code project directory of `WATCHD_DIR` |
+| `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window the fill is measured against, `1000000` |
+
+### Agents: `bin/voce-agent`
+
+```
+voce-agent add <id> "<title>"        a new agent and token; the link goes once to ~/.config/voce/<id>.link
+                                     (600), only that path is printed. --token-stdin takes the token from stdin
+voce-agent revoke <id>               its link stops working; its data stays
+voce-agent watchdog <id> <instance>  «azzera» clears it through claude-watchdog@<instance>; - for none
+voce-agent models <id> "<names>"     the models the page may switch it to (up to 8); - for none: no switch
+voce-agent list                      ids, titles, watchdogs and models, never tokens
+voce-agent icon <id>                 icon-180/192/512.png from <data>/<id>/avatar.jpg, cropped square;
+                                     again when the avatar changes, then reinstall the Home-screen app
+```
+
+An id is a lowercase letter followed by up to 31 of `a-z 0-9 -`, and a title is up to 40 characters.
+`agents.json` keeps only the SHA-256 of each token. The server re-reads the file within seconds, with no
+restart.
+
+## Reference
+
+### `bin/stt` and `bin/tts`
+
+```
+bin/stt note.oga                    # the text on stdout; `-` reads the audio from stdin
+bin/tts reply.ogg < text.txt        # OGG/Opus at 32 kbit/s, the Telegram voice-note format; `-` = stdout
+```
+
+Both print where they ran on stderr: `stt: remote`, `tts: local`, and so on. `stt` converts any input to
+16 kHz mono with ffmpeg inside the container. `tts -` always runs locally, because it is the form the
+remote is called with.
 
 ### A faster machine, when it is on
 
-With `VOICE_REMOTE` set, `bin/stt` and `bin/tts` first run `$VOICE_REMOTE_DIR/bin/stt -` (or `tts -`) there over
-ssh, audio or text on stdin and the result on stdout (`STT_LANG`, `STT_MODEL`, `TTS_VOICE` passed along), and do
-the job locally when the machine does not take a TCP connection on port 22 within 0.2 s (meant for a LAN) or the
-run fails. The remote result is held until the run succeeds, so a failure halfway never leaves half a result
-behind. `./remote-setup.sh user@host dir [docker]` installs it there: code, model and voices copied from here, its own
-`voice.env`, `./setup.sh` run there (images for its own architecture). The remote must not set `VOICE_REMOTE`. `-` as the file name reads the audio from stdin (`stt`) or writes the
-OGG to stdout (`tts`), the form the remote is called with. Measured, Pi 5 against a Ryzen 7 8845HS over the LAN:
-a 40 s note transcribes in 46 s here and 5 s there; 40 s of reply synthesizes in 13-19 s here and 2.3 s there.
+With `VOICE_REMOTE` set, `bin/stt` and `bin/tts` first run `$VOICE_REMOTE_DIR/bin/stt -` (or `tts -`) on
+the remote over ssh, with the audio or text on stdin and the result on stdout. `STT_LANG`, `STT_MODEL` and
+`TTS_VOICE` are passed along. They do the job locally when the remote does not take a TCP connection on
+port 22 within 0.2 s (meant for a LAN), or when the remote run fails. The remote result is held until the
+run succeeds, so a failure halfway never leaves half a result behind.
+
+Wake-on-LAN, with `VOICE_WAKE` set:
+
+- `bin/stt` runs it for audio of `VOICE_WAKE_AFTER` seconds or more when the remote is down, then keeps
+  trying the remote for `VOICE_WAKE_WAIT` seconds before transcribing locally.
+- `bin/wake` runs it only if the remote does not answer, and prints `up`, `woken`, `off` (no
+  `VOICE_REMOTE` or `VOICE_WAKE`) or `wake failed`. The output of `VOICE_WAKE` is discarded. A voce page
+  that opens its event stream makes `voce-watch` run `bin/wake` in the background, at most every 10
+  minutes, so the remote is up by the time you speak.
 
 ### GPU (Vulkan)
 
-The whisper image is CPU only by default. For a machine with a Vulkan GPU (Mesa RADV), the build args
-`WHISPER_GPU=vulkan` and `BASE=debian:trixie-slim` (bookworm's Vulkan headers are too old) add whisper.cpp's
-Vulkan backend: `docker build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debian:trixie-slim -t
-voice-whisper-vulkan docker-whisper` (`setup.sh` builds only the CPU image). `bin/stt` uses it with
-`STT_IMAGE=voice-whisper-vulkan` and `STT_DOCKER_ARGS="--device /dev/dri"` in that machine's `voice.env`.
-
-`skill/SKILL.md` is the Claude Code skill: link it into `.claude/skills/voice/` of the bot's
-project.
-
-`setup.sh` also creates a stopped container per image (`voice-whisper-pin`, `voice-piper-pin`)
-so that `docker image prune -a` leaves the images alone. If they go anyway, `./setup.sh`
-rebuilds them; models and voices already downloaded stay.
-
-## web/ — voce: a spoken conversation from a phone, on the LAN
-
-One page per agent (a Claude Code session), each installable from the iPhone Home screen as its own app.
-A page (installable from the iPhone Home screen) that records with the phone's microphone, transcribes
-on the host with `bin/stt`, and plays the replies synthesized on the host with `bin/tts`. «parla» opens
-the microphone once (`getUserMedia`, echo cancellation, noise suppression and gain control on) and keeps
-it open until «pausa». A voice activity detector in the page
-(level over an adaptive noise floor; the constants are at the top of `app.js`) cuts the stream into
-utterances, each sent as a 16 kHz mono WAV to `POST api/audio`, which writes it into the agent's inbox
-directory with a JSON file next to it. `bin/voce-watch <agent>` transcribes it, hands the text to a Claude Code session and
-removes both files; the session answers with `bin/voce-say`, and the page gets the transcript and the
-reply over Server-Sent Events. `voce-say` then synthesizes the reply (`bin/tts`, the remote when it
-answers), converts it to WAV and posts it (`POST api/voice/<id>`); the page fetches it
-(`GET api/voice/<id>`, cookie) and plays it through the same AudioContext that records, so a single
-audio session records and plays, and the end of the reply is known exactly. While a reply plays the
-detector keeps listening behind a stricter gate (over -30 dB and 10 dB over the reply's echo measured in
-its first second, for 450 ms): talking over the reply stops it (barge-in), and that utterance is sent
-as usual; the reply's own echo, after the phone's echo cancellation, stays under the gate. A microphone
-track that goes mute, ends, or sends only zeros is opened again. Typed messages (`POST api/say`) still
-work: the box grows with its lines up to 4, the return key makes a new line, «invia» sends (⌘/Ctrl+Enter
-from a real keyboard), and the line breaks reach the session. A file, from the paperclip (the photo library,
-the camera or the files) or pasted into the text box, waits over the box and goes with the words in it as its
-caption: an image to `POST api/image` (jpeg, png, gif, webp or heic), anything else to `POST api/file`, 50 MB
-at most; the session gets its path. The session sends files back with `voce-say --file`. Every path above is
-under `/a/<agent>/`.
+The whisper image is CPU only by default. The build args `WHISPER_GPU=vulkan` and
+`BASE=debian:trixie-slim` add whisper.cpp's Vulkan backend (Mesa RADV at runtime). The base must be trixie
+because bookworm's Vulkan headers are too old. `setup.sh` builds that image when `voice.env` has
+`WHISPER_GPU=vulkan`, and `remote-setup.sh ... vulkan` sets that up on the remote. By hand:
 
 ```
-cd web && cp .env.example .env     # fill in, chmod 600; mkdir data acme owned by VOCE_UID
-docker compose up -d --build       # Let's Encrypt certificate (DNS-01 on Cloudflare) on first start
-bin/voce-agent add <id> "<title>"  # an agent: its link goes to ~/.config/voce/<id>.link (600); list, revoke
-bin/voce-agent icon <id>           # its Home-screen icon, from $VOCE_DATA/<id>/avatar.jpg (ImageMagick)
-bin/voce-watch <id>                # the agent's watcher, run as a watch of its session: MSG lines on stdout
-bin/voce-say --agent <id> < reply  # `sent id=N pages=N`, then `voiced …`; --re <id> answers one message
-bin/voce-say --agent <id> --file <path> < caption  # a file as the reply (the caption may be empty)
-bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id> "<text>"` (or `IMG …`, `FILE …`)
+docker build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debian:trixie-slim \
+  -t voice-whisper-vulkan docker-whisper
 ```
 
-- **Server** `web/server.py`, Python standard library only, in a container with its own LAN address
-  (macvlan) and [acme.sh](https://github.com/acmesh-official/acme.sh), which gets a Let's Encrypt
-  certificate over DNS-01 on Cloudflare (nothing exposed to the internet), checks its renewal daily, and
-  the server reloads it. HTTPS is mandatory: the microphone and the service worker need a secure context.
-- **DNS**: a public A record for `VOCE_DOMAIN` pointing at the LAN address, so a phone on a VPN that
-  does not carry its DNS still resolves it. Resolvers with DNS rebinding protection (that drop private
-  addresses from public answers) will not.
-- **Agents** `$VOCE_DATA/agents.json`, `{id, title, token_sha256}` each, written by `bin/voce-agent` and
-  re-read by the server when it changes. Everything of an agent is under `/a/<id>/` and
-  `$VOCE_DATA/<id>/`: page, manifest (its own name and scope), cookie, history, inbox, audio. `/`
-  redirects to the first agent. `voce-say --agent` defaults to `$VOCE_AGENT`, else `claude`. With an
-  `avatar.jpg` in its data dir, `bin/voce-agent icon <id>` makes the agent's Home-screen icon (180, 192
-  and 512 px PNGs next to it), which the page and its manifest then name; iOS reads it when the app is
-  added to the Home screen.
-- **Inbox** `$VOCE_DATA/<id>/inbox/<time>-<id>.json`, written atomically (rename): `{id, time, text}` typed,
-  `{id, time, text: "", audio: true}` spoken, with `<time>-<id>.wav` written before it; `{id, time, text,
-  image: "<name>"}` an image, written first to `$VOCE_DATA/<id>/images/<name>`, where it stays; `{id, time, text,
-  file: "<name>", filename, size}` any other file, the same in `$VOCE_DATA/<id>/files/`. A page opening the
-  event stream also drops a `{wake: true, time}` file, at most every 10 minutes: the watcher runs
-  `bin/wake`, which powers the remote on (`VOICE_WAKE`) if it is down, so that the transcriptions go to it.
-  `$VOCE_DATA/<id>/history.json` keeps the last 100 messages, so a reloaded page shows them and
-  `voce-say --pending` finds the ones never answered.
-- **Auth**: private addresses only. An agent's link carries `?t=<token>`, turned into a cookie
-  `voce_<id>` with `Path=/a/<id>/`, so one agent's page never reaches another's; add the page to the Home
-  screen **from that link**, because the app has its own cookies and opens the URL it was added from (the
-  manifest has no `start_url` on purpose). Replies and transcripts need `VOCE_REPLY_TOKEN` (one for every
-  agent: the sessions run on the host) and must come from an address in `VOCE_REPLY_FROM` (the host's
-  own on that network). `bin/voce-say` reads `VOCE_URL` and `VOCE_REPLY_TOKEN` from `~/.config/voce/env`
-  (or `--env`).
-- **Watcher** `bin/voce-watch <id>`: `inotifywait` on the agent's inbox, `bin/stt` on each WAV,
-  `voce-say --heard`, and one `MSG <id> "<text>"` line per message on stdout; an image is one
-  `IMG <id> <absolute path> "<caption>"` line, a HEIC converted to a JPEG next to it first (ImageMagick),
-  since Claude Code's Read does not open HEIC; any other file is one `FILE <id> <absolute path> "<caption>"`
-  line. On noise or silence whisper writes stock phrases («Grazie.»): those are dropped, not handed over.
-- **Files**, both ways: `voce-say --file <path> < caption` posts the file (`POST api/reply-file`, reply side;
-  a HEIC as a JPEG) as a reply: the page shows an image in its bubble and anything else as a card (name,
-  size). A tap on a card fetches the file with the page's cookie and, in an iPhone's Home-screen app, opens
-  the share sheet (open in another app, save to Files, print), since there a link or a download replaces the
-  app with the file and no way back; elsewhere it is a download. Its push says `📎 <name>` and the caption.
-  Every file and image is kept for good under a name of the server's (`<time>-<id>.<ext>`, the extension from
-  the bytes for images and PDFs, else from the original name, sanitized; the original name is shown, never
-  used as a path), 50 MB at most, and goes back (`GET api/file/<name>`) only with the agent's cookie or the
-  reply token. Only images and PDFs are served inline, as their own type; anything else is
-  `application/octet-stream` and `Content-Disposition: attachment`; all with `nosniff` and
-  `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
-- **Session**: the watcher posts the session's state every 3 s when it changes (`voce-say --state`): the
-  context fill and model of the last reply, from the end of its newest transcript; working or not, since when
-  and the spinner's text, from its tmux pane (claude running in `$WATCHD_DIR`); its subagents, running (no
-  `finished` in Claude Code's `subagents/agent-<id>.meta.json`, jsonl written in the last 15 min) and just
-  finished, with description, model, start, last tool and last write. The header shows the bar, the model
-  and a gear while it works; a tap on the bar opens the rest. «azzera» clears the session through
-  `claude-watchdog@<instance>` (`bin/voce-agent watchdog <id> <instance>`). With
-  `bin/voce-agent models <id> "opus sonnet haiku"` a tap on the model's name lists those: the watcher types
-  `/model <name>` into the pane only when the session is idle with an empty input box, and the page shows
-  Claude Code's answer. No list, no switch.
-- **Push**: «notifiche» in the header (shown only where the page can subscribe: a Home-screen app on iOS
-  16.4+, not a Safari tab) asks the permission, subscribes with the server's VAPID key (`GET api/push`) and
-  posts the subscription (`POST api/push`), kept per agent in `$VOCE_DATA/<id>/push.json`, one per device, and
-  posted again at each start. A page closes its event stream when it goes to the background, so the
-  server's count of open streams is the count of pages in front (a close is seen within a second; a phone
-  gone off the network, 30 s after a ping). A reply that comes with none open is pushed to every
-  subscription: `{title, body}` (the agent's title, the reply's first 500 characters), encrypted for the
-  device (RFC 8291, `http_ece`) and signed with VAPID (RFC 8292, `py_vapid`), TTL a day. The service worker
-  shows it; a tap opens the agent's app. A 404/410 from the push service drops the subscription. The
-  VAPID key is made by the server on its first start, `$VOCE_DATA/vapid.pem` (600): losing it means
-  subscribing again. The log has `push <agent> <push service host> <status>`, and
-  `events end after <s>` for each closed stream.
-- **Trace**: the page posts its microphone, utterance, upload and voice events to `POST api/trace`,
-  logged by the server with the agent's id (names and numbers, never words): `docker logs voce | grep page:`.
+`bin/stt` then needs `STT_IMAGE=voice-whisper-vulkan` and `STT_DOCKER_ARGS="--device /dev/dri"` in that
+machine's `voice.env`.
 
-`web/speech-test.html` stays as a diagnostic of the phone's own recognition and synthesis.
+### Telegram: `bin/tg-voice` and the skill
 
-Measured on an iPhone: with the phone's own recognition, once a reply had been spoken, every new
-recognition was deaf for minutes; with the phone's own synthesis (`speechSynthesis`), the microphone
-track went mute when a reply started and never came back, and the utterance never ended. Hence the
-host does both. iOS closes the microphone of a page in the background or behind a locked screen: the
-page keeps the screen on while listening, and goes to «pausa» when it is hidden (its microphone came
-back stuck otherwise; «parla» needs a tap anyway). Measured on the Pi 5: from the POST of a 3-5 s WAV to the
-session's message, ~2.2 s with the remote's GPU, ~12 s on the Pi's CPU; an 8 s reply synthesizes in
-~0.9 s on the remote, ~6.5 s on the Pi.
+```
+bin/tg-voice get <file_id>          # download a voice note over the Bot API and transcribe it
+bin/tg-voice send <chat_id> r.ogg   # send an OGG/Opus as a voice note; prints `sent id=N`
+```
+
+The token comes from `TG_TOKEN_FILE`. With a local Bot API server (`TG_API`, run with `--local`),
+`getFile` answers with a path on that server's disk, and the file is copied from there instead of
+downloaded.
+
+`skill/SKILL.md` is a Claude Code skill for bots that get voice notes. It covers transcribing every voice
+note, and answering by voice only the people who want it, always with the text too. Link it into the
+bot's project as `.claude/skills/voice/`.
+
+### The page
+
+The page's labels are Italian:
+
+| label | meaning |
+|---|---|
+| «parla» / «pausa» | talk / pause |
+| «invia» | send |
+| «azzera» | clear the session's context |
+| «notifiche» | notifications |
+| «ascolto», «sento…», «risposta» | listening, hearing speech, a reply playing |
+| «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
+| «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
+
+**Listening.** «parla» opens the microphone once, inside the tap, with the browser's echo cancellation,
+noise suppression and gain control on. It stays open until «pausa». The detector compares each frame's
+level with an adaptive noise floor. Every utterance it finds goes to the server as a WAV, with a short
+pre-roll, and short noises are dropped. Its constants are at the top of `web/app.js`. While listening, the
+page asks to keep the screen on, because a locked screen closes the microphone. A microphone track that
+goes mute, ends, or sends only zeros is opened again, with no tap. «pausa» sends the sentence being said,
+instead of throwing it away.
+
+**Noise.** (Placeholder: noise handling is documented here with its change.)
+
+**Replies.** Each reply plays once, never over a sentence being said, and only while the page is in front.
+Replies that were already in the history when the page loaded, or that came before the first «parla», are
+only shown. In «pausa», replies still play, through the loudspeaker. Addresses in a reply become links that
+open over the app. `voce-say` says «link» in their place.
+
+**Barge-in.** While a reply plays, and for a moment after it, the detector listens behind a stricter, fixed
+gate. The reply's own voice, after the phone's echo cancellation, stays under the gate. Speech close to the
+phone goes over it, and enough of it stops the reply and the replies queued after it. The reply's bubble is
+marked «interrotta» (cut), and what you said goes as an ordinary utterance.
+
+**In the background.** When the page is hidden, it goes to «pausa» and closes its event stream: iOS leaves
+the microphone of a page in the background stuck. With the stream closed, the server pushes replies as
+notifications. Back in front, the stream opens again, the history brings what came meanwhile, and that
+plays.
+
+**Typing.** The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
+⌘/Ctrl+Enter from a real keyboard, and the line breaks reach the session.
+
+**Files.** A file from the paperclip (the photo library, the camera or the files on iOS), or pasted into
+the box, waits over the box. It goes with the box's words as its caption. Images (jpeg, png, gif, webp,
+heic) become `IMG` lines and any other file a `FILE` line, 50 MB at most. A HEIC is converted to a JPEG
+next to it, because Claude Code's Read does not open HEIC. The session sends files back with `voce-say
+--file`. An image shows in its bubble, and anything else shows as a card with its name and size. A tap on
+a card opens the share sheet in an iPhone Home-screen app (open in another app, save to Files, print),
+because there a link or a download replaces the app with the file and gives no way back. Elsewhere a tap
+downloads the file.
+
+**The header.**
+- **The bar**: the context fill of the last reply, as a share of `VOCE_CONTEXT_WINDOW`. The bar is drawn
+  full at 40%, yellow from 25% and red over 35%; these constants in `app.js` suit a session cleared at
+  35%.
+- **The model**: the model of the last reply.
+- **A gear**: shown while the session works.
+- **A tap on the bar** opens a panel: working since when and at what (the spinner's text) or idle; the
+  context and model; the running subagents, each with its description, model, start, last tool and when;
+  and those finished in the last 10 minutes.
+- **A tap on the model** (dotted underline when the agent has a list) lists the models from `voce-agent
+  models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
+  input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
+- **«azzera»** asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
+  `claude-watchdog@<instance>.service`, which clears the session at the end of its turn. At most one per
+  minute.
+
+**Push.** «notifiche» shows where the page can subscribe and has not yet: on iOS, a Home-screen app on
+16.4+, not a Safari tab. It subscribes with the server's VAPID key, made on the server's first start
+(`vapid.pem`, 600: losing it means subscribing again). A reply that comes while no page of the agent has
+its event stream open is pushed to every subscription of the agent:
+- The title is the agent's title, and the body is the reply's first 500 characters (`📎 <name>` for a
+  file).
+- It is encrypted for the device (RFC 8291) and signed with VAPID (RFC 8292), with a TTL of a day.
+- A tap opens the agent's app, and its notifications go away when it comes to the front.
+- A 404 or 410 from the push service drops the subscription.
+- The container needs outbound HTTPS to the push services.
+
+**Trace.** The page posts its microphone, utterance, upload and playback events to `api/trace`, and the
+server logs them: names and numbers, never words. Read them with `docker logs voce | grep page:`.
+`/speech-test.html` is a diagnostic of the phone's own recognition and synthesis.
+
+### `bin/voce-watch <agent>`
+
+`voce-watch` watches `<data>/<agent>/inbox` with inotify. It handles the files already there first, oldest
+first. Its stdout is the session's prompt, and it prints only these lines:
+
+```
+MSG <id> "<text>"                       typed, or spoken and transcribed (a JSON string: never a raw newline)
+IMG <id> <absolute path> "<caption>"    an image, kept in <data>/<agent>/images/ (a HEIC as its JPEG)
+FILE <id> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/ under the server's name
+VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
+```
+
+- A spoken message whose transcript is empty, or only one of whisper's stock phrases for noise and silence
+  (mostly Italian ones, such as «Grazie.»), produces no line. The page shows «non capito».
+- A failed transcription keeps the WAV as `.bad-*` in the inbox.
+- Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
+  claude-watchdog) and `model` (types `/model <name>` into the pane). Of these, only a failed clear prints
+  a line.
+- `<data>/<agent>/stt.log` gets each transcription's time, audio length and where it ran. Never the words.
+
+The session's state is collected from three places:
+
+- **The transcript**: the newest `*.jsonl` in the Claude Code project directory of `WATCHD_DIR`, or in
+  `VOCE_TRANSCRIPTS` (only its end is read). It gives the context fill, the model, and whether the session
+  is busy.
+- **The tmux pane**: the pane running `claude` whose working directory is `WATCHD_DIR`. It gives busy,
+  which wins over the transcript's, plus since when and the spinner's text.
+- **The subagents**: Claude Code's `subagents/agent-*.jsonl` written in the last 15 minutes, with their
+  `.meta.json`.
+
+The state is posted when it changes, and once a minute anyway. Nothing else of the transcript leaves the
+host. Without a transcript directory there is no status. The pane is found only through `WATCHD_DIR`, and
+without it there is no model switch.
+
+### `bin/voce-say`
+
+```
+voce-say [--agent <id>] [--re <id>] < text     a reply: `sent id=<id> pages=<n>` as soon as the text is on the
+                                               pages, then `voiced id=… where=remote|local ms=… bytes=… pages=…`
+                                               or `voice: none (<why>)`
+voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption may be empty), 50 MB at most;
+                                               a HEIC is sent as a JPEG
+voce-say --no-voice < text                     the text only
+voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
+voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
+voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
+```
+
+No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
+text shown and exits 0, because the reply did go out. Network errors and 5xx answers are retried for about
+20 seconds, and a 4xx answer is final. A reply without `--re` answers every pending message.
+
+### The server
+
+`web/server.py` uses only the Python standard library, except for Web Push (`http_ece`, `cryptography`,
+`py_vapid`, all in the image). It moves files and text and never touches audio. Its header lists every
+endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redirects to the first agent.
+
+- **Auth.** Every request must come from a private address. 100.64.0.0/10, used by some mesh VPNs, does
+  not count as private.
+  - The page's link carries `?t=<token>`, which the server turns into a cookie `voce_<id>` with
+    `Path=/a/<id>/`. One agent's page never reaches another's.
+  - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
+    `api/model-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`, from an address in
+    `VOCE_REPLY_FROM`.
+  - Logs never carry the query string, so the token never reaches them.
+- **Files.** Files and images from either side are kept for good. Each is stored under a name of the
+  server's (`<time>-<id>.<ext>`), with the extension taken from the bytes for images and PDFs, else from the
+  original name, sanitized. The original name is shown, and never used as a path. Files go back only with
+  the agent's cookie or the reply token. Only images and PDFs are served inline, as their own type. Anything
+  else is `application/octet-stream` with `Content-Disposition: attachment`. Everything is served with
+  `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
+- **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
+  32 MB for a reply's voice, 50 MB for a file. At most 16 open pages and 8 push subscriptions per agent.
+
+The data directory:
+
+```
+agents.json        {agents: [{id, title, token_sha256, watchdog?, models?}]}, written by voce-agent
+vapid.pem          the Web Push key
+<agent>/
+  history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them
+  inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
+  voice/           each reply's WAV, removed when the reply leaves the history
+  images/ files/   everything sent either way, kept
+  push.json        push subscriptions, one per device
+  stt.log          voce-watch's log
+  avatar.jpg, icon-*.png   the Home-screen icon
+```
+
+### Measured, and why the host does the speech
+
+On an iPhone, with the phone's own recognition, every new recognition was deaf for minutes once a reply had
+been spoken. With the phone's own synthesis (`speechSynthesis`), the microphone track went mute when a
+reply started and never came back, and the utterance never ended. Hence the host does both.
+
+| | Raspberry Pi 5, CPU | Ryzen 7 8845HS over the LAN |
+|---|---|---|
+| a 40 s note transcribed | 46 s | 5 s |
+| 40 s of reply synthesized | 13-19 s | 2.3 s |
+| voce: from the POST of a 3-5 s utterance to the session's message | ~12 s | ~2.2 s (Vulkan GPU) |
+| voce: an 8 s reply synthesized | ~6.5 s | ~0.9 s |
+
+On a Radeon 780M with Vulkan, `large-v3-turbo` transcribes 77 s of speech in 8.5 s. On 8 idle CPU cores,
+`small` takes 9.8 s and `large-v3-turbo` 32.9 s.
