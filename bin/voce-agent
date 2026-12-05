@@ -5,7 +5,9 @@
                                      is written once to ~/.config/voce/<id>.link (600) and only that path
                                      is printed. --token-stdin takes the token from stdin instead.
     voce-agent revoke <id>           the agent is gone: its link stops working (its data stays)
-    voce-agent list                  ids and titles, never tokens
+    voce-agent watchdog <id> <inst>  the page's «azzera» clears the session through
+                                     claude-watchdog@<inst> (voce-watch sends it SIGUSR1); - for none
+    voce-agent list                  ids, titles and watchdogs, never tokens
 
 agents.json keeps only each token's SHA-256. The server re-reads it within seconds: no restart.
 Data dir: --data, else $VOCE_DATA_DIR, else web/data next to bin/. VOCE_URL from --env (default
@@ -57,6 +59,9 @@ def main():
     p.add_argument("title")
     p.add_argument("--token-stdin", action="store_true")
     sub.add_parser("revoke").add_argument("id")
+    p = sub.add_parser("watchdog")
+    p.add_argument("id")
+    p.add_argument("instance")
     sub.add_parser("list")
     a = ap.parse_args()
     path = os.path.join(a.data, "agents.json")
@@ -64,7 +69,20 @@ def main():
 
     if a.cmd == "list":
         for x in agents:
-            print(f"{x['id']}\t{x['title']}")
+            print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}")
+        return
+    if a.cmd == "watchdog":
+        x = next((x for x in agents if x["id"] == a.id), None)
+        if not x:
+            sys.exit(f"voce-agent: no agent {a.id}")
+        if a.instance == "-":
+            x.pop("watchdog", None)
+        elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", a.instance):
+            x["watchdog"] = a.instance
+        else:
+            sys.exit("voce-agent: instance: letters, digits, _ . -")
+        save(path, agents)
+        print(f"{a.id} watchdog {x.get('watchdog') or '-'}")
         return
     if a.cmd == "revoke":
         if not any(x["id"] == a.id for x in agents):
