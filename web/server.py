@@ -26,9 +26,9 @@ Under /a/<id>/:
                                  → 202 {id}; GET api/file/<name>.<ext> gives it back
     POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
     GET  api/events              Server-Sent Events to the agent's open pages: messages and their state;
-                                 and `peer` {id, busy, subs, last} for each other agent the user opens:
-                                 whether its session works, how many subagents run, the time of its newest
-                                 reply (the page's unread dot).
+                                 and `peer` {id, busy, bg, subs, wait, last} for each other agent the user
+                                 opens: whether its session works, its background work, how many subagents
+                                 work and wait, the time of its newest reply (the page's unread dot).
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
@@ -37,11 +37,12 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
-                                 for a page, also `agents` [{id, title, icon, busy, subs, last}]: those its user
+                                 for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last}]: those its user
                                  opens, this one included (the page's switcher), and `me` {name, role}
-    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
+    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?, bg?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
-                                 what), its running and just finished subagents, the models it may be
+                                 what), the background work it waits on (bg), its running (with their own bg
+                                 and wait) and just finished subagents, the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?} → the pages (event
                                  `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
@@ -50,6 +51,11 @@ Under /a/<id>/:
     POST api/model  {name}       page: switch the session to model <name>, one of the `models` its watcher
                                  posted → a {model: name} file in the inbox; at most one every MODEL_EVERY s
     POST api/model-done  {name, result, line}   reply side: how the switch went → the pages (event `model`)
+    POST api/speak  {on}         page: its person wants the replies of this agent spoken, or not (kept, per person
+                                 and agent, speak.json; on by default). api/reply and api/reply-file answer
+                                 `speak`: whether anybody wants this reply spoken, the people with the agent in
+                                 front when there are some, else anybody who opens it: voce-say skips the
+                                 synthesis when not. A message from the page carries its sender's `speak`
     POST api/trace  {ev}         the page's microphone and playback events, to the log
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
@@ -171,7 +177,7 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 # FROM=<name>: no space, quote or =.
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
-STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget")
+STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget", "bg")
 MAX_STATE = 8192
 CGNAT = ipaddress.ip_network("100.64.0.0/10")  # not is_private, not routed on the Internet either
 MAX_SAY = 4000
@@ -261,6 +267,10 @@ def state_ok(st):
         return (isinstance(st["used"], int) and isinstance(st["window"], int) and st["window"] > 0
                 and 0 <= st["used"] <= 10 * st["window"] and isinstance(st["model"], str) and len(st["model"]) <= 40
                 and st.get("busy") in (True, False, None)
+                # background work waited on: the session's count; a subagent's count, and `wait` when it is not working
+                and (st.get("bg") is None or type(st["bg"]) is int and 0 <= st["bg"] <= 999)
+                and all((s.get("bg") is None or type(s["bg"]) is int and 0 <= s["bg"] <= 999) and s.get("wait") in (True, None)
+                        for s in st.get("subs", []))
                 and (st.get("work") is None or isinstance(st["work"]["since"], int) and isinstance(st["work"]["what"], str))
                 and all(isinstance(s[k], t) for s in st.get("subs", []) for k, t in
                         (("desc", str), ("model", str), ("start", int), ("tool", str), ("last", int)))
@@ -320,6 +330,9 @@ class Hub:
         # not count as pages (a reply is pushed to the phone while nobody has this agent in front)
         self.peeks = set()
         self.told = None  # the last `peer` sent to them
+        self.present = {}  # event stream → the name of the person whose page shows this agent
+        self.speak_file = os.path.join(data, "speak.json")  # person → their replies spoken (absent: yes)
+        self.speak = json.loads(read_file(self.speak_file) or b"{}")
         self.waiting = {}  # inbox path → message id
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
@@ -339,10 +352,13 @@ class Hub:
             q.put(data)
 
     def peer(self):
-        """What a page showing another agent knows of this one: whether it works, how many of its subagents do, the
-        time of its newest reply."""
+        """What a page showing another agent knows of this one: whether it works, the background work it waits on,
+        how many of its subagents work and how many wait on theirs, the time of its newest reply."""
         st = self.state or {}
-        return {"id": self.id, "busy": bool(st.get("busy")), "subs": len(st.get("subs") or []), "last": self.last}
+        subs = [s for s in st.get("subs") or [] if isinstance(s, dict)]
+        return {"id": self.id, "busy": bool(st.get("busy")), "bg": st.get("bg") or 0,
+                "subs": sum(not s.get("wait") for s in subs), "wait": sum(bool(s.get("wait") and s.get("bg")) for s in subs),
+                "last": self.last}
 
     def _tell_peeks(self, reply=False):
         p = self.peer()
@@ -488,12 +504,13 @@ class Hub:
         with self.lock:
             return list(self.history)
 
-    def join(self):
+    def join(self, name):
         with self.lock:
             if len(self.pages) >= MAX_PAGES:
                 return None
             q = queue.Queue()
             self.pages.add(q)
+            self.present[q] = name
             if self.state:
                 q.put(f"event: agent\ndata: {json.dumps(self.state)}\n\n".encode())
             return q
@@ -501,6 +518,22 @@ class Hub:
     def leave(self, q):
         with self.lock:
             self.pages.discard(q)
+            self.present.pop(q, None)
+
+    def set_speak(self, name, on):
+        with self.lock:
+            self.speak[name] = on
+            write_atomic(self.speak_file, json.dumps(self.speak, ensure_ascii=False))
+
+    def speaks(self, name):
+        return self.speak.get(name, True)
+
+    def wanted(self, names):
+        """Whether a reply is to be spoken: by a person with this agent in front if there is one (several, on a shared
+        agent: any of them), else by any of `names`, the people who open it (they hear it when they come back)."""
+        with self.lock:
+            here = set(self.present.values())
+        return any(self.speaks(n) for n in (here or names))
 
     def _watch_inbox(self):
         """A file gone from the inbox has been handed to the session: tell the pages."""
@@ -741,7 +774,11 @@ class Handler(BaseHTTPRequestHandler):
         """Who sends this page request: the user of the page's own cookie, else of voce. Never from the request's
         body: a page cannot say it is someone else."""
         u = self.users(agent)[0]
-        return {"from": u["name"], "role": u["role"]}
+        return {"from": u["name"], "role": u["role"], "speak": self.server.agents.hub(agent["id"]).speaks(u["name"])}
+
+    def wanted(self, agent, hub):
+        """Whether a reply of this agent is to be spoken (Hub.wanted), over the people whose list has it."""
+        return hub.wanted({u["name"] for u in self.server.agents.users if agent["id"] in u["agents"]})
 
     def opens(self, agent):
         """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
@@ -879,7 +916,7 @@ class Handler(BaseHTTPRequestHandler):
             me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
                                    "state": hub.state, "entries": hub.snapshot(), "agents": agents,
-                                   "me": me and {"name": me["from"], "role": me["role"]}})
+                                   "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -966,6 +1003,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(429, "model asked a moment ago")
             log(f"{self.client_address[0]} {agent['id']} model {name} asked")
             return self.send(202, {"model": name})
+        if path == "api/speak":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            obj, err = self.body()
+            on = obj.get("on") if obj else None
+            if not isinstance(on, bool):
+                return self.fail(400, err or "on")
+            who = self.sender(agent)["from"]
+            hub.set_speak(who, on)
+            log(f"{self.client_address[0]} {agent['id']} speak {who} {int(on)}")
+            return self.send(200, {"speak": on})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -1004,7 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
             entry, pages = hub.reply(text.strip(), re_, (data, file_ext(name, data), file_label(name)))
             if not pages and self.server.push:
                 self.server.push.send(hub, agent["title"], f"📎 {entry['filename']}\n{entry['text']}".strip())
-            return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"]})
+            return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"], "speak": self.wanted(agent, hub)})
         obj, err = self.body()
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
@@ -1034,7 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
         entry, pages = hub.reply(text.strip(), re_)
         if not pages and self.server.push:  # nobody is looking: a notification on the phone
             self.server.push.send(hub, agent["title"], entry["text"])
-        return self.send(200, {"id": entry["id"], "pages": pages})
+        return self.send(200, {"id": entry["id"], "pages": pages, "speak": self.wanted(agent, hub)})
 
     def page(self, agent, hub, rest):
         name, ctype = PAGE[rest]
@@ -1068,7 +1116,7 @@ class Handler(BaseHTTPRequestHandler):
                         **({"icons": icons} if icons else {})}, "application/manifest+json")
 
     def events(self, agent, hub):
-        q = hub.join()
+        q = hub.join(self.sender(agent)["from"])
         if q is None:
             return self.fail(503, "too many pages")
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs

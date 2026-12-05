@@ -62,6 +62,13 @@ let agents = [];  // [{id, title, icon, busy, last}]: the agents this page's lin
 // others carry their name. A viewer cannot clear the session or switch its model (the server says no).
 let me = null;
 const mayAct = () => !me || me.role !== "viewer";
+// The agent's replies spoken to this person or not: the server keeps it, per person and agent (api/speak), and voce-say
+// synthesizes a reply only when somebody wants it. Off, this page plays none. «parla» leaves it as it is.
+let speakOn = true;
+function showSpeak() {
+  $("speak").setAttribute("aria-pressed", !speakOn);
+  $("speak").title = `risposte a voce: ${speakOn ? "sì" : "no"}`;
+}
 const at = (p, a = cur.id) => `/a/${a}/${p}`;
 // Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
 // api/file (a FILE line); 50 MB at most, the server's cap. Of the files, the page shows as pictures those the
@@ -437,7 +444,7 @@ async function load() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = await r.json();
     if (a !== cur.id) return;
-    if (h.me) { me = h.me; $("clear").hidden = !mayAct(); }
+    if (h.me) { me = h.me; $("clear").hidden = !mayAct(); speakOn = me.speak !== false; showSpeak(); }
     if (h.agents) showAgents(h.agents);
     if (h.state) showState(h.state);
     for (const e of h.entries) {
@@ -507,6 +514,7 @@ function connect() {
 function enqueue(id, url) {
   if (st.played.has(id)) return;
   st.played.add(id);
+  if (!speakOn) return;  // only written, for this person
   if (!st.ctx) return;  // before the first «parla» the replies are only shown; in pausa they play too:
   st.queue.push({ id, url: at(url) });  // «pausa» stops what plays then, not the answer to what was just said
   pump();
@@ -918,7 +926,7 @@ function showState(s) {
   $("model").textContent = modelName(s.model);
   $("model").classList.toggle("pick", models().length > 0 && mayAct());
   $("session").hidden = $("model").hidden = false;
-  sparks($("busy"), s.busy, (s.subs || []).length);
+  glyphs($("busy"), counts(s));
   showBudget(s.budget);
   if (pop === "state") openPop("state");
 }
@@ -945,23 +953,33 @@ function showBudget(b) {
   $("day").setAttribute("aria-label", $("day").title);
 }
 
-// An agent's state, the same glyphs everywhere (the header, the agents list, the panel): a big ✨ while the session
-// works, a smaller one with the count while its subagents do, both when both; 💤 when nothing works. Returns `el`.
-function sparks(el, busy, n) {
-  const one = (sub) => {
-    const sp = Object.assign(document.createElement("span"), { className: sub ? "spark sub" : "spark", textContent: "✨" });
-    if (sub) sp.append(Object.assign(document.createElement("b"), { textContent: n }));
+// An agent's state, the same glyphs everywhere (the header, the agents list, the panel). The session: a big ✨ while it
+// works, else a big ⏳ with the count of the background work it waits on (commands, Monitors, background agents), else
+// 💤. Its subagents, smaller: ✨ with how many work, ⏳ with how many wait on background work of their own. g: {busy,
+// bg, subs, wait}, counts. Returns `el`.
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function glyphs(el, g) {
+  const one = (glyph, cls, n) => {
+    const sp = Object.assign(document.createElement("span"), { className: cls, textContent: glyph });
+    if (n) sp.append(Object.assign(document.createElement("b"), { textContent: n }));
     return sp;
   };
-  const subs = `${n} ${n === 1 ? "subagente" : "subagenti"}`;
+  const parts = [], words = [];
+  if (g.busy) { parts.push(one("✨", "spark")); words.push("al lavoro"); }
+  else if (g.bg) { parts.push(one("⏳", "hour", g.bg)); words.push(`in attesa di ${plural(g.bg, "job", "job")} in background`); }
+  if (g.subs) { parts.push(one("✨", "spark sub", g.subs)); words.push(`${plural(g.subs, "subagente", "subagenti")} al lavoro`); }
+  if (g.wait) { parts.push(one("⏳", "hour sub", g.wait)); words.push(`${plural(g.wait, "subagente", "subagenti")} in attesa del background`); }
+  if (!parts.length) { parts.push(one("💤", "zz")); words.push("in attesa"); }
   el.className = "busy";
-  el.replaceChildren(...(busy ? [one(false)] : []), ...(n ? [one(true)] : []),
-                     ...(busy || n ? [] : [Object.assign(document.createElement("span"), { className: "zz", textContent: "💤" })]));
+  el.replaceChildren(...parts);
   el.hidden = false;
-  el.title = busy && n ? `al lavoro, e ${subs}` : busy ? "al lavoro" : n ? `${subs} al lavoro` : "in attesa";
+  el.title = words.join(", ");
   el.setAttribute("aria-label", el.title);
   return el;
 }
+// a state's counts: subagents that work, and that wait (their turn ended) on background work
+const counts = (s) => ({ busy: Boolean(s.busy), bg: s.bg || 0, subs: (s.subs || []).filter((a) => !a.wait).length,
+                         wait: (s.subs || []).filter((a) => a.wait && a.bg).length });
 
 // "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
 function ago(t) {
@@ -994,29 +1012,37 @@ const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 // (a dot in the bar's colour), its subagents (one block each, running then finished), the subscription's budget.
 function stateLines() {
   const s = sess, out = [];
-  const busy = Boolean(s.work || s.busy);
-  const first = para(busy ? [" lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`].filter(Boolean).join(" · ")
-    : " in attesa");
-  first.prepend(sparks(document.createElement("span"), busy, (s.subs || []).length));  // as the header's
+  // the session alone here, as the header's glyph; each subagent has its own below
+  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job");
+  const first = para(busy ? [" lavorando", s.work && s.work.what, s.work && `da ${ago(s.work.since)}`, bg && `${jobs} in background`]
+    .filter(Boolean).join(" · ") : bg ? ` in attesa di ${jobs} in background` : " in attesa");
+  first.prepend(glyphs(document.createElement("span"), { busy, bg }));
   out.push(first);
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
   out.push(para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
   const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
   if (subs.length || done.length) {
-    const box = document.createElement("section");
-    box.append(para(`subagenti: ${[subs.length && `${subs.length} al lavoro`,
+    const box = document.createElement("section"), c = counts(s), idle = subs.filter((a) => a.wait && !a.bg).length;
+    box.append(para(`subagenti: ${[c.subs && `${c.subs} al lavoro`, c.wait && `${c.wait} in attesa del background`,
+                                   idle && `${idle} ${idle === 1 ? "fermo" : "fermi"}`,
                                    done.length && `${done.length} ${done.length === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
-    for (const a of subs) box.append(subBlock(a.desc, `${a.model} · da ${ago(a.start)}${a.tool ? ` · ${a.tool} ${ago(a.last)} fa` : ""}`));
+    for (const a of subs) {
+      box.append(subBlock(a.desc, [a.model, `da ${ago(a.start)}`, a.tool && `${a.tool} ${ago(a.last)} fa`,
+                                   a.bg && `${plural(a.bg, "job", "job")} in background`].filter(Boolean).join(" · "),
+                          false, glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
+    }
     for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
     out.push(box);
   }
   if (s.budget) out.push(budgetBlock(s.budget));
   return out;
 }
-function subBlock(desc, what, done) {
+function subBlock(desc, what, done, glyph) {
   const d = document.createElement("div");
   d.className = done ? "sub done" : "sub";
-  d.append(para(desc, done), para(what, true));
+  const p = para(desc, done);
+  if (glyph) p.prepend(glyph, " ");
+  d.append(p, para(what, true));
   return d;
 }
 
@@ -1182,7 +1208,7 @@ function agentChoice() {
     b.className = "agent";
     if (a.icon) b.append(Object.assign(document.createElement("img"), { src: at("icon-180.png", a.id), alt: "" }));
     b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
-             sparks(document.createElement("span"), a.busy, a.subs || 0));
+             glyphs(document.createElement("span"), { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
     b.onclick = () => switchTo(a.id);
     return b;
@@ -1351,6 +1377,21 @@ function setMuted(m) {
   showMute();
   pump();
 }
+$("speak").onclick = async () => {
+  const on = !speakOn, a = cur.id;
+  const r = await fetch(at("api/speak"), { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ on }) }).catch(() => null);
+  trace(`speak ${on ? 1 : 0} ${r ? r.status : "fail"}`);
+  if (a !== cur.id) return;
+  if (r && r.ok) {
+    speakOn = on;
+    showSpeak();
+    if (!on) stopReply("speak");
+    conv(on ? "risposte a voce" : "risposte solo scritte");
+  } else if (r && r.status === 401) unauthorized();
+  else conv("voce: non cambiata, errore", true);
+};
+showSpeak();
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
 $("unattach").onclick = () => setAttached(null);
