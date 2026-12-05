@@ -129,12 +129,15 @@
   #nr.off { color: var(--dim); }
   #nr.na { color: #d9a400; }
   #nr:not(.off) .slash { display: none; }
+  #clear[hidden] { display: none; }  /* a viewer's page */
   .msg a { color: inherit; text-decoration: underline; }
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
   .msg.claude { align-self: flex-start; background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: .2rem; }
   .msg small { display: block; color: var(--dim); font-size: .75rem; margin-top: .15rem; }
+  /* someone else's message, on an agent several people talk to: their name on top */
+  .msg b.from { display: block; color: var(--dim); font-size: .8rem; margin-bottom: .1rem; }
   .msg.dim { color: var(--dim); font-style: italic; }
   .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; }
   /* a file in a bubble: a tap opens it */

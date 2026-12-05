@@ -4,13 +4,16 @@
 The phone records and plays; transcription and synthesis happen on the host, outside this server, which
 only moves files and text, with the standard library alone, Web Push aside. Each agent (a session) has its
 own page, history, inbox and audio, all under /a/<id>/. A user's token opens the agents of that user's list,
-and no other: one page can switch among them.
+and no other: one page can switch among them. A user is a person, with a name and a role (admin, publisher or
+viewer), and every message the page sends carries them: the token is the only credential.
 Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
     rnnoise.js  rnnoise/*.wasm   the page's noise filter (an AudioWorklet and its WebAssembly)
     POST api/say    {text}       page → one JSON file in the agent's inbox, which a watcher hands to its
-                                 session and then removes → 202 {id}
+                                 session and then removes → 202 {id}. This and the three below write the
+                                 sender, from its token, in the message and its history entry: from (the
+                                 user's name) and role
     POST api/audio?speech=<ms>&voiced=<ms>  (audio/wav)  page → <name>.wav and <name>.json {id, time,
                                  text: "", audio: true, speech?, voiced?} in the inbox: the watcher
                                  transcribes it, then as above → 202 {id}. speech: ms over the page's level
@@ -34,14 +37,15 @@ Under /a/<id>/:
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
                                  for a page, also `agents` [{id, title, icon, busy, last}]: those its user
-                                 opens, this one included (the page's switcher)
+                                 opens, this one included (the page's switcher), and `me` {name, role}
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
                                  what), its running and just finished subagents, the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?} → the pages (event
                                  `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
-                                 the inbox, for the watcher; at most one every CLEAR_EVERY seconds
+                                 the inbox, for the watcher; at most one every CLEAR_EVERY seconds. Not
+                                 for a viewer (403), nor api/model
     POST api/model  {name}       page: switch the session to model <name>, one of the `models` its watcher
                                  posted → a {model: name} file in the inbox; at most one every MODEL_EVERY s
     POST api/model-done  {name, result, line}   reply side: how the switch went → the pages (event `model`)
@@ -56,9 +60,10 @@ Under /a/<id>/:
                                  (bin/voce-agent icon): index.html and the manifest name them only then
 
 / redirects to the first agent. Agents and users are $VOCE_DATA/agents.json, {"agents": [{id, title}],
-"users": [{id, token_sha256, agents: [<agent id>...]}]}, written by bin/voce-agent and re-read when it
-changes; each agent's data is in $VOCE_DATA/<id>/. In a file from before users, an agent's own
-token_sha256 is a user who opens that agent alone.
+"users": [{id, token_sha256, agents: [<agent id>...], name?, role?}]}, written by bin/voce-agent and re-read
+when it changes; each agent's data is in $VOCE_DATA/<id>/. A user without a name is named by its id, one
+without a role is a publisher. In a file from before users, an agent's own token_sha256 is a user who opens
+that agent alone.
 
 Auth: the page link /a/<id>/?t=<token> carries a user's token once. If that user opens agent <id>, it becomes
 a cookie voce_<id> with Path=/a/<id>/, and, for a user who opens more than one agent, a cookie voce with
@@ -151,6 +156,11 @@ MODEL_EVERY = 10
 # typed into the session's terminal by the watcher: these characters only (claude-tgbot's MODEL_NAME)
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]_-]{0,55}")
 MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed", "bad_name")
+# A user's role, as claude-tgbot's: an admin and a publisher act, a viewer only talks (the session decides what its
+# words are worth; here it cannot clear the session or switch its model). A name goes into the watcher's lines as
+# FROM=<name>: no space, quote or =.
+ROLES = ("admin", "publisher", "viewer")
+USER_NAME = re.compile(r"[\w.-]{1,32}")
 STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget")
 MAX_STATE = 8192
 CGNAT = ipaddress.ip_network("100.64.0.0/10")  # not is_private, not routed on the Internet either
@@ -374,12 +384,13 @@ class Hub:
         write_atomic(os.path.join(self.file_dir, name), data)
         return {"file": name, "filename": filename, "size": len(data)}
 
-    def say(self, text, wav=None, kept=None, hint=None):
-        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard, `hint` for the
-        watcher next to it), or an image (data, kind) or a file (data, ext, its name) with its caption."""
+    def say(self, sender, text, wav=None, kept=None, hint=None):
+        """A message from the page, from `sender` {from, role}: its text, or a WAV to transcribe (text "" until
+        /api/heard, `hint` for the watcher next to it), or an image (data, kind) or a file (data, ext, its name)
+        with its caption."""
         mid = secrets.token_hex(4)
-        entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False}
-        msg = {"id": mid, "time": entry["time"], "text": text}
+        entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False, **sender}
+        msg = {"id": mid, "time": entry["time"], "text": text, **sender}
         if wav is not None:
             entry.update(audio=True, heard=False)
             msg.update(hint or {}, audio=True)
@@ -517,7 +528,9 @@ class Agents:
                 # a file from before users: an agent's own token opens that agent alone
                 users = data.get("users", []) + [{"id": a["id"], "token_sha256": a["token_sha256"], "agents": [a["id"]]}
                                                  for a in agents if "token_sha256" in a]
-                self.users = [{"id": u["id"], "token_sha256": u["token_sha256"], "agents": [x for x in u["agents"] if x in ids]}
+                self.users = [{"id": u["id"], "token_sha256": u["token_sha256"], "agents": [x for x in u["agents"] if x in ids],
+                               "name": u["name"] if isinstance(u.get("name"), str) and USER_NAME.fullmatch(u["name"]) else u["id"],
+                               "role": u["role"] if u.get("role") in ROLES else "publisher"}
                               for u in users if isinstance(u["token_sha256"], str)
                               and re.fullmatch(r"[0-9a-f]{64}", u["token_sha256"]) and isinstance(u["agents"], list)]
                 self.list, self.stamp = agents, stamp
@@ -712,6 +725,12 @@ class Handler(BaseHTTPRequestHandler):
     def cookie_ok(self, agent):
         return bool(self.users(agent))
 
+    def sender(self, agent):
+        """Who sends this page request: the user of the page's own cookie, else of voce. Never from the request's
+        body: a page cannot say it is someone else."""
+        u = self.users(agent)[0]
+        return {"from": u["name"], "role": u["role"]}
+
     def opens(self, agent):
         """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
         the agents its event stream peeks at. A user of one agent gets that one alone."""
@@ -832,8 +851,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(401, "token")
             hubs = [(a, self.server.agents.hub(a["id"])) for a in self.opens(agent)]  # none for the reply side
             agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer()} for a, h in hubs]
+            me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
-                                   "state": hub.state, "entries": hub.snapshot(), "agents": agents})
+                                   "state": hub.state, "entries": hub.snapshot(), "agents": agents,
+                                   "me": me and {"name": me["from"], "role": me["role"]}})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -856,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
             text = obj.get("text") if obj else None
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_SAY:
                 return self.fail(400, err or "text")
-            entry = hub.say(tidy(text))
+            entry = hub.say(self.sender(agent), tidy(text))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/audio":
             if not self.cookie_ok(agent):
@@ -867,7 +888,7 @@ class Handler(BaseHTTPRequestHandler):
             # how much of it the page heard as speech: the watcher drops whisper's stock phrases made up on noise
             q = parse_qs(urlsplit(self.path).query)
             hint = {k: int(q[k][0]) for k in ("speech", "voiced") if re.fullmatch(r"\d{1,6}", q.get(k, [""])[0])}
-            entry = hub.say("", wav, hint=hint)
+            entry = hub.say(self.sender(agent), "", wav, hint=hint)
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path in ("api/image", "api/file"):
             if not self.cookie_ok(agent):
@@ -882,9 +903,9 @@ class Handler(BaseHTTPRequestHandler):
             kind = image_kind(data)
             if path == "api/file":
                 name = q.get("name", [""])[0]
-                entry = hub.say(text, kept=(data, file_ext(name, data), file_label(name)))
+                entry = hub.say(self.sender(agent), text, kept=(data, file_ext(name, data), file_label(name)))
             elif kind:
-                entry = hub.say(text, kept=(data, kind))
+                entry = hub.say(self.sender(agent), text, kept=(data, kind))
             else:
                 return self.fail(400, "jpeg, png, gif, webp or heic only")
             return self.send(202, {"id": entry["id"], "entry": entry})
@@ -900,6 +921,8 @@ class Handler(BaseHTTPRequestHandler):
             hub.subscribe(sub)
             log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname}")
             return self.send(200, {"push": True})
+        if path in ("api/clear", "api/model") and self.cookie_ok(agent) and self.sender(agent)["role"] == "viewer":
+            return self.fail(403, "a viewer")
         if path == "api/clear":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")

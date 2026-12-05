@@ -58,6 +58,10 @@ const $ = (id) => document.getElementById(id);
 const home = location.pathname.split("/")[2];
 let cur = { id: home, title: $("title").textContent, icon: Boolean($("avatar")) };
 let agents = [];  // [{id, title, icon, busy, last}]: the agents this page's link opens, from api/history
+// Who this page is, {name, role}, from api/history: on an agent that several people talk to, the bubbles of the
+// others carry their name. A viewer cannot clear the session or switch its model (the server says no).
+let me = null;
+const mayAct = () => !me || me.role !== "viewer";
 const at = (p, a = cur.id) => `/a/${a}/${p}`;
 // Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
 // api/file (a FILE line); 50 MB at most, the server's cap. Of the files, the page shows as pictures those the
@@ -197,6 +201,9 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
+    if (e.who === "user" && e.from && me && e.from !== me.name) {
+      el.append(Object.assign(document.createElement("b"), { className: "from", textContent: e.from }));
+    }
     const pic = e.image ? at(`api/image/${e.image}`) : e.file && PICTURE.test(e.file) ? at(`api/file/${e.file}`) : null;
     if (pic) {
       const img = document.createElement("img");
@@ -370,6 +377,7 @@ async function load() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = await r.json();
     if (a !== cur.id) return;
+    if (h.me) { me = h.me; $("clear").hidden = !mayAct(); }
     if (h.agents) showAgents(h.agents);
     if (h.state) showState(h.state);
     for (const e of h.entries) {
@@ -847,7 +855,7 @@ function showState(s) {
   $("ctx").title = `contesto ${ktok(s.used)} token`;
   $("pct").textContent = ktok(s.used);
   $("model").textContent = modelName(s.model);
-  $("model").classList.toggle("pick", models().length > 0);
+  $("model").classList.toggle("pick", models().length > 0 && mayAct());
   $("session").hidden = $("model").hidden = false;
   $("gear").hidden = !s.busy;
   showBudget(s.budget);
@@ -1162,7 +1170,7 @@ document.addEventListener("touchmove", (ev) => {
 }, { passive: false });
 
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
-$("model").onclick = () => { if (models().length) togglePop("models"); };
+$("model").onclick = () => { if (models().length && mayAct()) togglePop("models"); };
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
   if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread")) closePop();
