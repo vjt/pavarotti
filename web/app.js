@@ -955,7 +955,11 @@ $("clear").onclick = async () => {
   else conv("clear non chiesto: errore", true);
 };
 
-$("toggle").onclick = () => setOn(!st.on);
+// «parla» means talk: a «muto» kept from before is lifted with it
+$("toggle").onclick = () => {
+  if (!st.on && st.muted) setMuted(false);
+  setOn(!st.on);
+};
 // «filtro»: RNNoise on or off, kept by this browser (in the field, the same place heard both ways)
 try { st.nr = localStorage.getItem("voce-nr") !== "0"; } catch { /* no storage: on */ }
 showNr();
@@ -976,8 +980,9 @@ function showMute() {
 try { st.muted = localStorage.getItem("voce-mute") === "1"; } catch { /* no storage: not muted */ }
 if (st.muted) trace("mute 1 kept");
 showMute();
-$("mute").onclick = () => {
-  st.muted = !st.muted;
+$("mute").onclick = () => setMuted(!st.muted);
+function setMuted(m) {
+  st.muted = m;
   try { localStorage.setItem("voce-mute", st.muted ? "1" : "0"); } catch { /* for this page only */ }
   trace(`mute ${st.muted ? 1 : 0}`);
   // as «pausa»: muting ends the sentence being said and sends it, it does not throw it away
@@ -988,7 +993,7 @@ $("mute").onclick = () => {
   st.floor = null;
   showMute();
   pump();
-};
+}
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
 $("unattach").onclick = () => setAttached(null);
