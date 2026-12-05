@@ -9,8 +9,10 @@
 #   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
 #                                    (the remote when it answers, here otherwise), the same MSG line,
 #                                    `voce-say --heard` puts the words on the page, both files removed.
-#                                    Nothing understood (empty, or whisper's stock phrases for noise and
-#                                    silence: NOISE below) = heard "" and NO MSG line.
+#                                    Nothing understood (empty, or one of whisper's stock phrases for noise
+#                                    and silence, NOISE below, without a short clear phrase heard by the
+#                                    page) = heard "" and NO MSG line. Optional speech, voiced: ms the page
+#                                    heard over its level gate, and as voice by RNNoise.
 #   {id, time, text, image: "<name>"} an image, <name> in <agent>/images/ where it stays (only the .json is
 #                                    removed): ONE line `IMG <id> <absolute path> "<caption as a JSON string>"`,
 #                                    the caption "" when none was typed. The session reads it (Read) from that
@@ -67,8 +69,15 @@ LAST_MODEL=0
 MODEL_EVERY=10
 MODEL_RE='^[A-Za-z0-9][]A-Za-z0-9._[-]{0,55}$'  # claude-tgbot's MODEL_NAME: it is typed into a terminal
 SAY=("$PAV/bin/voce-say" --agent "$AGENT" ${VOCE_ENV:+--env "$VOCE_ENV"})
-# whisper on noise or silence, measured: "Grazie." Lower case, punctuation gone, the whole transcript.
-NOISE='^(grazie|grazie a tutti|grazie per la visione|buona visione|sottotitoli .*|.*amara\.org.*|.*qtss.*)$'
+# Whisper's stock phrases, made up on noise and silence (measured: «Grazie.», «Thank you.», «Bye.», «Shh.»,
+# «Alla prossima.»): the whole transcript, lower case, punctuation gone. One of them reaches the session only
+# when the page heard a short clear phrase: RNNoise's voiced time, when the page had it, at least VOICED_MIN ms,
+# else the time over its level gate at least SPEECH_MIN, and at most PHANTOM_MAX either way (a long capture that
+# comes out as one stock phrase is noise). Without either, an older page: dropped. Measured: piper's «Grazie.»
+# through the page, 300-780 ms voiced and 341-981 over the gate (car and quiet room); whisper's phantoms on
+# noise, 279-427 ms over the gate, and 7523 on a 30 s capture in a car.
+NOISE='^(grazie|grazie mille|grazie a tutti|grazie per la visione|buona visione|alla prossima|ciao|ciao a tutti|sottotitoli .*|.*amara\.org.*|.*qtss.*|thank you|thank you very much|thanks for watching|thank you for watching|bye|bye bye|okay|ok|oh|huh|hmm|shh|so|you|come on)$'
+VOICED_MIN=150 SPEECH_MIN=300 PHANTOM_MAX=1500
 
 if [[ ! $AGENT =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
   echo "VOCE-WATCH-ERROR bad agent id $AGENT"
@@ -118,10 +127,16 @@ audio_msg() {
     return
   fi
   rm -f -- "$err"
-  # whisper marks non-speech as [BLANK_AUDIO] and the like; segments come one per line
-  text=$(jq -Rrs 'gsub("\\[[^\\]]*\\]"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")' <<<"$raw")
-  noise=$(jq -Rr --arg re "$NOISE" 'ascii_downcase | gsub("[.,;:!?]"; "") | test($re)' <<<"$text")
-  [[ $noise == true ]] && text=
+  # whisper marks non-speech as [BLANK_AUDIO], (music), *thud* and the like; segments come one per line
+  text=$(jq -Rrs 'gsub("\\[[^\\]]*\\]|\\([^)]*\\)|\\*[^*]*\\*"; " ") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")' <<<"$raw")
+  # noise: true (a stock phrase, dropped), kept (one, but the page heard a short clear phrase), false
+  noise=$(jq -r --arg t "$text" --arg re "$NOISE" --argjson vmin "$VOICED_MIN" --argjson smin "$SPEECH_MIN" \
+    --argjson max "$PHANTOM_MAX" '(if (.voiced | type) == "number" then [.voiced, $vmin]
+      elif (.speech | type) == "number" then [.speech, $smin] else null end) as $s
+    | (if ($t | ascii_downcase | gsub("[.,;:!?]"; "") | test($re) | not) then "false"
+       elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
+    | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
+  [[ $noise == true* ]] && text=
   [[ -n $text ]] && jq -nr --arg id "$id" --arg t "$text" '"MSG \($id) \($t | tojson)"'
   heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || echo "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
   rm -f -- "$f" "$wav"
