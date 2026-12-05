@@ -251,7 +251,7 @@ async function load() {
     if (r.status === 401) return unauthorized();
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = await r.json();
-    if (h.state) session(h.state);
+    if (h.state) showState(h.state);
     for (const e of h.entries) {
       upsert(e);
       if (e.voice) st.loaded ? enqueue(e.id, e.voice) : st.played.add(e.id);
@@ -275,7 +275,8 @@ function connect() {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") conv("risposta");
   });
-  es.addEventListener("agent", (ev) => session(JSON.parse(ev.data)));
+  es.addEventListener("agent", (ev) => showState(JSON.parse(ev.data)));
+  es.addEventListener("model", (ev) => modelDone(JSON.parse(ev.data)));
   es.addEventListener("voice", (ev) => {
     const v = JSON.parse(ev.data);
     const m = msgs.get(v.id);
@@ -628,7 +629,7 @@ function setOn(on, why = "tap") {
 
 // ---- wiring
 
-// ---- the session: context fill, model, busy; and clearing it
+// ---- the session: context fill, model, busy, subagents; switching its model; clearing it
 
 // "claude-opus-5-5" → "Opus 5.5"
 function modelName(id) {
@@ -638,7 +639,11 @@ function modelName(id) {
 
 const CTX_FULL = 40;  // % of the window: the session is cleared at 35, so a bar of the whole window looks empty
 
-function session(s) {
+let sess = null;  // the last state from the watcher
+const models = () => (sess && Array.isArray(sess.models) ? sess.models : []);  // none from an older watcher
+
+function showState(s) {
+  sess = s;
   const pct = (100 * s.used) / s.window;
   const bar = $("ctxbar");
   bar.style.width = `${Math.min(100, (100 * pct) / CTX_FULL)}%`;  // full at CTX_FULL, past the red line
@@ -647,9 +652,92 @@ function session(s) {
   $("ctx").title = `contesto ${pct.toFixed(1)}% di ${Math.round(s.window / 1000)}k`;
   $("pct").textContent = `${Math.round(pct)}%`;
   $("model").textContent = modelName(s.model);
-  $("session").hidden = false;
+  $("model").classList.toggle("pick", models().length > 0);
+  $("session").hidden = $("model").hidden = false;
   $("gear").hidden = !s.busy;
+  if (pop === "state") openPop("state");
 }
+
+// "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
+function ago(t) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+function para(text, dim) {
+  const p = document.createElement("p");
+  p.textContent = text;
+  if (dim) p.className = "dim";
+  return p;
+}
+
+// #pop, under the header: the session's state (a tap on the bar), or the models to switch it to (a tap on the
+// model's name, when its agent has a list). A tap anywhere else closes it. Open on the state, it follows the
+// clock and every new state.
+let pop = null, popTick = null;
+function openPop(kind) {
+  pop = kind;
+  $("pop").replaceChildren(...(kind === "state" ? stateLines() : modelChoice()));
+  $("pop").hidden = false;
+  clearInterval(popTick);
+  if (kind === "state") popTick = setInterval(() => openPop("state"), 1000);
+}
+function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
+const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
+
+function stateLines() {
+  const s = sess, out = [];
+  out.push(para(s.work ? `al lavoro da ${ago(s.work.since)}` : s.busy ? "al lavoro" : "in attesa"));
+  if (s.work && s.work.what) out.push(para(s.work.what, true));
+  out.push(para(`contesto ${((100 * s.used) / s.window).toFixed(1)}% di ${Math.round(s.window / 1000)}k · ${modelName(s.model)}`));
+  const subs = s.subs || [];
+  if (subs.length) out.push(para(subs.length === 1 ? "1 subagente:" : `${subs.length} subagenti:`));
+  for (const a of subs) {
+    out.push(para(a.desc));
+    out.push(para(`${a.model} · da ${ago(a.start)}${a.tool ? ` · ${a.tool} ${ago(a.last)} fa` : ""}`, true));
+  }
+  for (const a of (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600)) out.push(para(`${a.desc} · finito ${ago(a.at)} fa`, true));
+  return out;
+}
+
+function modelChoice() {
+  return [para(`ultima risposta: ${modelName(sess.model)}`, true), ...models().map((name) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.onclick = () => setModel(name);
+    return b;
+  })];
+}
+
+// The watcher types `/model <name>` into the session's terminal, only when the session is idle with nothing typed,
+// and answers with an event `model`. The header's model is the last reply's: it changes with the next one.
+async function setModel(name) {
+  closePop();
+  const r = await fetch("api/model", { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify({ name }) }).catch(() => null);
+  trace(`model ${name} ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) conv(`modello ${name} chiesto`);
+  else if (r && r.status === 429) conv("modello: già chiesto un momento fa", true);
+  else if (r && r.status === 401) unauthorized();
+  else conv("modello non chiesto: errore", true);
+}
+const MODEL_SAYS = {
+  busy: "la sessione lavora: riprova quando è in attesa", no_agent: "sessione non trovata nel terminale",
+  no_box: "nella sessione c'è un dialogo aperto", typing: "nella casella della sessione c'è del testo: non lo tocco",
+  bad_name: "non è nella lista",
+};
+function modelDone(m) {
+  trace(`model ${m.name} ${m.result}`);
+  if (m.result === "done") conv(`modello: ${m.line.replace(/^Set model to /, "").replace(/ and saved as .*$/, "")}`);
+  else if (m.result === "sent") conv(`modello: /model ${m.name} scritto, nessuna risposta`, true);
+  else if (m.result === "failed") conv(`modello: non riesco a scriverlo (${m.line})`, true);
+  else conv(`modello ${m.name}: ${MODEL_SAYS[m.result] || m.result}`, true);
+}
+
+$("session").onclick = () => togglePop("state");
+$("model").onclick = () => { if (models().length) togglePop("models"); };
+// pointerdown, not click: iOS sends no click to the document from a tap on plain text
+document.addEventListener("pointerdown", (ev) => { if (pop && !ev.target.closest("#pop, #session, #model")) closePop(); });
 
 $("clear").onclick = async () => {
   const title = document.querySelector("h1").textContent;

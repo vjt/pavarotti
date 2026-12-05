@@ -36,16 +36,26 @@
   /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
      keyboard: there it is only an empty strip between the box and the keyboard */
   body:has(#text:focus) { padding-bottom: .5rem; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 auto; }
   #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
   /* a line of its own under the title row: an error is read whole, never cut by the bar */
   #status { order: 1; flex: 1 0 100%; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
   #gear { display: inline-block; font-size: 1.7rem; line-height: 1; color: var(--dim); animation: spin 2s linear infinite; }
-  #gear[hidden], #session[hidden] { display: none; }
+  #gear[hidden], #session[hidden], #model[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
+  #model { color: var(--dim); white-space: nowrap; }
+  #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
+  /* the bar and the model look as before, as text; a tap on them opens #pop */
+  header button.bare { border: 0; padding: 0; background: none; }
+  #pop { position: absolute; z-index: 2; top: 100%; right: .5rem; width: max-content; max-width: min(24rem, calc(100% - 1rem));
+         padding: .4rem .7rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--it); font-size: .85rem;
+         box-shadow: 0 .3rem 1rem #0004; }
+  #pop p { margin: .2rem 0; overflow-wrap: anywhere; }
+  #pop p.dim { color: var(--dim); margin-top: 0; }
+  #pop button { margin: .25rem .4rem .25rem 0; font-size: .9rem; padding: .25rem .7rem; }
   #ctx { width: 3.2rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
   #ctxbar { display: block; height: 100%; width: 0; background: var(--on); }  /* a span: inline ignores width and height */
   #ctxbar.warn { background: #d9a400; }
@@ -89,9 +99,11 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
-  <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="pct"></span><span id="model"></span></span>
-  <button id="notify" type="button" hidden>notifiche</button><button id="clear" type="button">azzera</button></header>
+<header>{{avatar}}<h1>{{title}}</h1><span id="status">…</span><button id="session" class="bare" type="button" hidden
+    aria-label="stato"><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span><span id="ctx"><span id="ctxbar"></span></span><span
+    id="pct"></span></button><button id="model" class="bare" type="button" hidden></button>
+  <button id="notify" type="button" hidden>notifiche</button><button id="clear" type="button">azzera</button>
+  <div id="pop" hidden></div></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>

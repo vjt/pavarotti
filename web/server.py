@@ -23,10 +23,15 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own
-    POST api/state  {used, window, model, busy}   reply side: the session's context fill, model, and
-                                 whether it is working → the pages (event `agent`, and on connect)
+    POST api/state  {used, window, model, busy, work?, subs?, done?, models?}   reply side: the session's
+                                 context fill, model, whether it is working (and since when, at what), its
+                                 running and just finished subagents, the models it may be switched to →
+                                 the pages (event `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
+    POST api/model  {name}       page: switch the session to model <name>, one of the `models` its watcher
+                                 posted → a {model: name} file in the inbox; at most one every MODEL_EVERY s
+    POST api/model-done  {name, result, line}   reply side: how the switch went → the pages (event `model`)
     POST api/trace  {ev}         the page's microphone and playback events, to the log
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
@@ -109,6 +114,12 @@ ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
 CLEAR_EVERY = 60
+MODEL_EVERY = 10
+# typed into the session's terminal by the watcher: these characters only (claude-tgbot's MODEL_NAME)
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\[\]_-]{0,55}")
+MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed", "bad_name")
+STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models")
+MAX_STATE = 8192
 MAX_SAY = 4000
 MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
@@ -160,6 +171,25 @@ def subscription(obj):
     return sub if ok else None
 
 
+def state_ok(st):
+    """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
+    used, window, model, busy."""
+    try:
+        return (isinstance(st["used"], int) and isinstance(st["window"], int) and st["window"] > 0
+                and 0 <= st["used"] <= 10 * st["window"] and isinstance(st["model"], str) and len(st["model"]) <= 40
+                and st.get("busy") in (True, False, None)
+                and (st.get("work") is None or isinstance(st["work"]["since"], int) and isinstance(st["work"]["what"], str))
+                and all(isinstance(s[k], t) for s in st.get("subs", []) for k, t in
+                        (("desc", str), ("model", str), ("start", int), ("tool", str), ("last", int)))
+                and all(isinstance(s["desc"], str) and isinstance(s["at"], int) for s in st.get("done", []))
+                and all(isinstance(st.get(k, []), list) for k in ("subs", "done", "models"))
+                and len(st.get("models", [])) <= 8
+                and all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in st.get("models", []))
+                and len(json.dumps(st)) <= MAX_STATE)
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def read_file(path):
     try:
         with open(path, "rb") as f:
@@ -190,9 +220,8 @@ class Hub:
         self.lock = threading.Lock()
         self.pages = set()
         self.waiting = {}  # inbox path → message id
-        self.woke = None   # time.monotonic() of the last wake file
-        self.cleared = None  # and of the last clear file
-        self.state = None  # the session's context fill, model and busy flag, from the watcher
+        self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
+        self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
         self.push_file = os.path.join(data, "push.json")
         self.subs = json.loads(read_file(self.push_file) or b"[]")
         try:
@@ -268,20 +297,21 @@ class Hub:
                     return len(self.pages)
         return None
 
-    def wake(self):
+    def mark(self, kind, every, value=True):
+        """A {<kind>: value, time} file in the inbox, for the watcher; False if the last one is younger
+        than `every` seconds."""
         with self.lock:
-            if self.woke is not None and time.monotonic() - self.woke < WAKE_EVERY:
-                return
-            self.woke = time.monotonic()
-            write_atomic(self._name("wake.json"), json.dumps({"wake": True, "time": now()}))
-
-    def clear(self):
-        with self.lock:
-            if self.cleared is not None and time.monotonic() - self.cleared < CLEAR_EVERY:
+            last = self.marks.get(kind)
+            if last is not None and time.monotonic() - last < every:
                 return False
-            self.cleared = time.monotonic()
-            write_atomic(self._name("clear.json"), json.dumps({"clear": True, "time": now()}))
+            self.marks[kind] = time.monotonic()
+            write_atomic(self._name(f"{kind}.json"), json.dumps({kind: value, "time": now()}))
             return True
+
+    def model_done(self, result):
+        with self.lock:
+            self._broadcast("model", result)
+            return len(self.pages)
 
     def set_state(self, state):
         with self.lock:
@@ -708,10 +738,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/clear":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            if not hub.clear():
+            if not hub.mark("clear", CLEAR_EVERY):
                 return self.fail(429, "cleared less than a minute ago")
             log(f"{self.client_address[0]} {agent['id']} clear asked")
             return self.send(202, {"clear": True})
+        if path == "api/model":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            obj, err = self.body()
+            name = obj.get("name") if obj else None
+            if not name or name not in ((hub.state or {}).get("models") or []):  # none from an older watcher
+                return self.fail(400, err or "name: not one of the session's models")
+            if not hub.mark("model", MODEL_EVERY, name):
+                return self.fail(429, "model asked a moment ago")
+            log(f"{self.client_address[0]} {agent['id']} model {name} asked")
+            return self.send(202, {"model": name})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -724,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
         m = VOICE_PATH.fullmatch(path)
-        if not (m or path in ("api/reply", "api/heard", "api/state")):
+        if not (m or path in ("api/reply", "api/heard", "api/state", "api/model-done")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -741,12 +782,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"id": m[1], "pages": pages})
         obj, err = self.body()
         if path == "api/state":
-            st = {k: obj.get(k) for k in ("used", "window", "model", "busy")} if obj else {}
-            if not (isinstance(st.get("used"), int) and isinstance(st.get("window"), int) and st["window"] > 0
-                    and 0 <= st["used"] <= 10 * st["window"] and isinstance(st.get("model"), str)
-                    and len(st["model"]) <= 40 and st.get("busy") in (True, False, None)):
-                return self.fail(400, err or "used, window, model, busy")
+            st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
+            if not state_ok(st):
+                return self.fail(400, err or "used, window, model, busy; work, subs, done, models")
             return self.send(200, {"pages": hub.set_state(st)})
+        if path == "api/model-done":
+            res = {k: obj.get(k) for k in ("name", "result", "line")} if obj else {}
+            if not (isinstance(res.get("name"), str) and len(res["name"]) <= 64 and res.get("result") in MODEL_RESULTS
+                    and isinstance(res.get("line"), str) and len(res["line"]) <= 300):
+                return self.fail(400, err or "name, result, line")
+            log(f"{self.client_address[0]} {agent['id']} model {res['name']} {res['result']}")
+            return self.send(200, {"pages": hub.model_done(res)})
         if path == "api/heard":
             mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
             if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:
@@ -798,7 +844,7 @@ class Handler(BaseHTTPRequestHandler):
         q = hub.join()
         if q is None:
             return self.fail(503, "too many pages")
-        hub.wake()
+        hub.mark("wake", WAKE_EVERY)
         self.close_connection = True
         t0 = time.monotonic()
         # A phone gone off the network sends no close: with this the kernel gives up on the stream 30 s after a
