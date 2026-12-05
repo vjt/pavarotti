@@ -13,6 +13,7 @@
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
     voce-say --no-voice < text       the text only
+    voce-say --state < json          the watcher: {used, window, model, busy} of the session → the page
     --agent <id>                     the agent (session) whose page this is: default $VOCE_AGENT, else
                                      claude
 
@@ -24,6 +25,7 @@ VOCE_URL (the page's https address, its CA trusted by the system), VOCE_REPLY_TO
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,7 +74,8 @@ def voice(env, rid, text):
     """bin/tts (the remote when it answers), then a WAV for the page: every browser decodes WAV."""
     with tempfile.TemporaryDirectory() as d:
         t0 = time.monotonic()
-        p = subprocess.run([os.path.join(PAV, "bin", "tts"), os.path.join(d, "r.ogg")], input=text.encode(),
+        spoken = re.sub(r"https?://\S+", "link", text)  # the page shows the address; nobody wants it read out
+        p = subprocess.run([os.path.join(PAV, "bin", "tts"), os.path.join(d, "r.ogg")], input=spoken.encode(),
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
         ms = int((time.monotonic() - t0) * 1000)
         where = next((w.split(": ", 1)[1] for w in p.stderr.decode(errors="replace").splitlines()
@@ -98,6 +101,7 @@ def main():
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
+    ap.add_argument("--state", action="store_true", help="the session's state, JSON on stdin")
     a = ap.parse_args()
     env = load_env(a.env)
     env["agent"] = a.agent
@@ -112,6 +116,10 @@ def main():
         return
 
     text = sys.stdin.read().strip()
+    if a.state:
+        r = call(env, "POST", "state", json.loads(text))
+        print(f"state pages={r['pages']}")
+        return
     if a.heard:
         r = call(env, "POST", "heard", {"id": a.heard, "text": text})
         print(f"heard id={r['id']} pages={r['pages']}")
