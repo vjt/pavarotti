@@ -26,9 +26,8 @@ const MAX_MS = 30000;        // an utterance is cut here
 const MIN_SPEECH_MS = 250;   // less time over than this: a noise, dropped
 // While a reply plays: its own voice, after the phone's echo cancellation, measured at -87..-40 dB per frame
 // (peaks of 5 s level lines during 18 replies); speech close to the phone -25..-8. In doubt, the reply goes on.
-const PLAY_MIN_DB = -30;     // speech over a reply: over this level ...
-const PLAY_OVER_DB = 10;     // ... and this far over the reply's echo, the loudest frame of its first second
-const PLAY_GRACE_MS = 1000;  // that first second: the echo is measured, nothing stops the reply
+// A fixed gate: one measured on the reply's first second took a voice there for echo, and nothing stopped it.
+const PLAY_MIN_DB = -30;     // speech over a reply: over this level
 const BARGE_MS = 450;        // that much speech over the gate, with no gap of BARGE_GAP_MS, stops the reply
 const BARGE_GAP_MS = 250;
 const AFTER_PLAY_MS = 600;   // the stricter gate stays this long after a reply
@@ -49,7 +48,6 @@ const st = {
   playing: null,    // its AudioBufferSourceNode
   playN: 0,         // the current playback: a late end of an older one (after «pausa») changes nothing
   playId: null,     // the reply it plays
-  playT0: 0,        // performance.now() when it was asked for, then when it started
   playAt: 0,        // ctx.currentTime when it started
   playPeak: -100,   // loudest frame while it played, outside an utterance: for tuning
   barged: false,    // it was stopped by someone talking
@@ -63,7 +61,7 @@ const st = {
   bad: false,
   loaded: false,    // history shown once: later loads (reconnections) play what they bring
   // detector
-  floor: null, echo: null, pre: [], preMs: 0, overMs: 0, utt: null,
+  floor: null, pre: [], preMs: 0, overMs: 0, utt: null,
   frames: 0, peak: -100,  // since the last level line
 };
 const msgs = new Map();  // id → {e, el, state}
@@ -315,7 +313,6 @@ async function pump() {
   const { id, url } = st.queue.shift();
   const t0 = performance.now(), me = ++st.playN;
   st.playId = id;
-  st.playT0 = t0;
   st.playPeak = -100;
   let done = false, guard = 0;
   const finish = (how) => {
@@ -349,8 +346,6 @@ async function pump() {
     st.playing = src;
     trace(`play start s=${buf.duration.toFixed(1)} fetch=${Math.round(performance.now() - t0)} ctx=${st.ctx.state} mic=${micState()}`);
     src.start();
-    st.playT0 = performance.now();
-    st.echo = null;
     st.playAt = st.ctx.currentTime;
   } catch (err) {
     trace(`play error ${err.name || ""} ${err.message || ""}`);
@@ -363,7 +358,7 @@ async function pump() {
 // text stays, marked. The utterance goes on as an ordinary one.
 function bargeIn(db, u) {
   trace(`barge-in at s=${(st.ctx.currentTime - st.playAt).toFixed(1)} db=${db.toFixed(0)} ` +
-        `speech=${Math.round(u.speech)} echo=${st.echo === null ? "-" : st.echo.toFixed(0)} peak=${st.playPeak.toFixed(0)}`);
+        `speech=${Math.round(u.speech)} peak=${st.playPeak.toFixed(0)}`);
   st.barged = true;
   st.queue = [];
   const m = msgs.get(st.playId);
@@ -395,15 +390,9 @@ function frame(x, rate) {
   const strict = st.speaking || now < st.strictUntil;
   let over;
   if (strict) {  // a reply plays, or just did: its own echo must not count
-    if (st.speaking && now - st.playT0 < PLAY_GRACE_MS) {
-      st.echo = Math.max(st.echo === null ? -100 : st.echo, db);
-      over = false;
-    } else {
-      over = db > Math.max(st.echo === null ? -100 : st.echo + PLAY_OVER_DB, PLAY_MIN_DB);
-    }
+    over = db > PLAY_MIN_DB;
     if (!st.utt && st.speaking) st.playPeak = Math.max(st.playPeak, db);
   } else {
-    st.echo = null;
     over = db > Math.max(st.floor + OVER_DB, MIN_DB);
   }
   if (!st.utt) {
@@ -416,7 +405,7 @@ function frame(x, rate) {
       st.utt = { chunks: st.pre, ms: st.preMs, speech: st.overMs, under: 0, t0: now, barge: st.speaking };
       st.pre = []; st.preMs = 0; st.overMs = 0;
       trace(`utt start floor=${st.floor.toFixed(0)} db=${db.toFixed(0)}` +
-            (strict ? ` strict echo=${st.echo === null ? "-" : st.echo.toFixed(0)} play=${st.speaking ? 1 : 0}` : ""));
+            (strict ? ` strict play=${st.speaking ? 1 : 0}` : ""));
       render();
     }
     return;
@@ -431,7 +420,7 @@ function frame(x, rate) {
   }
   if (u.barge) {  // over a reply: speech, steady, or nothing
     if (u.under >= BARGE_GAP_MS) {
-      trace(`barge drop speech=${Math.round(u.speech)} db=${db.toFixed(0)} echo=${st.echo === null ? "-" : st.echo.toFixed(0)}`);
+      trace(`barge drop speech=${Math.round(u.speech)} db=${db.toFixed(0)}`);
       st.utt = null;
       return render();
     }
@@ -545,7 +534,7 @@ function closeMic() {
 
 setInterval(() => {
   if (!st.on) return;
-  trace(`lvl floor=${st.floor === null ? "-" : st.floor.toFixed(0)} echo=${st.echo === null ? "-" : st.echo.toFixed(0)} peak=${st.peak.toFixed(0)} ` +
+  trace(`lvl floor=${st.floor === null ? "-" : st.floor.toFixed(0)} peak=${st.peak.toFixed(0)} ` +
         `frames=${st.frames} ctx=${st.ctx ? st.ctx.state : "-"} mic=${micState()} play=${st.speaking ? 1 : 0}`);
   if (st.stream && !st.frames) conv("il microfono non manda niente: pausa e parla", true);
   st.silent = st.stream && st.frames && st.peak <= -99 && !st.speaking ? st.silent + 1 : 0;
