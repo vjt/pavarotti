@@ -585,13 +585,16 @@ function modelName(id) {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id.replace(/^claude-/, "");
 }
 
+const CTX_FULL = 40;  // % of the window: the session is cleared at 35, so a bar of the whole window looks empty
+
 function session(s) {
   const pct = (100 * s.used) / s.window;
   const bar = $("ctxbar");
-  bar.style.width = `${Math.min(100, pct)}%`;
+  bar.style.width = `${Math.min(100, (100 * pct) / CTX_FULL)}%`;  // full at CTX_FULL, past the red line
   bar.classList.toggle("warn", pct >= 25 && pct <= 35);
   bar.classList.toggle("full", pct > 35);
   $("ctx").title = `contesto ${pct.toFixed(1)}% di ${Math.round(s.window / 1000)}k`;
+  $("pct").textContent = `${Math.round(pct)}%`;
   $("model").textContent = modelName(s.model);
   $("session").hidden = false;
   $("gear").hidden = !s.busy;

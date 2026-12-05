@@ -24,19 +24,20 @@
   body {
     background: var(--bg); color: var(--fg); font: 17px/1.4 system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; max-width: 42rem; margin: 0 auto;
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    /* the status bar's room plus a margin on top; the home indicator's room already is one below */
+    padding: calc(env(safe-area-inset-top) + .5rem) 0 max(.5rem, calc(env(safe-area-inset-bottom) - .5rem));
   }
-  header { display: flex; align-items: center; gap: .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 1.1rem; margin: 0; }
-  #status { color: var(--dim); font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 auto; }
+  /* a line of its own under the title row: an error is read whole, never cut by the bar */
+  #status { order: 1; flex: 1 0 100%; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
-  #status { flex: 1 1 auto; min-width: 0; }
   #gear { display: inline-block; color: var(--dim); animation: spin 2s linear infinite; }
   #gear[hidden], #session[hidden] { display: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #session { display: flex; align-items: center; gap: .4rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
   #ctx { width: 3.2rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
-  #ctxbar { height: 100%; width: 0; background: var(--on); }
+  #ctxbar { display: block; height: 100%; width: 0; background: var(--on); }  /* a span: inline ignores width and height */
   #ctxbar.warn { background: #d9a400; }
   #ctxbar.full { background: var(--bad); }
   #clear { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
@@ -50,7 +51,7 @@
   .msg.dim { color: var(--dim); font-style: italic; }
   #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
-  footer { padding: .6rem 1rem .9rem; display: flex; flex-direction: column; gap: .5rem; }
+  footer { padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
   #toggle {
     font: 600 1.3rem/1 system-ui, sans-serif; padding: 1.2rem; border: 0; border-radius: 1rem; width: 100%;
     background: var(--fg); color: var(--bg); touch-action: manipulation;
@@ -63,7 +64,7 @@
 </head>
 <body>
 <header><h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
-  <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="model"></span></span>
+  <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="pct"></span><span id="model"></span></span>
   <button id="clear" type="button">azzera</button></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
