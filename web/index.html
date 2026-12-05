@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Voce">
 <meta name="theme-color" content="#111">
 <link rel="manifest" href="voce.webmanifest">
@@ -14,7 +15,12 @@
     :root { --bg: #111; --fg: #eee; --dim: #999; --me: #1d3550; --it: #222; --line: #fff2; --bad: #ff6b5b; --on: #2fbf6c; }
   }
   * { box-sizing: border-box; }
+  /* An app, not a page: the document never scrolls or bounces (only the log does), so a drag at the end of
+     the log cannot pull the whole page, header included, under the status bar. The status bar is
+     translucent over the page: the body's top padding is the room it takes. */
+  html { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; }
   html, body { height: 100%; margin: 0; }
+  body { overflow: hidden; overscroll-behavior: none; }
   body {
     background: var(--bg); color: var(--fg); font: 17px/1.4 system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; max-width: 42rem; margin: 0 auto;
@@ -24,7 +30,7 @@
   header h1 { font-size: 1.1rem; margin: 0; }
   #status { color: var(--dim); font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status.bad { color: var(--bad); }
-  #log { flex: 1; overflow-y: auto; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
+  #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
   .msg.claude { align-self: flex-start; background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: .2rem; }
