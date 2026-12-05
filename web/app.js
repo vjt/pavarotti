@@ -979,6 +979,10 @@ $("mute").onclick = () => {
   st.muted = !st.muted;
   try { localStorage.setItem("voce-mute", st.muted ? "1" : "0"); } catch { /* for this page only */ }
   trace(`mute ${st.muted ? 1 : 0}`);
+  // as «pausa»: muting ends the sentence being said and sends it, it does not throw it away
+  const u = st.utt;
+  st.utt = null;
+  if (st.muted && u && !u.barge && st.ctx) uttSend(u, st.ctx.sampleRate, "muto");
   vadReset();
   st.floor = null;
   showMute();
