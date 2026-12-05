@@ -101,6 +101,16 @@ function words(e) {
   return !e.heard ? "…" : e.text || "non capito";
 }
 
+// The conversation stays pinned to its end while the reader is there: a bubble that grows (a transcript
+// arriving) or a rotated screen would otherwise leave the last lines under the bottom edge. Scrolled up to
+// read, it is left alone.
+const log = $("log");
+let atEnd = true;
+log.addEventListener("scroll", () => { atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40; });
+const toEnd = () => { if (atEnd) log.scrollTop = log.scrollHeight; };
+new ResizeObserver(toEnd).observe(log);
+new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, characterData: true });
+
 // Shows a message once (it can come from the POST, the event stream and the history), or updates its
 // words (a transcript); true if new.
 function upsert(e, state) {
