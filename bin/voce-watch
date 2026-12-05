@@ -11,6 +11,11 @@
 #                                    `voce-say --heard` puts the words on the page, both files removed.
 #                                    Nothing understood (empty, or whisper's stock phrases for noise and
 #                                    silence: NOISE below) = heard "" and NO MSG line.
+#   {id, time, text, image: "<name>"} an image, <name> in <agent>/images/ where it stays (only the .json is
+#                                    removed): ONE line `IMG <id> <absolute path> "<caption as a JSON string>"`,
+#                                    the caption "" when none was typed. The session reads it (Read) from that
+#                                    path. HEIC becomes a JPEG next to it, and the line names the JPEG: Read
+#                                    does not open HEIC (a failed conversion names the HEIC).
 #   {wake:true, time}                a page opened: bin/wake powers the remote on if it is down, in the
 #                                    background (never holds up a transcription). Older than 10 min: dropped.
 #   {clear:true, time}               the page's «azzera»: SIGUSR1 to claude-watchdog@<instance>, the agent's
@@ -24,7 +29,7 @@
 # Posted with `voce-say --state` when it changes; nothing else of the transcript leaves this script.
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
-# stdout is the session's: only MSG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
+# stdout is the session's: only MSG, IMG and VOCE-WATCH-ERROR lines. The page shows «ricevuto» when the .json
 # is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
 # parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
 #
@@ -105,6 +110,22 @@ audio_msg() {
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
 }
 
+image_msg() {
+  local f=$1 name img
+  name=$(jq -er '.image' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
+  img="$DATA/images/$name"
+  if [[ ! $name =~ ^[0-9A-Za-z-]+\.(jpg|png|gif|webp|heic)$ || ! -f $img ]]; then
+    bad "$f" "image message without its image"
+    return
+  fi
+  if [[ $img == *.heic ]] && magick "$img" -quality 90 "${img%.heic}.jpg" 2>/dev/null; then img=${img%.heic}.jpg; fi
+  if jq -er --arg p "$img" '"IMG \(.id | tostring) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
+    rm -f -- "$f"
+  else
+    bad "$f" "unreadable message"
+  fi
+}
+
 wake() {
   local f=$1 fresh
   fresh=$(jq -r '(.time | fromdateiso8601) > (now - 600)' "$f" 2>/dev/null)
@@ -173,11 +194,12 @@ emit() {
   name=${f##*/}
   [[ $name == *.json && $name != .* && -f $f ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif .audio == true then "audio"
-                 else "text" end' "$f" 2>/dev/null)
+                 elif (.image | type) == "string" then "image" else "text" end' "$f" 2>/dev/null)
   case $kind in
     wake) wake "$f" ;;
     clear) clear_session "$f" ;;
     audio) audio_msg "$f" ;;
+    image) image_msg "$f" ;;
     text) text_msg "$f" ;;
     *) bad "$f" "unreadable message" ;;
   esac

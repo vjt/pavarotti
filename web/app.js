@@ -147,6 +147,14 @@ function upsert(e, state) {
   if (isNew) {
     const el = document.createElement("div");
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
+    if (e.image) {
+      const img = document.createElement("img");
+      img.src = `api/image/${e.image}`;
+      img.alt = "immagine";
+      img.loading = "lazy";
+      img.onload = toEnd;  // it grows the bubble once loaded
+      el.append(img);
+    }
     el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
     msgs.set(e.id, m);
@@ -154,7 +162,7 @@ function upsert(e, state) {
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
-  fill(m.el.firstChild, words(m.e), m.e.who === "claude");
+  fill(m.el.querySelector("span"), words(m.e), m.e.who === "claude");
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
@@ -192,6 +200,25 @@ async function send(text) {
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
     failed(text, () => send(text));
   }
+}
+
+// An image, from the picker (photo library or camera) or pasted; the words in the box go with it.
+async function sendImage(f, text) {
+  conv("invio…");
+  try {
+    upsert(await post(`api/image?text=${encodeURIComponent(text)}`, f.type, f), "inviato");
+    if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
+  } catch (err) {
+    if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
+    failed(`(immagine) ${text}`.trim(), () => sendImage(f, text));
+  }
+}
+
+function takeImage(f) {
+  if (!f || !f.type.startsWith("image/")) return false;
+  sendImage(f, $("text").value.trim());
+  $("text").value = "";
+  return true;
 }
 
 async function sendAudio(wav, ms) {
@@ -620,19 +647,28 @@ $("clear").onclick = async () => {
 };
 
 $("toggle").onclick = () => setOn(!st.on);
+$("pick").onclick = () => $("file").click();
+$("file").onchange = () => { takeImage($("file").files[0]); $("file").value = ""; };
+// an image pasted (into the box, on iOS) is sent, not pasted as text
+document.addEventListener("paste", (ev) => {
+  const item = [...(ev.clipboardData ? ev.clipboardData.items : [])]
+    .find((i) => i.kind === "file" && i.type.startsWith("image/"));
+  if (item && takeImage(item.getAsFile())) ev.preventDefault();
+});
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
   send($("text").value);
   $("text").value = "";
 };
+// In the background iOS leaves the microphone stuck: «pausa», and back in front a tap on «parla», which
+// iOS needs to open audio again anyway.
 document.addEventListener("visibilitychange", () => {
   trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}`);
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") {
+    if (st.on) setOn(false, "hidden");
+    return;
+  }
   if (es && es.readyState === EventSource.CLOSED) connect();
-  if (!st.on) return;
-  wakeLock();
-  if (st.ctx.state !== "running") resume();
-  if (!st.stream) openMic();
 });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 

@@ -11,6 +11,9 @@ Under /a/<id>/:
                                  session and then removes → 202 {id}
     POST api/audio  (audio/wav)  page → <name>.wav and <name>.json {id, time, text: "", audio: true} in
                                  the inbox: the watcher transcribes it, then as above → 202 {id}
+    POST api/image?text=<caption>  (image/*: jpeg, png, gif, webp, heic) page → images/<name>.<ext>, kept,
+                                 and <name>.json {id, time, text, image: "<name>.<ext>"} in the inbox
+                                 → 202 {id}; GET api/image/<name>.<ext> shows it
     POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
     GET  api/events              Server-Sent Events to the agent's open pages: messages and their state.
                                  A page connecting puts a {wake: true} file in the inbox, at most every
@@ -24,6 +27,8 @@ Under /a/<id>/:
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds
     POST api/trace  {ev}         the page's microphone and playback events, to the log
+    icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
+                                 (bin/voce-agent icon): index.html and the manifest name them only then
 
 / redirects to the first agent. Agents are $VOCE_DATA/agents.json, {"agents": [{id, title,
 token_sha256}]}, written by bin/voce-agent and re-read when it changes; each one's data is in
@@ -75,6 +80,10 @@ MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
+MAX_IMAGE = 20 * 1024 * 1024
+IMAGES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic"}
+IMAGE_PATH = re.compile(r"api/image/(\d{8}T\d{9}-[0-9a-f]{8}\.(?:jpg|png|gif|webp|heic))")
+ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
 WAKE_EVERY = 600
 CLEAR_EVERY = 60
@@ -91,6 +100,30 @@ def log(msg):
     print(f"{now()} {msg}", file=sys.stderr, flush=True)
 
 
+def image_kind(b):
+    """The image's type from its first bytes, the browser's Content-Type being only a claim; None if it
+    is none of IMAGES."""
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    if b[4:8] == b"ftyp" and b[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+        return "heic"
+    return None
+
+
+def read_file(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
 def write_atomic(path, data):
     tmp = os.path.join(os.path.dirname(path), f".tmp-{os.path.basename(path)}")
     with open(tmp, "wb") as f:
@@ -102,12 +135,14 @@ class Hub:
     """History, open event streams, and the inbox files not yet taken by the watcher."""
 
     def __init__(self, data, keep):
+        self.data = data
         self.inbox = os.path.join(data, "inbox")
         self.history_file = os.path.join(data, "history.json")
         self.keep = keep
         self.voice_dir = os.path.join(data, "voice")
-        os.makedirs(self.inbox, exist_ok=True)
-        os.makedirs(self.voice_dir, exist_ok=True)
+        self.image_dir = os.path.join(data, "images")  # never pruned: the session reads them when it wants
+        for d in (self.inbox, self.voice_dir, self.image_dir):
+            os.makedirs(d, exist_ok=True)
         self.lock = threading.Lock()
         self.pages = set()
         self.waiting = {}  # inbox path → message id
@@ -146,18 +181,15 @@ class Hub:
         return None
 
     def voice_file(self, mid):
-        try:
-            with open(os.path.join(self.voice_dir, mid + ".wav"), "rb") as f:
-                return f.read()
-        except FileNotFoundError:
-            return None
+        return read_file(os.path.join(self.voice_dir, mid + ".wav"))
 
     def _name(self, tag):
         t = time.time()  # names sort by time: the watcher takes what it finds oldest first
         return os.path.join(self.inbox, time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)) + f"{int(t * 1000) % 1000:03d}-{tag}")
 
-    def say(self, text, wav=None):
-        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard)."""
+    def say(self, text, wav=None, image=None):
+        """A message from the page: its text, or a WAV to transcribe (text "" until /api/heard), or an
+        image (data, kind) with its caption."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False}
         msg = {"id": mid, "time": entry["time"], "text": text}
@@ -165,9 +197,13 @@ class Hub:
             entry.update(audio=True, heard=False)
             msg["audio"] = True
         base = self._name(mid)
+        if image is not None:
+            entry["image"] = msg["image"] = f"{os.path.basename(base)}.{image[1]}"
         with self.lock:
             if wav is not None:
                 write_atomic(base + ".wav", wav)  # before the .json, which is what the watcher acts on
+            if image is not None:
+                write_atomic(os.path.join(self.image_dir, msg["image"]), image[0])
             write_atomic(base + ".json", json.dumps(msg, ensure_ascii=False))
             self.waiting[base + ".json"] = mid
             self.history.append(entry)
@@ -368,13 +404,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_error(self, fmt, *args):
         log(f"{self.client_address[0]} error: {fmt % args}")
 
-    def send(self, code, body=b"", ctype="application/json", headers=()):
+    def send(self, code, body=b"", ctype="application/json", headers=(), cache="no-cache"):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in headers:
@@ -423,18 +459,24 @@ class Handler(BaseHTTPRequestHandler):
             return None, "bad json"
         return (obj, None) if isinstance(obj, dict) else (None, "bad json")
 
-    def wav(self, cap):
-        """The request body, if it is a WAV of at most `cap` bytes; else None, the error already sent."""
-        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() not in AUDIO_TYPES:
-            return self.fail(400, "wav only")
+    def upload(self, ok, cap):
+        """The request body, if `ok(its Content-Type)` and it is at most `cap` bytes; else None, the error
+        already sent."""
+        if not ok(self.headers.get("Content-Type", "").split(";")[0].strip().lower()):
+            return self.fail(400, "type")
         try:
             n = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self.fail(411, "length required")
         if n > cap:
-            return self.fail(413, "audio too large")
-        wav = self.rfile.read(n) if n > 44 else b""
-        if len(wav) != n or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+            return self.fail(413, "too large")
+        data = self.rfile.read(n) if n > 0 else b""
+        return data if data and len(data) == n else self.fail(400, "empty or short body")
+
+    def wav(self, cap):
+        """The request body, if it is a WAV of at most `cap` bytes; else None, the error already sent."""
+        wav = self.upload(lambda t: t in AUDIO_TYPES, cap)
+        if wav is not None and (len(wav) <= 44 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE"):
             return self.fail(400, "not a wav")
         return wav
 
@@ -481,9 +523,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         agent, hub, rest = r
         if rest in PAGE:
-            return self.page(agent, rest)
+            return self.page(agent, hub, rest)
         if rest == "voce.webmanifest":
-            return self.manifest(agent)
+            return self.manifest(agent, hub)
+        if rest in ICONS:  # like the page: no cookie, the phone fetches them while installing
+            png = read_file(os.path.join(hub.data, rest))
+            return self.send(200, png, "image/png") if png else self.fail(404, "no icon")
+        m = IMAGE_PATH.fullmatch(rest)
+        if m:
+            if not (self.cookie_ok(agent) or self.reply_ok()):
+                return self.fail(401, "token")
+            img = read_file(os.path.join(hub.image_dir, m[1]))
+            return (self.send(200, img, IMAGES[m[1].rsplit(".", 1)[1]], cache="private, max-age=31536000, immutable")
+                    if img else self.fail(404, "no such image"))
         m = VOICE_PATH.fullmatch(rest)
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):
@@ -522,6 +574,20 @@ class Handler(BaseHTTPRequestHandler):
             if wav is None:
                 return
             entry = hub.say("", wav)
+            return self.send(202, {"id": entry["id"], "entry": entry})
+        if path == "api/image":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            text = " ".join(parse_qs(urlsplit(self.path).query).get("text", [""])[0].split())
+            if len(text) > MAX_SAY:
+                return self.fail(400, "text")
+            img = self.upload(lambda t: t.startswith("image/"), MAX_IMAGE)
+            if img is None:
+                return
+            kind = image_kind(img)
+            if not kind:
+                return self.fail(400, "jpeg, png, gif, webp or heic only")
+            entry = hub.say(text, image=(img, kind))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/clear":
             if not self.cookie_ok(agent):
@@ -581,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
         entry, pages = hub.reply(text.strip(), re_)
         return self.send(200, {"id": entry["id"], "pages": pages})
 
-    def page(self, agent, rest):
+    def page(self, agent, hub, rest):
         name, ctype = PAGE[rest]
         headers = []
         token = parse_qs(urlsplit(self.path).query).get("t", [""])[0]
@@ -592,18 +658,23 @@ class Handler(BaseHTTPRequestHandler):
             body = f.read()
         if name == "index.html":
             headers.append(("Content-Security-Policy", CSP))
+            icon = os.path.exists(os.path.join(hub.data, ICONS[0]))
             body = (body.replace(b"{{name}}", html.escape(f"Voce · {agent['title']}").encode())
-                        .replace(b"{{title}}", html.escape(agent["title"]).encode()))
+                        .replace(b"{{title}}", html.escape(agent["title"]).encode())
+                        .replace(b"{{icon}}", b'<link rel="apple-touch-icon" href="icon-180.png">' if icon else b"")
+                        .replace(b"{{avatar}}", b'<img id="avatar" src="icon-180.png" alt="">' if icon else b""))
         self.send(200, body, ctype, headers)
 
-    def manifest(self, agent):
+    def manifest(self, agent, hub):
         # no start_url: it is the address the app was added from, which carries ?t= — the Home-screen
         # app has its own cookies, and gets the agent's from that first load
         base = f"/a/{agent['id']}/"
         name = f"Voce · {agent['title']}"
+        icons = [{"src": n, "sizes": f"{n[5:8]}x{n[5:8]}", "type": "image/png"} for n in ICONS[1:]
+                 if os.path.exists(os.path.join(hub.data, n))]
         self.send(200, {"name": name, "short_name": name, "id": base, "scope": base, "lang": "it",
-                        "display": "standalone", "background_color": "#111111", "theme_color": "#111111"},
-                  "application/manifest+json")
+                        "display": "standalone", "background_color": "#111111", "theme_color": "#111111",
+                        **({"icons": icons} if icons else {})}, "application/manifest+json")
 
     def events(self, hub):
         q = hub.join()

@@ -79,15 +79,18 @@ detector keeps listening behind a stricter gate (over -30 dB and 10 dB over the 
 its first second, for 450 ms): talking over the reply stops it (barge-in), and that utterance is sent
 as usual; the reply's own echo, after the phone's echo cancellation, stays under the gate. A microphone
 track that goes mute, ends, or sends only zeros is opened again. Typed messages (`POST api/say`) still
-work. Every path above is under `/a/<agent>/`.
+work. An image, from «foto» (the photo library or the camera) or pasted into the text box, goes to
+`POST api/image` (jpeg, png, gif, webp or heic, 20 MB at most) with the words in the box as its caption,
+and the session gets its path. Every path above is under `/a/<agent>/`.
 
 ```
 cd web && cp .env.example .env     # fill in, chmod 600; mkdir data acme owned by VOCE_UID
 docker compose up -d --build       # Let's Encrypt certificate (DNS-01 on Cloudflare) on first start
 bin/voce-agent add <id> "<title>"  # an agent: its link goes to ~/.config/voce/<id>.link (600); list, revoke
+bin/voce-agent icon <id>           # its Home-screen icon, from $VOCE_DATA/<id>/avatar.jpg (ImageMagick)
 bin/voce-watch <id>                # the agent's watcher, run as a watch of its session: MSG lines on stdout
 bin/voce-say --agent <id> < reply  # `sent id=N pages=N`, then `voiced …`; --re <id> answers one message
-bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id> "<text>"`
+bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id> "<text>"` (or `IMG …`)
 ```
 
 - **Server** `web/server.py`, Python standard library only, in a container with its own LAN address
@@ -100,9 +103,13 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
 - **Agents** `$VOCE_DATA/agents.json`, `{id, title, token_sha256}` each, written by `bin/voce-agent` and
   re-read by the server when it changes. Everything of an agent is under `/a/<id>/` and
   `$VOCE_DATA/<id>/`: page, manifest (its own name and scope), cookie, history, inbox, audio. `/`
-  redirects to the first agent. `voce-say --agent` defaults to `$VOCE_AGENT`, else `claude`.
+  redirects to the first agent. `voce-say --agent` defaults to `$VOCE_AGENT`, else `claude`. With an
+  `avatar.jpg` in its data dir, `bin/voce-agent icon <id>` makes the agent's Home-screen icon (180, 192
+  and 512 px PNGs next to it), which the page and its manifest then name; iOS reads it when the app is
+  added to the Home screen.
 - **Inbox** `$VOCE_DATA/<id>/inbox/<time>-<id>.json`, written atomically (rename): `{id, time, text}` typed,
-  `{id, time, text: "", audio: true}` spoken, with `<time>-<id>.wav` written before it. A page opening the
+  `{id, time, text: "", audio: true}` spoken, with `<time>-<id>.wav` written before it; `{id, time, text,
+  image: "<name>"}` an image, written first to `$VOCE_DATA/<id>/images/<name>`, where it stays. A page opening the
   event stream also drops a `{wake: true, time}` file, at most every 10 minutes: the watcher runs
   `bin/wake`, which powers the remote on (`VOICE_WAKE`) if it is down, so that the transcriptions go to it.
   `$VOCE_DATA/<id>/history.json` keeps the last 100 messages, so a reloaded page shows them and
@@ -115,8 +122,10 @@ bin/voce-say --agent <id> --pending  # messages still without a reply, `MSG <id>
   own on that network). `bin/voce-say` reads `VOCE_URL` and `VOCE_REPLY_TOKEN` from `~/.config/voce/env`
   (or `--env`).
 - **Watcher** `bin/voce-watch <id>`: `inotifywait` on the agent's inbox, `bin/stt` on each WAV,
-  `voce-say --heard`, and one `MSG <id> "<text>"` line per message on stdout. On noise or silence
-  whisper writes stock phrases («Grazie.»): those are dropped, not handed over.
+  `voce-say --heard`, and one `MSG <id> "<text>"` line per message on stdout; an image is one
+  `IMG <id> <absolute path> "<caption>"` line, a HEIC converted to a JPEG next to it first (ImageMagick),
+  since Claude Code's Read does not open HEIC. On noise or silence whisper writes stock phrases
+  («Grazie.»): those are dropped, not handed over.
 - **Trace**: the page posts its microphone, utterance, upload and voice events to `POST api/trace`,
   logged by the server with the agent's id (names and numbers, never words): `docker logs voce | grep page:`.
 
@@ -126,6 +135,7 @@ Measured on an iPhone: with the phone's own recognition, once a reply had been s
 recognition was deaf for minutes; with the phone's own synthesis (`speechSynthesis`), the microphone
 track went mute when a reply started and never came back, and the utterance never ended. Hence the
 host does both. iOS closes the microphone of a page in the background or behind a locked screen: the
-page keeps the screen on while listening. Measured on the Pi 5: from the POST of a 3-5 s WAV to the
+page keeps the screen on while listening, and goes to «pausa» when it is hidden (its microphone came
+back stuck otherwise; «parla» needs a tap anyway). Measured on the Pi 5: from the POST of a 3-5 s WAV to the
 session's message, ~2.2 s with the remote's GPU, ~12 s on the Pi's CPU; an 8 s reply synthesizes in
 ~0.9 s on the remote, ~6.5 s on the Pi.

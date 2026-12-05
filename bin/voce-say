@@ -7,8 +7,9 @@
                                      ms=<synthesis> bytes=<n> pages=<n>`, or `voice: none (<why>)`
     voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> "<text>"` line each (the watcher's format); a spoken
-                                     one counts once transcribed, and not when nothing was understood
+                                     `MSG <id> "<text>"` or `IMG <id> <path> "<caption>"` line each
+                                     (the watcher's format); a spoken one counts once transcribed, and
+                                     not when nothing was understood
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
 
@@ -110,8 +111,16 @@ def main():
             sys.exit(f"voce-say: {k} missing in {a.env}")
 
     if a.pending:
+        images = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent, "images")
         for e in call(env, "GET", "history")["entries"]:
-            if e["who"] == "user" and not e.get("answered") and e.get("text"):
+            if e["who"] != "user" or e.get("answered"):
+                continue
+            if e.get("image"):  # the path the watcher gave: the JPEG it made of a HEIC
+                p = os.path.join(images, e["image"])
+                jpg = p.removesuffix(".heic") + ".jpg"
+                print(f"IMG {e['id']} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} "
+                      f"{json.dumps(e['text'], ensure_ascii=False)}")
+            elif e.get("text"):
                 print(f"MSG {e['id']} {json.dumps(e['text'], ensure_ascii=False)}")
         return
 

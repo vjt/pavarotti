@@ -8,6 +8,9 @@
     voce-agent watchdog <id> <inst>  the page's «azzera» clears the session through
                                      claude-watchdog@<inst> (voce-watch sends it SIGUSR1); - for none
     voce-agent list                  ids, titles and watchdogs, never tokens
+    voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
+                                     -192 and -512.png next to it, cropped square, which the page and its
+                                     manifest then name. Again when the avatar changes; reinstall the app.
 
 agents.json keeps only each token's SHA-256. The server re-reads it within seconds: no restart.
 Data dir: --data, else $VOCE_DATA_DIR, else web/data next to bin/. VOCE_URL from --env (default
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -63,9 +67,22 @@ def main():
     p.add_argument("id")
     p.add_argument("instance")
     sub.add_parser("list")
+    sub.add_parser("icon").add_argument("id")
     a = ap.parse_args()
     path = os.path.join(a.data, "agents.json")
     agents = load(path)
+
+    if a.cmd == "icon":
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.id):
+            sys.exit("voce-agent: bad id")
+        d = os.path.join(a.data, a.id)
+        for n in (180, 192, 512):
+            tmp = os.path.join(d, f".tmp-icon-{n}.png")  # the server never sees half a file
+            subprocess.run(["magick", os.path.join(d, "avatar.jpg"), "-resize", f"{n}x{n}^", "-gravity", "center",
+                            "-extent", f"{n}x{n}", "-strip", tmp], check=True)
+            os.replace(tmp, os.path.join(d, f"icon-{n}.png"))
+        print(f"{a.id} icon-180/192/512.png")
+        return
 
     if a.cmd == "list":
         for x in agents:

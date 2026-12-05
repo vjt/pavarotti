@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="{{name}}">
 <meta name="theme-color" content="#111">
 <link rel="manifest" href="voce.webmanifest">
+{{icon}}
 <title>{{name}}</title>
 <style>
   :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; }
@@ -16,8 +17,10 @@
   }
   * { box-sizing: border-box; }
   /* An app, not a page: the document never scrolls or bounces (only the log does), so a drag at the end of
-     the log cannot pull the whole page, header included, under the status bar. The status bar is
-     translucent over the page: the body's top padding is the room it takes. */
+     the log cannot pull the whole page, header included, under the status bar. The status bar is opaque,
+     so the page starts below it and the top inset is 0 (a translucent one would make it the bar's room):
+     an experiment against a grey rim drawn under the Dynamic Island. iOS reads the style when the app is
+     added to the Home screen. */
   html { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; }
   html, body { height: 100%; margin: 0; }
   body { overflow: hidden; overscroll-behavior: none; }
@@ -29,6 +32,7 @@
   }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
   header h1 { font-size: 1.1rem; margin: 0; flex: 1 1 auto; }
+  #avatar { width: 1.6rem; height: 1.6rem; border-radius: 50%; }
   /* a line of its own under the title row: an error is read whole, never cut by the bar */
   #status { order: 1; flex: 1 0 100%; color: var(--dim); font-size: .95rem; overflow-wrap: anywhere; }
   #status.bad { color: var(--bad); }
@@ -49,6 +53,7 @@
   .msg.claude { align-self: flex-start; background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: .2rem; }
   .msg small { display: block; color: var(--dim); font-size: .75rem; margin-top: .15rem; }
   .msg.dim { color: var(--dim); font-style: italic; }
+  .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; }
   #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
   footer { padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
@@ -63,14 +68,16 @@
 </style>
 </head>
 <body>
-<header><h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
+<header>{{avatar}}<h1>{{title}}</h1><span id="status">…</span><span id="gear" hidden aria-label="al lavoro">⚙&#xFE0E;</span>
   <span id="session" hidden><span id="ctx"><span id="ctxbar"></span></span><span id="pct"></span><span id="model"></span></span>
   <button id="clear" type="button">azzera</button></header>
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>
   <button id="toggle" type="button">parla</button>
-  <form id="type"><input id="text" autocomplete="off" placeholder="oppure scrivi"><button>invia</button></form>
+  <form id="type"><button id="pick" type="button" aria-label="immagine">foto</button>
+    <input id="text" autocomplete="off" placeholder="oppure scrivi"><button>invia</button></form>
+  <input id="file" type="file" accept="image/*" hidden>
 </footer>
 <script src="app.js"></script>
 </body>
