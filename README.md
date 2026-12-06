@@ -13,6 +13,8 @@ labels.
 
 ## Features
 
+<img src="assets/conversation.jpg" width="280" alt="The voce page on an iPhone, on air: the header with the context and budget bars and the session's state, the conversation, the level bar, the lit ON AIR button between the speaker and the microphone, and the text box"> <img src="assets/typing.jpg" width="280" alt="The same page in pausa, the microphone muted, the keyboard up: a picture sent with its caption, the agent's reply, the header still in place">
+
 - **voce**, a spoken conversation from a phone: «parla» (talk) opens the microphone once and keeps it
   open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host
   and handed to the session, and the reply is shown, synthesized on the host and played by the page.
@@ -202,6 +204,8 @@ Per user, one app for several agents: its own Home-screen icon, in place of the 
 ```
 bin/voce-agent user icon alice ~/team.jpg    # web/data/icons/<hash>-180/192/512.png; - drops it
 ```
+
+<img src="assets/home-icon.jpg" width="118" alt="A user's own icon on an iPhone's Home screen: one app for all of that user's agents">
 
 ### 5. The phone
 
@@ -530,9 +534,11 @@ browser), or on the one of a notification it was opened from. A link of one agen
 the page what it shows of the others (`peer` events on its stream: busy, newest reply), for the agents of its
 user only.
 
+<img src="assets/agents.jpg" width="360" alt="The agents list a tap on the name opens: each agent with its avatar, its state (working, waiting on background work, idle) and its notification bell, one of them silenced">
+
 **The header.**
 
-<img src="assets/panel.jpg" width="360" alt="The header and the panel a tap on the bar opens: idle, the context, the week's budget drawn against its line, the reset, today's spend">
+<img src="assets/panel.jpg" width="360" align="top" alt="The header and the panel a tap on the bar opens: the session waiting on background jobs, the context and the model, the subagents at work, waiting or finished, the week's budget drawn against its line, the reset, today's spend"> <img src="assets/watches.jpg" width="360" align="top" alt="The panel a tap on the watches and tasks counters opens, on its «osservati» tab: each watch of the session with its state, since when, and the lines it handed on">
 
 - **The bar**: the context of the last reply, in tokens («122k»), whatever the window: what counts is its
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
