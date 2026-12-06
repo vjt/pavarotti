@@ -330,11 +330,13 @@ function fill(span, text) {
 // «pausa»: what the phone plays must not become a message. A reply that starts pauses them all (pump).
 function mediaPlays(el, kind) {
   trace(`media play ${kind}`);
-  for (const o of document.querySelectorAll("audio, video")) if (o !== el) o.pause();
+  pauseMedia(el);
   stopReply("media");
   if (st.on) setOn(false, "media");
 }
-const pauseMedia = () => { for (const o of document.querySelectorAll("audio, video")) o.pause(); };
+// Only what plays is paused: an idle element (the bar's with no track, a video never started) is left alone, never
+// handed to the browser's media bookkeeping for nothing.
+const pauseMedia = (but) => { for (const o of document.querySelectorAll("audio, video")) if (o !== but && !o.paused) o.pause(); };
 // A native video player, never started by itself: a link's loads nothing before a tap, a kept file its first bytes.
 function video(url) {
   const el = document.createElement("video");
@@ -832,10 +834,10 @@ async function pump() {
     if (me !== st.playN) return trace(`play ${how} (old)`);
     const barged = st.barged;
     st.barged = false;
-    trace(`play ${barged ? `stop=${barged}` : how} ms=${Math.round(performance.now() - t0)} peak=${st.playPeak.toFixed(0)} ` +
-          `ctx=${st.ctx.state} mic=${micState()}`);
+    trace(`play ${barged ? `stop=${barged}` : how} ms=${Math.round(performance.now() - t0)} peak=${st.playPeak.toFixed(0)} ${audioState()}`);
     st.speaking = false;
     st.playing = null;
+    st.playItem = null;
     // its echo may linger; after a barge-in someone is talking, and a reply that never played left no echo
     st.strictUntil = src && !barged ? performance.now() + AFTER_PLAY_MS : 0;
     render();
@@ -862,8 +864,9 @@ async function pump() {
     // a context that stops running never ends the source: give up a little after its length
     guard = setTimeout(() => finish("timeout"), buf.duration * 1000 + 3000);
     st.playing = src;
+    st.playItem = { id, url, buf };  // put back whole if the page goes to the background (holdReply)
     pauseMedia();
-    trace(`play start s=${buf.duration.toFixed(1)} fetch=${Math.round(performance.now() - t0)} ctx=${st.ctx.state} mic=${micState()}`);
+    trace(`play start s=${buf.duration.toFixed(1)} fetch=${Math.round(performance.now() - t0)} ${audioState()}`);
     src.start();
     st.playAt = st.ctx.currentTime;
   } catch (err) {
@@ -871,6 +874,15 @@ async function pump() {
     conv(`voce non riprodotta: ${err.message || err.name}`, true);  // the text is there, listening goes on
     finish("error");
   }
+}
+
+// The page goes to the background in «pausa» with a reply playing: it goes back to the head of the queue, whole, and
+// plays again on the return (the context is suspended meanwhile, see the visibility handler). One still on its way
+// goes back by itself once fetched (`play wait`).
+function holdReply() {
+  if (!st.playing || !st.playItem) return;
+  st.queue.unshift(st.playItem);
+  st.finish("hidden");
 }
 
 // A new message from the page stops the reply at once, playing or on its way, and the rest of the queue with it
@@ -1094,6 +1106,14 @@ function micState() {
   const t = st.stream && st.stream.getAudioTracks()[0];
   return !t ? "none" : t.readyState === "ended" ? "ended" : t.muted ? "mute" : "live";
 }
+// iOS's audio session as the page sees it (inactive, active, interrupted); "-" where the browser has none
+function sessionState() {
+  try { return (navigator.audioSession && navigator.audioSession.state) || "-"; } catch { return "-"; }
+}
+const ctxClock = () => (st.ctx ? st.ctx.currentTime.toFixed(1) : "-");
+// for the play lines: the context and its clock (a clock standing still renders nothing), the microphone, «muto» (it
+// keeps the play's peak at -100), the session
+const audioState = () => `ctx=${st.ctx ? st.ctx.state : "-"} clock=${ctxClock()} mic=${micState()} muted=${st.muted ? 1 : 0} as=${sessionState()}`;
 
 // A microphone that went mute or ended is opened again, outside a tap: once the permission is given, iOS
 // allows it. Not while a reply plays (checked again after it), and at most every 3 s.
@@ -1845,11 +1865,20 @@ $("notify").onclick = async () => {
 // iOS needs to open audio again anyway. The event stream closes too, so that the server pushes the replies;
 // back in front it opens again, its history brings what came meanwhile, and that plays, as in any «pausa». The player's
 // track is left playing: whether iOS lets it go on shows in the trace (its time at each change, a pause while hidden).
+// The context never goes to the background running, in «pausa» too (where a reply resumed it): iOS stops rendering a
+// running context there and, back in front, it still says `running`, renders nothing, and resume() does nothing to it;
+// each reply started on it timed out, and only a suspend and a resume brought it back (trace, 2026-12-06). Suspended,
+// it comes back with the reply that resumes it. A reply playing in «pausa» goes back to the queue for the return.
 document.addEventListener("visibilitychange", () => {
   const tr = bar.url ? ` track=${audio.paused ? "paused" : "playing"} t=${audio.currentTime.toFixed(1)}` : "";
-  trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}${tr}`);
+  trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} clock=${ctxClock()} mic=${st.stream ? 1 : 0} ` +
+        `as=${sessionState()}${tr}`);
   if (document.visibilityState !== "visible") {
-    if (st.on) setOn(false, "hidden");
+    if (st.on) setOn(false, "hidden");  // as a tap on «pausa»: the reply stops, the context is suspended
+    else if (st.ctx) {
+      holdReply();
+      st.ctx.suspend().catch(() => {});
+    }
     if (es) es.close();
     return;
   }

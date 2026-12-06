@@ -480,7 +480,9 @@ after it play as usual. The trace says `play stop=barge|typed|file|utterance` an
 **In the background.** When the page is hidden, it goes to «pausa» and closes its event stream: iOS leaves
 the microphone of a page in the background stuck. With the stream closed, the server pushes replies as
 notifications. Back in front, the stream opens again, the history brings what came meanwhile, and that
-plays.
+plays. The audio context is suspended in the background whether on air or not: one left running there (in «pausa»,
+after a reply) stops rendering on iOS and, back in front, still says `running` while it plays nothing. A reply
+playing in «pausa» when the page is hidden goes back to the queue, and plays again on the return (`play hidden`).
 
 **Scrolling.** The app never moves as a whole: only the conversation scrolls, and the box once it has
 more than four lines. A drag anywhere else does nothing, and so does one that pushes either past its end.
@@ -579,8 +581,12 @@ has one line per reply, `push <agent>: <owner> <send|here|off|front>, …` (`?` 
 server logs them: names and numbers, never words. Read them with `docker logs voce | grep page:`. Among
 them: `rnn ready simd=0|1 clock=perf|date` (RNNoise loaded), `mic open … rnn=0|1`, `filtro 0|1`, `mute 0|1` (`mute 1 kept` at load), every 5 s
 `lvl floor= peak= … rnn=<mean>/<max>` (dB, and RNNoise's ms per 10 ms frame: near 10 it cannot keep up),
-`utt end ms= speech= voiced= bytes=`. The gates' constants, at the top of `app.js`: while a reply plays the
-detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speech stop it.
+`utt end ms= speech= voiced= bytes=`, `play start s= fetch=` and `play end|timeout|hidden|stop=<why> ms= peak=`, both
+ending `ctx= clock= mic= muted= as=` (the context's state and time, the microphone, «muto», under which `peak` stays
+-100, and `navigator.audioSession.state`, `-` where there is none), `visible visible|hidden ctx= clock= mic= as=`. A
+`clock` that stands still between two lines means a context that does not render. The gates' constants, at the top
+of `app.js`: while a reply plays the detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speech
+stop it.
 `/speech-test.html` is a diagnostic of the phone's own recognition and synthesis.
 
 ### `bin/voce-watch <agent>`
