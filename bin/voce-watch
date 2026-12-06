@@ -450,13 +450,15 @@ settings_post() {
 }
 
 # Posted when the file, or the folder of its kept versions, changed (inode, mtime, size), and once a minute: a restarted
-# server knows nothing.
+# server knows nothing. A post that failed (the server down, or one from before this) is tried again at the minute,
+# never every second.
 settings_loop() {
   local key last="" at=0
   while [[ -d /proc/$WATCHER ]]; do
     key=$(stat -c '%i %.9Y %s' "$SESSION_DIR/.claude/settings.local.json" "$DATA/settings" 2>/dev/null)
     if [[ $key != "$last" ]] || (( EPOCHSECONDS - at >= 60 )); then
-      settings_post && { last=$key; at=$EPOCHSECONDS; }
+      settings_post
+      last=$key at=$EPOCHSECONDS
     fi
     sleep "$SETTINGS_EVERY"
   done
