@@ -93,8 +93,11 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
   1500 over the gate without the filter). `stt.log` says `noise=true|kept|false speech= voiced=`.
 - A failed transcription keeps the WAV as `.bad-*` in the inbox.
 - Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
-  claude-watchdog) and `model` (types `/model <name>` into the pane). Of these, only a failed clear prints
-  a line.
+  claude-watchdog), `model` (types `/model <name>` into the pane) and `settings` (an admin's page edits the session's
+  `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)). Of these, only a
+  failed clear prints a line.
+- The session's `.claude/settings.local.json` (`WATCHD_DIR`'s) goes to the server when it changes on disk, checked
+  every second, and once a minute: `bin/voce-settings show`, for an admin's page only.
 - `<data>/<agent>/stt.log` gets each transcription's time, audio length and where it ran. Never the words.
 
 The session's state is collected from these places:
@@ -141,7 +144,23 @@ voce-say --pending                             messages still without a reply, a
 voce-say --show <id>                           one message of the history: `<id> <who> <time> "<text>"` (a RE= target)
 voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
+voce-say --settings < json, --settings-done < json   (the watcher) the session's settings file, how a save went
 ```
+
+## `bin/voce-settings`
+
+```
+voce-settings show --dir <project> --data <agent data>    the file as the page shows it: path, exists, hash, size,
+                                                          mtime_ns, text, backups, problem
+voce-settings apply --dir <project> --data <agent data> --by <name> < {"base": <hash>|"none", "text"|"restore": …}
+                                                          writes it: {ok, hash, backup, unchanged} or {ok: false,
+                                                          error: conflict|invalid|…, problems?, hash?}
+voce-settings check < text                                the problems of a settings text, one per line
+```
+
+Only `<project>/.claude/settings.local.json`, never through a link; only if the file on disk is still `base`; the
+replaced one kept in `<agent data>/settings/` (the newest 20); a line in `<agent data>/settings.log` (counts and key
+names, never a rule). See [permissions](permissions.md).
 
 No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
 text shown and exits 0, because the reply did go out. Network errors and 5xx answers are retried for about
@@ -161,9 +180,11 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - Every page route under `/a/<id>/` (history, events, sending, files, voices, push, clear, model, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
+  - `api/settings` (the session's `.claude/settings.local.json`, read and saved) wants, on top of that, the user's role
+    to be `admin`: 403 for anyone else. Its events (`settings`, `settings-done`) go only to admins' event streams.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
-    `api/model-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`, from an address in
-    `VOCE_REPLY_FROM`.
+    `api/model-done`, `api/settings-file`, `api/settings-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
+    from an address in `VOCE_REPLY_FROM`.
   - Logs never carry the query string, so the token never reaches them.
 - **Files.** Files and images from either side are kept for good. Each is stored under a name of the
   server's (`<time>-<id>.<ext>`), with the extension taken from the bytes for images and PDFs, else from the
@@ -192,5 +213,7 @@ icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-ag
   speak.json       each person's choice: this agent's replies spoken or not
   notify.json      each person's choice: this agent's replies as notifications or not (the bell)
   stt.log          voce-watch's log
+  settings/        the versions of the session's settings.local.json replaced by saves from the page (the newest 20)
+  settings.log     one line per such save: who, when, counts of rules added and removed, key names
   avatar.jpg, icon-*.png   the Home-screen icon
 ```

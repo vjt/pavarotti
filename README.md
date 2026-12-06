@@ -29,6 +29,8 @@ docker on your own machines.
 - **Typing, pictures and files** both ways; links, audio and video play in the page.
 - **The session at a glance**: context, model, working or idle, subagents and background work, watches and
   scheduled tasks, the subscription's budget. Switch the model or clear the context from the phone.
+- **The session's permissions**, for admins: its `.claude/settings.local.json` edited from the page, rule by rule or
+  as JSON, checked as Claude Code checks it, written by the host, the previous version kept. [How](docs/permissions.md).
 - **Web Push** for replies while the app is closed, and an unread badge on its icon.
 - **Your own machines**: whisper.cpp and piper in docker; a Raspberry Pi 5 is enough, and a GPU box is used
   over ssh when it is up, woken on LAN when needed.

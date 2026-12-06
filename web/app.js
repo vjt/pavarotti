@@ -823,6 +823,9 @@ function connect() {
   });
   es.addEventListener("agent", (ev) => showState(JSON.parse(ev.data)));
   es.addEventListener("model", (ev) => modelDone(JSON.parse(ev.data)));
+  // an admin's page only: the session's settings file changed, a save went
+  es.addEventListener("settings", (ev) => psettingsEvent(JSON.parse(ev.data)));
+  es.addEventListener("settings-done", (ev) => psettingsDone(JSON.parse(ev.data)));
   es.addEventListener("voice", (ev) => {
     const v = JSON.parse(ev.data);
     const m = msgs.get(v.id);
@@ -845,7 +848,7 @@ function connect() {
     if (s.state === "risposta") return;
     conv(s.state === "inviato" && m && m.e.audio && !m.e.heard ? "trascrivo…" : s.state);
   });
-  es.onopen = () => { if (st.bad) conv(""); load(); };  // fills in what came while disconnected
+  es.onopen = () => { if (st.bad) conv(""); load(); if (perms.open) psync(false); };  // fills in what came while disconnected
   es.onerror = async () => {
     if (me.readyState !== EventSource.CLOSED) return conv("riconnessione…", true);
     // closed for good: the server said no, or it is down
@@ -1447,6 +1450,11 @@ function stateLines() {
     out.push(box);
   }
   if (s.budget) out.push(budgetBlock(s.budget));
+  if (isAdmin()) {  // the session's permissions: an admin's page only
+    const box = document.createElement("section");
+    box.append(pbtn("permessi della sessione", openSettings, "perm"));
+    out.push(box);
+  }
   return out;
 }
 function subBlock(desc, what, done, glyph) {
@@ -1763,6 +1771,7 @@ function showAgent() {
 // what it hears goes to the new agent, whose history, state and stream replace the old one's.
 function switchTo(id) {
   closePop();
+  closeSettings();
   const a = agents.find((x) => x.id === id);
   if (!a || id === cur.id) return;
   trace(`switch to=${id}`);
@@ -1793,6 +1802,584 @@ function switchTo(id) {
   connect();
   unnotify();
 }
+
+// ---- the session's permissions: its .claude/settings.local.json, on an admin's page only (the server answers nobody else,
+// and sends nobody else its events). The watcher, on the host, posts the file as it is (bin/voce-settings); the page shows
+// its rules by list, «consenti» «chiedi» «nega» (allow, ask, deny), the mode and the extra folders, the whole file as JSON,
+// and the versions it replaced. A change is made here, on a copy, and sent whole with the hash the file had when it was
+// read: the host writes it only if the file on disk is still that one (else nothing is written, and the page offers to
+// load the new one, or to put its own changes on it), keeps the one it replaces, and says how it went (settings-done).
+// Claude Code reads the file again by itself: a rule counts from the session's next tool call (measured, 2.1.333).
+const PLISTS = [["allow", "consenti"], ["ask", "chiedi"], ["deny", "nega"]];
+const PMODES = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
+// the tool picker of the rule builder: a tool and its pattern make the rule; «mcp» takes server__tool; «regola» the whole rule
+const PTOOLS = ["Bash", "Read", "Edit", "Write", "WebFetch", "WebSearch", "Glob", "Grep", "Agent", "Skill", "NotebookEdit", "mcp", "regola"];
+const PHINT = { Bash: "git status *", Read: "//srv/**", Edit: "~/progetto/**", Write: "~/progetto/**", WebFetch: "esempio.it",
+  WebSearch: "parole esatte", Glob: "src/**", Grep: "src/**", Agent: "Explore", Skill: "nome", NotebookEdit: "**/*.ipynb",
+  mcp: "server__tool, server__*", regola: "Strumento(pattern)" };
+const isAdmin = () => Boolean(me && me.role === "admin");
+const perms = {
+  open: false, file: null,  // the file as the server has it: {path, exists, hash, text, backups, problem}
+  base: null, orig: null,   // the hash the edits start from ("none": no file), and its content parsed (null: not JSON)
+  draft: null,              // the edited copy, an object
+  raw: null,                // the text of the JSON tab, when it was edited there last (sent as it is)
+  tab: "allow", sel: null, edit: null, find: "",  // the list shown, the rule open (its index), the one in the builder, the filter
+  req: null, sent: null, waitT: 0, changed: null,  // a save on its way: its id, the text sent; the hash on disk when it moved
+  await: null,              // the hash just written: the server's copy is older until the watcher posts it
+  awaitFresh: false, awaitNote: "",  // once it comes: the copy starts again from it (a version put back), with this note
+  note: "", noteBad: false, problems: [],
+};
+const pser = (o) => `${JSON.stringify(o, null, 2)}\n`;
+const pclone = (o) => (o === null ? null : JSON.parse(JSON.stringify(o)));
+
+// Claude Code's grammar of a rule (its validator, 2.1.333, as bin/voce-settings has it): Tool, or Tool(content) ending at
+// the last unescaped ")". {error} when Claude Code would skip it, {warning} when it would match less or more than it
+// seems, else {}.
+const escAt = (s, i) => { let n = 0; while (i - 1 - n >= 0 && s[i - 1 - n] === "\\") n++; return n % 2 === 1; };
+function unescIdx(s, c, last) {
+  for (let i = last ? s.length - 1 : 0; last ? i >= 0 : i < s.length; i += last ? -1 : 1) if (s[i] === c && !escAt(s, i)) return i;
+  return -1;
+}
+function ruleParse(rule) {
+  if (!rule.includes("(") && !rule.includes(")")) return { kind: "bare" };
+  const t = unescIdx(rule, "("), n = unescIdx(rule, ")", true);
+  if (t === -1 && n === -1) return { kind: "bare" };
+  if (t === -1 || n <= t || n !== rule.length - 1 || /[()]/.test(rule.slice(0, t))) return { kind: "malformed" };
+  return { kind: "call", tool: rule.slice(0, t), raw: rule.slice(t + 1, n) };
+}
+const unescCount = (s, c) => [...s].filter((x, i) => x === c && !escAt(s, i)).length;
+const starIn = (s) => [...s].some((x, i) => x === "*" && !escAt(s, i));
+const shellOp = (t) => /^(?:[|&;<>]|\d+[<>])/.test(t);
+// a Bash allow rule whose * comes before the rest of the command: the command it then approves any option for
+function starBefore(e) {
+  if (e.endsWith(":*")) return undefined;
+  const n = e.trim().split(/\s+/).filter(Boolean), r = n[0];
+  if (n.length < 3 || r === undefined || starIn(r)) return undefined;
+  let a = false;
+  for (const l of n.slice(1)) {
+    if (shellOp(l)) return undefined;
+    if (starIn(l)) { a = true; continue; }
+    if (l.startsWith("-")) continue;
+    return a ? r : undefined;
+  }
+  return undefined;
+}
+// a Bash allow rule with a * in a variable's value (VAR=a* cmd): the command it may then approve later in the line
+function starInVar(e) {
+  if (e.endsWith(":*")) return undefined;
+  const n = e.trim().split(/\s+/).filter(Boolean), r = n.findIndex((l) => !/^[A-Za-z_]\w*\+?=/.test(l)), a = n[r] ?? "";
+  return !shellOp(a) && n.slice(0, r).some(starIn) ? (/^[^*]+/.exec(a) || [])[0] : undefined;
+}
+function ruleCheck(rule, kind) {
+  if (typeof rule !== "string" || !rule.trim()) return { error: "regola vuota" };
+  const p = ruleParse(rule);
+  if (p.kind === "malformed") return { error: "malformata: Strumento o Strumento(pattern), chiusa dalla sua «)»" };
+  if (p.kind === "call" && p.raw === "") return { error: p.tool ? "parentesi vuote: toglile, o scrivi un pattern" : "parentesi vuote senza strumento" };
+  let tool = rule, content;
+  if (p.kind === "call" && p.tool) {
+    tool = p.tool;
+    if (p.raw !== "*") content = p.raw.replaceAll("\\(", "(").replaceAll("\\)", ")").replaceAll("\\\\", "\\");
+  }
+  if (tool.startsWith("mcp__")) {
+    const n = tool.indexOf("__", 5), server = n === -1 ? tool.slice(5) : n === 5 ? "" : tool.slice(5, n);
+    if (server) {
+      if (p.kind === "call") return { error: "le regole MCP non hanno pattern: mcp__server, mcp__server__tool, mcp__server__*" };
+      if (kind === "allow" && tool.includes("*") && server.includes("*")) return { error: "in «consenti» niente * nel nome del server" };
+      return {};
+    }
+  }
+  if (!tool) return { error: "manca lo strumento" };
+  if (kind === "allow" && tool.includes("*")) return { error: "in «consenti» niente * nel nome dello strumento (solo dopo mcp__server__)" };
+  if (!tool.includes("_") && tool[0] !== tool[0].toUpperCase()) return { error: "lo strumento comincia con la maiuscola" };
+  if (p.kind === "call" && /(?:^|[^\\])\\[()]/.test(p.raw) && unescCount(p.raw, "(") !== unescCount(p.raw, ")")) {
+    return { error: "«\\(» o «\\)» ambigui accanto a una parentesi" };
+  }
+  if (content === undefined) return {};
+  if (tool === "WebSearch" && /[*?]/.test(content)) return { error: "WebSearch non accetta * né ?" };
+  if (tool === "WebFetch") {
+    if (content.includes("://") || content.startsWith("http")) return { error: "WebFetch vuole domain:host, non un indirizzo" };
+    if (!content.startsWith("domain:")) return { error: "WebFetch vuole «domain:host»" };
+  }
+  if (tool === "Bash") {
+    if (content === ":*") return { error: "prefisso vuoto prima di :*" };
+    if (kind === "allow") {
+      const v = starInVar(content);
+      if (v !== undefined) return { warning: `un * nel valore di una variabile copre anche gli spazi: può approvare un altro comando con ${v} più avanti` };
+      const b = starBefore(content);
+      if (b !== undefined) return { warning: `un * prima del resto del comando approva qualunque opzione in quel punto${b === "git" ? " (per git, -c ed --exec-path eseguono comandi)" : ""}` };
+    }
+    const pre = (/^(.+):\*$/.exec(content) || [])[1];
+    if (pre !== undefined && starIn(pre.trimEnd())) return { warning: "* insieme al :* finale: letto alla lettera, quasi certamente non scatta mai" };
+    if (pre === undefined && content.includes(":*")) return { warning: ":* non in fondo: vale come un * (il : è letterale)" };
+  }
+  if (["Read", "Write", "Edit", "Glob", "NotebookRead", "NotebookEdit", "Cd"].includes(tool) && content.includes(":*")) {
+    return { error: "«:*» è solo per i prefissi di Bash: per i percorsi * e **" };
+  }
+  const as = ["Write", "NotebookEdit", "MultiEdit"].includes(tool) ? "Edit" : tool === "Glob" ? "Read" : null;
+  if (as && !content.includes(":*")) return { warning: `${tool}(…) non conta nei controlli sui file: vale ${as}(…)` };
+  return {};
+}
+// a rule's two halves, as shown: the tool, and what follows it ("" for none)
+function ruleShow(rule) {
+  const p = ruleParse(rule);
+  if (p.kind === "call" && p.tool) return { tool: p.tool, pat: p.raw };
+  if (rule.startsWith("mcp__")) return { tool: "mcp", pat: rule.slice(5) };
+  return { tool: rule, pat: "" };
+}
+// the builder: a tool from the picker and its pattern → the rule
+function ruleBuild(tool, pat) {
+  pat = pat.trim();
+  if (tool === "regola") return pat;
+  if (tool === "mcp") return pat.startsWith("mcp__") ? pat : `mcp__${pat}`;
+  if (!pat) return tool;
+  if (tool === "WebFetch" && !pat.startsWith("domain:")) pat = `domain:${pat}`;
+  return `${tool}(${pat})`;
+}
+// a rule into the builder: its tool when the picker has it, else the whole rule
+function ruleUnbuild(rule) {
+  const s = ruleShow(rule);
+  if (s.tool === "mcp") return { tool: "mcp", pat: s.pat };
+  if (PTOOLS.includes(s.tool)) return { tool: s.tool, pat: s.tool === "WebFetch" ? s.pat.replace(/^domain:/, "") : s.pat };
+  return { tool: "regola", pat: rule };
+}
+
+const plist = (o, k) => (o && o.permissions && Array.isArray(o.permissions[k]) ? o.permissions[k] : []);
+// the text a save sends: the JSON tab's as typed, else the copy, 2 spaces as Claude Code and the Telegram bridge write it
+function ptext() {
+  if (perms.raw !== null) return perms.raw;
+  return perms.draft ? pser(perms.draft) : perms.file ? perms.file.text : "";
+}
+// something to save: the JSON tab's text is not the file's, or the copy is not the file read (as data: its spacing aside)
+const pdirty = () => Boolean(perms.file) && (perms.raw !== null ? perms.raw !== (perms.file.exists ? perms.file.text : "")
+  : Boolean(perms.draft && perms.orig) && pser(perms.draft) !== pser(perms.orig));
+// what the copy changes, counted: «consenti +2 −1 · modalità»
+function diffText() {
+  let o, d;
+  try { o = perms.orig || {}; d = perms.raw !== null ? JSON.parse(perms.raw) : perms.draft || {}; } catch { return "JSON da sistemare"; }
+  const out = [];
+  for (const [k, label] of [...PLISTS, ["additionalDirectories", "cartelle"]]) {
+    const a = plist(o, k), b = plist(d, k), plus = b.filter((r) => !a.includes(r)).length, minus = a.filter((r) => !b.includes(r)).length;
+    if (plus || minus) out.push(`${label} ${plus ? `+${plus}` : ""}${plus && minus ? " " : ""}${minus ? `−${minus}` : ""}`);
+  }
+  if ((o.permissions || {}).defaultMode !== (d.permissions || {}).defaultMode) out.push("modalità");
+  const other = (x) => JSON.stringify(Object.entries(x).filter(([k]) => k !== "permissions"));
+  const otherP = (x) => JSON.stringify(Object.entries(x.permissions || {}).filter(([k]) => !["allow", "ask", "deny", "additionalDirectories", "defaultMode"].includes(k)));
+  if (other(o) !== other(d) || otherP(o) !== otherP(d)) out.push("altre chiavi");
+  return out.join(" · ") || (pdirty() ? "solo la forma del testo" : "nessuna modifica");
+}
+// the problems of the copy, as the host would refuse them: JSON, an object, the lists' rules
+function pproblems() {
+  let d;
+  try { d = perms.raw !== null ? JSON.parse(perms.raw) : perms.draft; } catch (e) { return [`JSON non valido: ${e.message}`]; }
+  if (!d || typeof d !== "object" || Array.isArray(d)) return ["non è un oggetto JSON"];
+  const p = d.permissions, out = [];
+  if (p === undefined) return [];
+  if (!p || typeof p !== "object" || Array.isArray(p)) return ["permissions non è un oggetto"];
+  for (const [k, label] of [...PLISTS, ["additionalDirectories", "cartelle"]]) {
+    if (p[k] === undefined) continue;
+    if (!Array.isArray(p[k]) || p[k].some((r) => typeof r !== "string")) { out.push(`${label}: non è una lista di testi`); continue; }
+    if (k !== "additionalDirectories") for (const r of p[k]) { const c = ruleCheck(r, k); if (c.error) out.push(`${label}: ${r}: ${c.error}`); }
+  }
+  if (p.defaultMode !== undefined && ![...PMODES, "manual"].includes(p.defaultMode)) out.push(`modalità: una di ${PMODES.join(", ")}`);
+  return out;
+}
+
+async function openSettings() {
+  if (!isAdmin()) return;
+  closePop();
+  perms.open = true;
+  perms.tab = "allow"; perms.sel = perms.edit = null; perms.find = ""; perms.file = null; perms.await = null;
+  document.body.classList.add("perms");
+  $("perms").hidden = false;
+  $("ptitle").textContent = `Permessi · ${cur.title}`;
+  trace("settings open");
+  setNote("carico…");
+  prender();
+  await psync(true);
+}
+function closeSettings() {
+  if (!perms.open) return;
+  perms.open = false;
+  $("perms").hidden = true;
+  document.body.classList.remove("perms");
+  toEnd();
+}
+// The file from the server. `fresh`: the copy starts again from it, with `note` shown; else only the versions kept are
+// taken, the copy stays. A file other than the one this page holds is never taken that way: the `settings` event of its
+// change says what to do. A save's outcome missed while the stream was closed is in `done`.
+async function psync(fresh, note = "") {
+  const a = cur.id;
+  const r = await fetch(at("api/settings")).catch(() => null);
+  if (a !== cur.id || !perms.open) return;
+  if (!r || !r.ok) return setNote(r && r.status === 403 ? "solo per chi è admin" : `non caricato: ${r ? `HTTP ${r.status}` : "rete"}`, true);
+  const h = await r.json();
+  const f = h.settings, missed = perms.req && (h.done || []).find((x) => x.req === perms.req);
+  if (missed) return psettingsDone(missed);
+  if (!f) { perms.file = null; setNote("il watcher della sessione non ha mandato il file: voce-watch è aggiornato e attivo?", true); return prender(); }
+  if (perms.await) {
+    if (f.hash !== perms.await) return;  // the server has the file from before the write: its event comes
+    fresh ||= perms.awaitFresh;
+    note ||= perms.awaitNote;
+    perms.await = null; perms.awaitFresh = false; perms.awaitNote = "";
+  }
+  if (fresh || !perms.file) {
+    perms.file = f;
+    perms.base = f.hash || "none";
+    try { perms.orig = f.exists ? JSON.parse(f.text) : {}; } catch { perms.orig = null; }
+    perms.draft = pclone(perms.orig);
+    perms.raw = perms.orig ? null : f.text;  // not JSON: only the JSON tab, to mend it
+    if (!perms.orig) perms.tab = "json";
+    perms.changed = null; perms.problems = [];
+    setNote(f.problem ? `non modificabile: ${f.problem}` : note, Boolean(f.problem));
+  } else if (f.hash === perms.base) {
+    perms.file = { ...perms.file, backups: f.backups, path: f.path };
+  }
+  prender();
+}
+function setNote(text, bad = false) { perms.note = text; perms.noteBad = bad; if (perms.open) prenderNote(); }
+function prenderNote() {
+  const n = $("pnote");
+  n.replaceChildren();
+  n.className = perms.noteBad ? "bad" : "";
+  if (perms.changed) {
+    n.className = "warn";
+    n.append(para("Il file è cambiato sul disco (un «sempre» da Telegram, o a mano)."));
+    const row = document.createElement("div");
+    row.append(pbtn("ricarica", () => { trace("settings reload"); perms.changed = null; perms.await = null; perms.awaitFresh = false; psync(true); }));
+    if (perms.orig && perms.raw === null) row.append(pbtn("unisci le mie modifiche", pmerge));
+    n.append(row);
+  }
+  if (perms.note) n.append(para(perms.note));
+  for (const x of perms.problems) n.append(para(x, true));
+  n.hidden = !n.childNodes.length;
+}
+function pbtn(label, fn, cls = "") {
+  const b = Object.assign(document.createElement("button"), { type: "button", textContent: label, className: cls });
+  b.onclick = fn;
+  return b;
+}
+// The file moved on disk while this copy was edited: the copy's own changes (rules added and taken away, per list; the
+// mode) put on the new file, to look at and save. Anything else changed needs «ricarica».
+async function pmerge() {
+  const a = cur.id;
+  const r = await fetch(at("api/settings")).catch(() => null);
+  if (a !== cur.id || !r || !r.ok) return setNote("non caricato", true);
+  const f = (await r.json()).settings;
+  let next;
+  try { next = f && f.exists ? JSON.parse(f.text) : {}; } catch { return setNote("il file nuovo non è JSON: ricarica", true); }
+  const o = perms.orig, d = perms.draft;
+  for (const [k] of [...PLISTS, ["additionalDirectories"]]) {
+    const was = plist(o, k), now = plist(d, k), gone = was.filter((x) => !now.includes(x)), came = now.filter((x) => !was.includes(x));
+    if (!gone.length && !came.length) continue;
+    next.permissions = next.permissions || {};
+    const list = plist(next, k).filter((x) => !gone.includes(x));
+    next.permissions[k] = list.concat(came.filter((x) => !list.includes(x)));
+  }
+  if ((o.permissions || {}).defaultMode !== (d.permissions || {}).defaultMode) {
+    next.permissions = next.permissions || {};
+    if ((d.permissions || {}).defaultMode === undefined) delete next.permissions.defaultMode;
+    else next.permissions.defaultMode = d.permissions.defaultMode;
+  }
+  perms.file = f; perms.base = f.hash || "none"; perms.await = null;
+  perms.orig = f.exists ? JSON.parse(f.text) : {};
+  perms.draft = next; perms.raw = null; perms.changed = null; perms.problems = [];
+  trace("settings merge");
+  setNote("le tue modifiche sono sul file nuovo: guarda e salva");
+  prender();
+}
+
+// A change of the copy: drawn again, the JSON tab's own text dropped (it is the copy's from now on)
+function pchange(fn) {
+  if (!perms.draft) return;
+  fn(perms.draft);
+  perms.raw = null;
+  perms.problems = [];
+  if (!perms.req && !perms.changed) setNote("");
+  prender();
+}
+const pperm = (d) => (d.permissions = d.permissions && typeof d.permissions === "object" ? d.permissions : {});
+const plistOf = (d, k) => { const p = pperm(d); if (!Array.isArray(p[k])) p[k] = []; return p[k]; };
+
+function prender() {
+  if (!perms.open) return;
+  const f = perms.file, d = perms.draft, can = Boolean(f && !f.problem);
+  $("ppath").textContent = f ? `${f.path}${f.exists ? "" : " (non c'è ancora)"}` : "";
+  const tabs = [...PLISTS.map(([k, l]) => [k, `${l} ${plist(d || perms.orig, k).length}`]), ["more", "altro"], ["json", "JSON"],
+    ["versions", `versioni ${f ? f.backups.length : 0}`]];
+  $("ptabs").replaceChildren(...tabs.map(([k, l]) => {
+    const b = pbtn(l, () => ptab(k));
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", perms.tab === k);
+    b.disabled = !d && !["json", "versions"].includes(k);
+    return b;
+  }));
+  const body = $("pbody"), ed = $("pedit");
+  body.replaceChildren();
+  ed.replaceChildren();
+  ed.hidden = true;
+  if (f && PLISTS.some(([k]) => k === perms.tab) && d) prenderList(body, ed, can);
+  else if (f && perms.tab === "more" && d) prenderMore(body, ed, can);
+  else if (f && perms.tab === "json") prenderJson(body, can);
+  else if (f && perms.tab === "versions") prenderVersions(body, can);
+  const bad = f ? pproblems() : [];
+  $("pdiff").textContent = f ? (bad.length ? `${bad.length} da sistemare` : diffText()) : "";
+  $("pdiff").className = bad.length ? "bad" : "";
+  $("psave").disabled = !can || !pdirty() || bad.length > 0 || Boolean(perms.req);
+  $("pundo").disabled = !pdirty() || Boolean(perms.req);
+  $("psave").textContent = perms.req ? "salvo…" : "salva";
+  prenderNote();
+}
+function ptab(k) {
+  if (perms.tab === "json" && perms.raw !== null) {  // back from the JSON tab: its text becomes the copy, if it is JSON
+    try { perms.draft = JSON.parse(perms.raw); } catch (e) { return setNote(`JSON non valido: ${e.message}`, true); }
+    if (!perms.orig) perms.orig = {};
+  }
+  perms.tab = k; perms.sel = perms.edit = null; perms.find = "";
+  prender();
+}
+function prenderList(body, ed, can) {
+  const k = perms.tab, list = plist(perms.draft, k), was = plist(perms.orig, k);
+  const find = Object.assign(document.createElement("input"), { type: "search", id: "pfind", placeholder: "cerca", value: perms.find,
+    autocapitalize: "off", spellcheck: false });
+  find.setAttribute("autocorrect", "off");
+  find.oninput = () => { perms.find = find.value; prenderRows(rows, list, was, k, can); };
+  const rows = document.createElement("div");
+  rows.className = "rules";
+  body.append(find, rows);
+  prenderRows(rows, list, was, k, can);
+  if (can) prenderBuilder(ed, k);
+}
+function prenderRows(rows, list, was, k, can) {
+  const q = perms.find.trim().toLowerCase();
+  rows.replaceChildren();
+  list.forEach((rule, i) => {
+    if (q && !rule.toLowerCase().includes(q)) return;
+    const s = ruleShow(rule), c = ruleCheck(rule, k), row = document.createElement("div");
+    row.className = `rule${was.includes(rule) ? "" : " new"}${perms.sel === i ? " sel" : ""}`;
+    const line = document.createElement("button");
+    line.type = "button";
+    line.className = "line";
+    line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
+                Object.assign(document.createElement("code"), { textContent: s.pat }));
+    line.onclick = () => { perms.sel = perms.sel === i ? null : i; prender(); };
+    row.append(line);
+    if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
+    else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
+    if (perms.sel === i && can) {
+      const acts = document.createElement("div");
+      acts.className = "racts";
+      acts.append(pbtn("modifica", () => { perms.edit = i; perms.sel = null; prender(); const t = $("ppat"); if (t) t.focus({ preventScroll: true }); }));
+      for (const [to, label] of PLISTS) {
+        if (to !== k) acts.append(pbtn(`→ ${label}`, () => pchange((d) => {
+          const from = plistOf(d, k), dest = plistOf(d, to);
+          from.splice(i, 1);
+          if (!dest.includes(rule)) dest.push(rule);
+          perms.sel = null;
+        })));
+      }
+      acts.append(pbtn("elimina", () => pchange((d) => { plistOf(d, k).splice(i, 1); perms.sel = null; }), "bad"));
+      row.append(acts);
+    }
+    rows.append(row);
+  });
+  if (!rows.childNodes.length) rows.append(para(q ? "nessuna regola trovata" : "nessuna regola", true));
+}
+// the builder, under the list: a tool, its pattern, the rule they make and what Claude Code would say of it
+function prenderBuilder(ed, k) {
+  ed.hidden = false;
+  const editing = perms.edit !== null ? plist(perms.draft, k)[perms.edit] : null;
+  const start = editing !== null && editing !== undefined ? ruleUnbuild(editing) : { tool: ed.dataset.tool || "Bash", pat: "" };
+  const sel = document.createElement("select");
+  sel.id = "ptool";
+  sel.setAttribute("aria-label", "strumento");
+  for (const t of PTOOLS) sel.append(Object.assign(document.createElement("option"), { value: t, textContent: t }));
+  sel.value = start.tool;
+  const pat = Object.assign(document.createElement("input"), { type: "text", id: "ppat", value: start.pat, autocapitalize: "off",
+    spellcheck: false, enterKeyHint: "done" });
+  pat.setAttribute("autocorrect", "off");
+  pat.setAttribute("aria-label", "pattern");
+  const out = document.createElement("p");
+  out.id = "prule";
+  const go = pbtn(editing ? "aggiorna" : "aggiungi", null, "go");
+  const show = () => {
+    pat.placeholder = PHINT[sel.value] || "";
+    const rule = ruleBuild(sel.value, pat.value), c = rule ? ruleCheck(rule, k) : {};
+    out.replaceChildren();
+    if (rule) out.append(Object.assign(document.createElement("code"), { textContent: rule }));
+    if (c.error || c.warning) out.append(Object.assign(document.createElement("span"), { className: c.error ? "err" : "wrn", textContent: ` ${c.error || c.warning}` }));
+    const dup = rule && plist(perms.draft, k).some((r, j) => r === rule && j !== perms.edit);
+    if (dup) out.append(Object.assign(document.createElement("span"), { className: "wrn", textContent: " c'è già" }));
+    go.disabled = !rule || Boolean(c.error) || dup;
+    return rule;
+  };
+  sel.onchange = () => { ed.dataset.tool = sel.value; show(); };
+  pat.oninput = show;
+  const add = () => {
+    const rule = show();
+    if (go.disabled) return;
+    pchange((d) => {
+      const l = plistOf(d, k);
+      if (perms.edit !== null) l[perms.edit] = rule; else l.push(rule);
+      perms.edit = null;
+    });
+    trace(`settings ${editing ? "edit" : "add"} list=${k}`);
+  };
+  go.onclick = add;
+  pat.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } };
+  const row = document.createElement("div");
+  row.append(sel, pat, go);
+  if (editing) row.append(pbtn("✕", () => { perms.edit = null; prender(); }, "x"));
+  ed.append(row, out);
+  show();
+}
+function prenderMore(body, ed, can) {
+  const p = (perms.draft.permissions || {}), mode = document.createElement("select");
+  mode.id = "pmode";
+  mode.append(Object.assign(document.createElement("option"), { value: "", textContent: "— non impostata —" }),
+              ...PMODES.map((m) => Object.assign(document.createElement("option"), { value: m, textContent: m })));
+  if (p.defaultMode && !PMODES.includes(p.defaultMode)) mode.append(Object.assign(document.createElement("option"), { value: p.defaultMode, textContent: p.defaultMode }));
+  mode.value = p.defaultMode || "";
+  mode.disabled = !can;
+  mode.onchange = () => pchange((d) => { if (mode.value) pperm(d).defaultMode = mode.value; else delete pperm(d).defaultMode; });
+  const lab = document.createElement("label");
+  lab.className = "mode";
+  lab.append("modalità ", mode);
+  body.append(lab, para("cartelle in più (additionalDirectories)", true));
+  const dirs = plist(perms.draft, "additionalDirectories"), was = plist(perms.orig, "additionalDirectories"), rows = document.createElement("div");
+  rows.className = "rules";
+  dirs.forEach((dir, i) => {
+    const row = document.createElement("div");
+    row.className = `rule dir${was.includes(dir) ? "" : " new"}`;
+    row.append(Object.assign(document.createElement("code"), { textContent: dir }));
+    if (can) row.append(pbtn("✕", () => pchange((d) => plistOf(d, "additionalDirectories").splice(i, 1)), "x"));
+    rows.append(row);
+  });
+  if (!dirs.length) rows.append(para("nessuna", true));
+  body.append(rows, para("Le altre chiavi del file (hooks, env, …) si cambiano nella scheda JSON.", true));
+  if (!can) return;
+  ed.hidden = false;
+  const dir = Object.assign(document.createElement("input"), { type: "text", id: "pdir", placeholder: "/percorso/della/cartella", autocapitalize: "off", spellcheck: false });
+  dir.setAttribute("autocorrect", "off");
+  const go = pbtn("aggiungi", () => {
+    const v = dir.value.trim();
+    if (!v || dirs.includes(v)) return;
+    pchange((d) => plistOf(d, "additionalDirectories").push(v));
+  }, "go");
+  const row = document.createElement("div");
+  row.append(dir, go);
+  ed.append(row);
+}
+function prenderJson(body, can) {
+  const t = document.createElement("textarea");
+  t.id = "praw";
+  t.spellcheck = false;
+  t.setAttribute("autocapitalize", "off");
+  t.setAttribute("autocorrect", "off");
+  t.readOnly = !can;
+  // as it is on disk until something changed; then the copy, 2 spaces
+  t.value = perms.raw !== null ? perms.raw : pdirty() ? pser(perms.draft) : perms.file.exists ? perms.file.text : "{}\n";
+  t.oninput = () => {
+    perms.raw = t.value;
+    const bad = pproblems();
+    $("pdiff").textContent = bad.length ? `${bad.length} da sistemare` : diffText();
+    $("pdiff").className = bad.length ? "bad" : "";
+    $("psave").disabled = !can || !pdirty() || bad.length > 0 || Boolean(perms.req);
+    $("pundo").disabled = !pdirty() || Boolean(perms.req);
+    perms.problems = bad.slice(0, 3);
+    prenderNote();
+  };
+  body.append(t);
+}
+function prenderVersions(body, can) {
+  const list = perms.file.backups;
+  body.append(para(list.length ? "Le versioni sostituite, le più recenti prima. «ripristina» rimette quella; l'attuale resta tra le versioni."
+    : "Nessuna versione ancora: ogni salvataggio da qui tiene quella che sostituisce.", true));
+  for (const b of list) {
+    const row = document.createElement("div"), when = new Date(b.time);
+    row.className = "rule ver";
+    row.append(Object.assign(document.createElement("span"), {
+      textContent: `${when.toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${bytes(b.size)} · ${b.hash.slice(0, 8)}` }));
+    if (can) row.append(pbtn("ripristina", () => prestore(b)));
+    body.append(row);
+  }
+}
+
+async function saveSettings(restore) {
+  if (perms.req || !perms.file) return;
+  const a = cur.id, text = restore ? null : ptext();
+  const body = restore ? { base: perms.base, restore: restore.name } : { base: perms.base, text };
+  perms.problems = [];
+  perms.req = "…";
+  prender();
+  const r = await fetch(at("api/settings"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  if (a !== cur.id) return;
+  const j = r ? await r.json().catch(() => ({})) : {};
+  trace(`settings ${restore ? "restore" : "save"} ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) {
+    perms.req = j.req; perms.sent = restore ? null : text;
+    setNote("salvo…");
+    clearTimeout(perms.waitT);
+    perms.waitT = setTimeout(() => { if (perms.req === j.req) setNote("il watcher non ha ancora risposto: la richiesta aspetta in coda (2 minuti al massimo)", true); }, 30000);
+    return prender();
+  }
+  perms.req = null;
+  if (r && r.status === 409 && j.error === "conflict") { perms.changed = { hash: j.hash }; setNote(""); return prender(); }
+  setNote(`non salvato: ${r ? (j.error || `HTTP ${r.status}`) : "rete"}`, true);
+  prender();
+}
+function prestore(b) {
+  if (perms.req) return;
+  const when = new Date(b.time).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  if (!confirm(`Rimetto la versione del ${when}? Quella di adesso resta tra le versioni.${pdirty() ? " Le modifiche non salvate si perdono." : ""}`)) return;
+  saveSettings(b);
+}
+// The event stream: `settings` (the file's hash, when it changed on disk or its versions did) and `settings-done` (how a
+// save went). Only an admin's page gets them.
+function psettingsEvent(m) {
+  if (!perms.open || !perms.file) return;
+  if (perms.req) return;  // a save on its way: its outcome says what the file is
+  if (m.hash === perms.base || m.hash === perms.await) return psync(false);  // the file this page holds: its versions
+  if (!pdirty()) return psync(true, "il file è cambiato sul disco: questo è il nuovo");  // nothing of ours to lose
+  perms.changed = m;
+  prender();
+}
+function psettingsDone(res) {
+  if (!perms.open || res.req !== perms.req) return;
+  clearTimeout(perms.waitT);
+  const sent = perms.sent;
+  perms.req = perms.sent = null;
+  trace(`settings done ok=${res.ok ? 1 : 0}${res.error ? ` error=${res.error.split(" ")[0]}` : ""}`);
+  if (res.ok) {
+    if (sent !== null) {  // the file is now what was sent: the copy starts from it
+      perms.base = res.hash; perms.file = { ...perms.file, exists: true, hash: res.hash, text: sent };
+      try { perms.orig = JSON.parse(sent); } catch { perms.orig = null; }
+      perms.draft = pclone(perms.orig); perms.raw = perms.orig ? null : sent;
+      perms.sel = perms.edit = null;
+      Object.assign(perms, { await: res.unchanged ? null : res.hash, awaitFresh: false, awaitNote: "" });
+      setNote(res.unchanged ? "nessuna modifica da scrivere" : "salvato: vale dalla prossima azione della sessione");
+      prender();
+      return psync(false);
+    }
+    // a version put back: its text comes with the watcher's post
+    Object.assign(perms, { await: res.hash, awaitFresh: true, awaitNote: "ripristinato: vale dalla prossima azione della sessione" });
+    setNote("ripristino…");
+    prender();
+    return psync(true);
+  }
+  if (res.error === "conflict") { perms.changed = { hash: res.hash }; setNote(""); return prender(); }
+  perms.problems = (res.problems || []).slice(0, 10);
+  setNote(`non salvato: ${res.error === "invalid" ? "il file non va bene" : res.error}`, true);
+  prender();
+}
+$("pback").onclick = closeSettings;
+$("psave").onclick = () => saveSettings(null);
+$("pundo").onclick = () => {
+  perms.draft = pclone(perms.orig);
+  perms.raw = perms.orig ? null : perms.file.text;
+  perms.sel = perms.edit = null; perms.problems = [];
+  setNote("");
+  prender();
+};
 
 // ---- pictures: a tap on one opens it full screen (#viewer, a <dialog>), with the browser's own pinch zoom: the page's
 // viewport, which forbids zooming the app, allows it while the viewer is open. ‹ ›, the arrow keys or a swipe go through
@@ -1890,13 +2477,13 @@ document.addEventListener("click", (ev) => {
 
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
 // page; fit() would bring the app back, a step behind the finger). Only the log scrolls, the box once its lines
-// overflow and the panel once it is taller than its room: a drag anywhere else is no scroll, and neither is one that
-// pushes any of them past its end, which iOS would hand on to the app.
+// overflow, the panel once it is taller than its room, and the permissions' list and JSON: a drag anywhere else is no
+// scroll, and neither is one that pushes any of them past its end, which iOS would hand on to the app.
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
   if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
-  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop");
+  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #praw, #pbody");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();

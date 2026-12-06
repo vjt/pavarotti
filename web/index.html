@@ -342,6 +342,69 @@
                 touch-action: manipulation; }
   #send { background: var(--send); color: #fff; }
   form svg { width: 1.35em; height: 1.35em; }
+  /* The session's permissions (an admin's page): in place of everything else, inside the body, so the app's room is
+     its room and the keyboard's top its bottom (fit). Its list and its JSON scroll; the builder and the save stay under. */
+  body.perms > header, body.perms > #log, body.perms > #level, body.perms > footer { display: none; }
+  #perms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #perms[hidden] { display: none; }
+  #perms button { font: inherit; font-size: .9rem; min-height: 2.5rem; padding: .3rem .75rem; border: 1px solid var(--line);
+                  border-radius: .55rem; background: var(--it); color: var(--fg); touch-action: manipulation; }
+  #perms button:disabled { opacity: .45; }
+  #perms button.bad { color: var(--bad); }
+  #perms input, #perms select, #praw { font: inherit; font-size: 16px; color: var(--fg); background: var(--it); border: 1px solid var(--line);
+                                       border-radius: .55rem; padding: .4rem .6rem; min-height: 2.5rem; }
+  #phead { display: flex; align-items: center; gap: .6rem; padding: .3rem .75rem .5rem; border-bottom: 1px solid var(--line); }
+  #phead > div { min-width: 0; }
+  #phead h2 { font-size: 1.05rem; margin: 0; }
+  #phead small { display: block; color: var(--dim); font-size: .72rem; overflow-wrap: anywhere; }
+  #perms #pback { flex: none; width: 2.5rem; padding: 0; font-size: 1.5rem; line-height: 1; }
+  #ptabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .35rem; padding: .5rem .75rem; }
+  #perms #ptabs button { padding: .2rem .3rem; font-size: .85rem; }
+  #ptabs button[aria-selected="true"] { border-color: var(--send); color: var(--send); }
+  #pnote { margin: 0 .75rem .4rem; padding: .35rem .6rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--it);
+           font-size: .85rem; }
+  #pnote[hidden] { display: none; }
+  #pnote.warn { border-color: #d9a400; }
+  #pnote.bad { border-color: var(--bad); }
+  #pnote p { margin: .15rem 0; overflow-wrap: anywhere; }
+  #pnote p.dim { color: var(--dim); font-size: .8rem; }
+  #pnote div { display: flex; flex-wrap: wrap; gap: .4rem; margin: .3rem 0 .15rem; }
+  #pbody { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 .75rem .5rem; display: flex;
+           flex-direction: column; gap: .35rem; }
+  #pbody > p { margin: .2rem 0; color: var(--dim); font-size: .85rem; }
+  #pfind { width: 100%; flex: none; }
+  #pbody .rules { display: flex; flex-direction: column; gap: .35rem; }
+  #pbody .rules > p { margin: .3rem 0; color: var(--dim); font-size: .85rem; }
+  .rule { border: 1px solid var(--line); border-radius: .55rem; background: var(--it); }
+  .rule.new { border-left: 3px solid var(--on); }
+  .rule.sel { border-color: var(--send); }
+  #perms .rule .line { display: flex; align-items: baseline; gap: .5rem; width: 100%; min-height: 2.6rem; border: 0; background: none;
+                       text-align: left; }
+  .rule .tool { flex: none; font-size: .72rem; font-weight: 600; padding: .1rem .4rem; border-radius: .35rem; background: var(--line); }
+  .rule code, #prule code { font: .85rem/1.35 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .rule p { margin: 0 .75rem .45rem; font-size: .8rem; }
+  .err { color: var(--bad); }
+  .wrn { color: #d9a400; }
+  .racts { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0 .5rem .5rem; }
+  .rule.dir, .rule.ver { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .2rem .2rem .2rem .7rem; }
+  .rule.ver span { font-size: .85rem; }
+  #perms .rule button.x { flex: none; width: 2.5rem; padding: 0; }
+  label.mode { display: flex; align-items: center; gap: .6rem; margin: .2rem 0 .4rem; }
+  label.mode select { flex: 1; }
+  #pedit { padding: .5rem .75rem 0; border-top: 1px solid var(--line); }
+  #pedit[hidden] { display: none; }
+  #pedit > div { display: flex; gap: .35rem; }
+  #ptool { flex: none; max-width: 7.5rem; }
+  #ppat, #pdir { flex: 1; min-width: 0; }
+  #perms #pedit button.go { flex: none; }
+  #perms #pedit button.x { flex: none; width: 2.5rem; padding: 0; }
+  #prule { margin: .3rem 0 0; min-height: 1.1rem; font-size: .8rem; color: var(--dim); overflow-wrap: anywhere; }
+  #praw { flex: 1; width: 100%; min-height: 10rem; resize: none; font: 14px/1.4 ui-monospace, Menlo, monospace; }
+  #pfoot { display: flex; align-items: center; gap: .4rem; padding: .5rem .75rem 0; }
+  #pdiff { flex: 1; min-width: 0; font-size: .8rem; color: var(--dim); }
+  #pdiff.bad { color: var(--bad); }
+  #perms #psave { background: var(--send); border-color: var(--send); color: #fff; }
+  #pop button.perm { margin-top: .1rem; }
 </style>
 </head>
 <body>
@@ -393,6 +456,16 @@
 <dialog id="viewer" aria-label="immagine"><img alt=""><button id="vprev" type="button" aria-label="precedente">‹</button><button
     id="vnext" type="button" aria-label="successiva">›</button><button id="vclose" type="button" aria-label="chiudi">✕</button><span
     id="vcount"></span></dialog>
+<!-- the session's permissions, .claude/settings.local.json: an admin's page only (app.js, «permissions») -->
+<section id="perms" hidden aria-label="permessi"><div id="phead"><button id="pback" type="button" aria-label="chiudi">‹</button><div><h2
+    id="ptitle">Permessi</h2><small id="ppath"></small><small>Claude Code rilegge il file da sé: vale dalla prossima azione.</small></div></div>
+  <div id="ptabs" role="tablist"></div>
+  <div id="pnote" hidden></div>
+  <div id="pbody"></div>
+  <div id="pedit" hidden></div>
+  <div id="pfoot"><span id="pdiff"></span><button id="pundo" type="button" disabled>annulla</button><button id="psave" type="button"
+      disabled>salva</button></div>
+</section>
 <script src="app.js"></script>
 </body>
 </html>

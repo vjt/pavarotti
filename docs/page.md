@@ -15,6 +15,7 @@ The page's labels are Italian:
 | «ascolto», «sento…», «risposta», «muto» | listening, hearing speech, a reply playing, muted |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
 | «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
+| «permessi della sessione» (an admin's status panel) | the session's `.claude/settings.local.json`: «consenti» allow, «chiedi» ask, «nega» deny, «altro» the mode and extra folders, «versioni» the replaced versions, «salva» / «annulla» / «ripristina» save, drop the changes, put one back; see [permissions](permissions.md) |
 
 **Listening.** «parla» opens the microphone once, inside the tap, with the browser's echo cancellation,
 noise suppression and gain control on. It stays open until «pausa». The detector compares each frame's

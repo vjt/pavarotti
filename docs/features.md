@@ -15,6 +15,9 @@
   idle), and a panel
   with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
   its context.
+- **The session's permissions**, for admins: its `.claude/settings.local.json` read and edited from the page (the
+  rules by list, a builder that checks them with Claude Code's own grammar, the whole file as JSON), saved by the host
+  only over the version read, the replaced one kept and one tap away. [More](permissions.md).
 - **Web Push** of a reply to the phones of each person who has no page open, on any agent, and a bell per agent
   to silence its notifications; the count of unread replies as the app icon's badge.
 - **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
