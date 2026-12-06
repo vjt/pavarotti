@@ -38,7 +38,10 @@ sheet in place of the conversation, for the agent in front; ‹ closes it, and s
   every change. A list edit writes the file as JSON with 2 spaces, as Claude Code and the Telegram bridge write it; the
   «JSON» tab's text is written exactly as typed.
 - **Validation.** Nothing is saved that is not JSON, not an object, has a key twice, or has a rule Claude Code would
-  reject. The grammar is Claude Code's own (its validator, read in 2.1.333): `Tool` or `Tool(content)` ending at its
+  reject. The verdicts come from [claude-tgbot](https://github.com/vjt/claude-tgbot)'s `ccrules.py`, the one
+  implementation (the page asks the server, `api/rules`, and keeps no copy; the host checks again with it before
+  writing): until a rule's verdict comes, nothing is saved. The grammar is Claude Code's own (its validator, read in
+  2.1.333, rule by rule the same verdict as its `/status`): `Tool` or `Tool(content)` ending at its
   last unescaped `)`; an uppercase tool name; no pattern on an `mcp__` rule; `WebFetch(domain:…)`; no `:*` but as a
   Bash prefix; no `*` in a tool name in «consenti» (only after `mcp__server__`). The mode is one of `default`,
   `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`. Other keys are left to Claude Code.

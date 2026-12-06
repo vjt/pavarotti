@@ -1,7 +1,7 @@
 // the session's permissions (.claude/settings.local.json) on the page: an admin's only; the lists, the builder, edit, move,
 // delete, the JSON tab, a save and its outcome, a file changed on disk (reload or merge), a version put back.
 // usage: bun test-settings.js <app.js> <index.html>. Fake rules only.
-const { page, sleep } = require("./harness.js");
+const { page, sleep, fakeRules } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
 let pass = 0, fail = 0;
 const check = (name, ok, extra = "") => { ok ? pass++ : fail++; console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok ? "" : "  " + extra}`); };
@@ -19,6 +19,7 @@ function open(role, opts = {}) {
   const route = async (url, opt, P) => {
     if (url === "/a/claude/api/history") return json({ agent: { id: "claude" }, me: { name: "x", role, speak: true }, entries: [],
       agents: [{ id: "claude", title: "Claude" }, { id: "notes", title: "Notes" }] });
+    if (url === "/a/claude/api/rules") { S.rulesAsked = (S.rulesAsked || 0) + 1; return json(fakeRules(JSON.parse(opt.body))); }
     if (url === "/a/claude/api/settings") {
       if (!opt || !opt.method || opt.method === "GET") { S.gets++; return role === "admin" ? json({ settings: S.file, done: S.done }) : json({ error: "admins only" }, 403); }
       const b = JSON.parse(opt.body);
@@ -48,15 +49,16 @@ function open(role, opts = {}) {
   await sleep(40);
   const w = P.w, d = w.document, $ = (id) => d.getElementById(id);
   const tabs = () => [...$("ptabs").children].map((b) => `${b.textContent}${b.getAttribute("aria-selected") === "true" ? "*" : ""}`);
-  const rows = () => [...$("pbody").querySelectorAll(".rule")].filter((r) => !r.hidden && !r.classList.contains("editing")).map((r) => `${r.querySelector(".tool").textContent}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
+  const rows = () => [...$("pbody").querySelectorAll(".rule")].filter((r) => !r.hidden && !r.classList.contains("editing")).map((r) => `${r.querySelector(".tool") ? r.querySelector(".tool").textContent : "?"}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
   const tab = (label) => [...$("ptabs").children].find((b) => b.textContent.startsWith(label)).click();
   const btn = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
-  const type = (el, v) => { el.value = v; el.dispatchEvent(new w.Event("input", { bubbles: true })); };
+  // typed, and the verdicts it asks for (the server's, async) come
+  const type = async (el, v) => { el.value = v; el.dispatchEvent(new w.Event("input", { bubbles: true })); await sleep(15); };
   // the editor (one, shared by every list and by the cards' «sempre»), its textarea and buttons; adding through it
   const editor = () => $("pbody").querySelector(".rule.editing .rte");
   const ta = () => editor().querySelector("textarea");
   const esave = () => btn(editor(), "salva");
-  const add = (v) => { $("padd").click(); type(ta(), v); esave().click(); };
+  const add = async (v) => { $("padd").click(); await type(ta(), v); esave().click(); await sleep(15); };
 
   P.es.emit("agent", STATE);
   $("session").click();
@@ -99,7 +101,7 @@ function open(role, opts = {}) {
     editor() && newRow.classList.contains("editing") && newRow.contains(editor()) && d.activeElement === ta()
     && kept.every((e) => e.isConnected) && $("padd").disabled);
   check("empty: «salva» off, the hint shown", esave().disabled && /Strumento\(pattern\)/.test(ta().placeholder) && ta().rows === 1);
-  type(ta(), "Bash(git log *)");
+  await type(ta(), "Bash(git log *)");
   check("typed: «salva» on, nothing to say", !esave().disabled && !editor().querySelector(".rten").textContent);
   esave().click();
   check("salva: the rule at the end, marked new; «consenti +1 −1»; «+ aggiungi» back",
@@ -107,14 +109,14 @@ function open(role, opts = {}) {
     && !$("padd").disabled, `${rows()} ${$("pdiff").textContent}`);
   check("salva: the row that was the editor is the rule's element now", $("pbody").querySelector(".rules").lastElementChild === newRow);
   $("padd").click();
-  type(ta(), "bash(ls)");
+  await type(ta(), "bash(ls)");
   check("a rule Claude Code rejects: why, no «salva»", /maiuscola/.test(editor().querySelector(".rten").textContent)
     && editor().querySelector(".rten").classList.contains("err") && esave().disabled);
-  type(ta(), "Bash(fixture-one:*)");
+  await type(ta(), "Bash(fixture-one:*)");
   check("a rule already there: «c'è già», no «salva»", /c'è già/.test(editor().querySelector(".rten").textContent) && esave().disabled);
-  type(ta(), "Bash(a)\nBash(b)");
+  await type(ta(), "Bash(a)\nBash(b)");
   check("a line break: refused", /una riga/.test(editor().querySelector(".rten").textContent) && esave().disabled);
-  type(ta(), "Bash(git * status)");
+  await type(ta(), "Bash(git * status)");
   check("a warning (a * before the rest of the command) does not stop it", editor().querySelector(".rten.wrn") && !esave().disabled);
   btn(editor(), "annulla").click();
   check("annulla: no new row, nothing changed", !editor() && rows().length === 3 && $("pdiff").textContent === "consenti +1 −1");
@@ -125,11 +127,11 @@ function open(role, opts = {}) {
   const r1 = $("pbody").querySelectorAll(".rule")[1];
   check("modifica: that block is the editor now, the whole rule in it, focused", r1.classList.contains("editing") && r1.contains(editor())
     && ta().value === "Read(//scratch/**)" && d.activeElement === ta() && $("padd").disabled);
-  type(ta(), "Read(//scratch/docs/**");
+  await type(ta(), "Read(//scratch/docs/**");
   const area = ta();
   w.eval("prender()");
   check("a redraw keeps the editor and what is typed", ta() === area && area.value === "Read(//scratch/docs/**" && /malformata/.test(editor().querySelector(".rten").textContent));
-  type(ta(), "Read(//scratch/docs/**)");
+  await type(ta(), "Read(//scratch/docs/**)");
   ta().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   check("Enter saves: replaced in place, the same element", rows()[1] === "Read|//scratch/docs/**+" && $("pbody").querySelectorAll(".rule")[1] === r1 && !editor(),
     rows().join(" "));
@@ -137,8 +139,9 @@ function open(role, opts = {}) {
   btn($("pbody"), "→ nega").click();
   check("→ nega: out of «consenti», into «nega»", tabs()[0] === "consenti 2*" && tabs()[2] === "nega 2", tabs().join(" "));
   tab("nega");
+  await sleep(15);  // a rule moved here is judged again as a deny rule (the server's verdict)
   check("«nega» lists it after its own", rows().join(" ") === "WebFetch|domain:fixture.invalid Bash|fixture-one:*+", rows().join(" "));
-  type($("pfind"), "fixture.inv");
+  await type($("pfind"), "fixture.inv");
   check("cerca: filters the rows", rows().join(" ") === "WebFetch|domain:fixture.invalid", rows().join(" "));
 
   // altro: the mode, the folders
@@ -147,7 +150,7 @@ function open(role, opts = {}) {
   check("altro: «+ aggiungi cartella», no small field", $("padd").textContent === "+ aggiungi cartella" && !$("pdir"));
   $("padd").click();
   check("a folder in the same editor", editor() && /percorso/.test(ta().placeholder));
-  type(ta(), "/scratch/more");
+  await type(ta(), "/scratch/more");
   esave().click();
   check("altro: mode and a folder", /modalità/.test($("pdiff").textContent) && /cartelle \+1/.test($("pdiff").textContent) && $("pbody").querySelector(".rule.dir code").textContent === "/scratch/more", $("pdiff").textContent);
 
@@ -168,7 +171,7 @@ function open(role, opts = {}) {
 
   // the file changed on disk, with an edit of ours pending: reload or merge
   tab("consenti");
-  add("Bash(fixture-mine)");
+  await add("Bash(fixture-mine)");
   const OTHER = { ...want, permissions: { ...want.permissions, allow: [...want.permissions.allow, "Bash(fixture-always)"] } };
   P.S.file = { ...P.S.file, hash: H3, text: `${JSON.stringify(OTHER, null, 2)}\n` };
   P.es.emit("settings", { hash: H3, exists: true, mtime_ns: 3 });
@@ -200,10 +203,10 @@ function open(role, opts = {}) {
   tab("JSON");
   const raw = $("praw");
   check("JSON: the file's own text", raw.value === P.S.file.text);
-  type(raw, "{ \"permissions\": ");
+  await type(raw, "{ \"permissions\": ");
   check("not JSON: save off, why", $("psave").disabled && /JSON non valido/.test($("pnote").textContent));
   const RAW = '{"permissions":{"allow":["Bash(fixture-raw)"]},"env":{"A":"1"}}\n';
-  type(raw, RAW);
+  await type(raw, RAW);
   check("JSON: «altre chiavi» and the rules counted", /consenti \+1 −1/.test($("pdiff").textContent) && /altre chiavi/.test($("pdiff").textContent) && !$("psave").disabled, $("pdiff").textContent);
   tab("consenti");
   check("back to a list: the JSON's rules", rows().join(" ") === "Bash|fixture-raw+");
@@ -233,7 +236,7 @@ function open(role, opts = {}) {
 
   // a stale base at the server: 409
   P.S.postReply = () => json({ error: "conflict", hash: "7".repeat(64) }, 409);
-  add("Bash(fixture-x)");
+  await add("Bash(fixture-x)");
   $("psave").click();
   await sleep(10);
   check("409 from the server: the banner", /cambiato sul disco/.test($("pnote").textContent));
@@ -253,11 +256,6 @@ function open(role, opts = {}) {
   check("switching agent closes it", $("perms").hidden && !d.body.classList.contains("perms"));
   check("trace: names and numbers only, no rule", P.traces.filter((x) => x.startsWith("settings")).length >= 5 && !P.traces.some((x) => /fixture|scratch/.test(x)),
     P.traces.filter((x) => x.startsWith("settings")).join(" / "));
-
-  // Claude Code's grammar, the same verdicts as bin/voce-settings on the same rules (test-settings.py)
-  const corpus = JSON.parse(require("fs").readFileSync(`${__dirname}/rules.json`, "utf8"));
-  const wrong = corpus.filter(([r, k, want]) => { const c = w.ruleCheck(r, k); return (c.error ? "error" : c.warning ? "warning" : "ok") !== want; });
-  check(`the rule grammar: ${corpus.length} rules, each as expected`, !wrong.length, JSON.stringify(wrong));
 
   // no file from the watcher
   const Q = open("admin", { noFile: true });

@@ -14,9 +14,13 @@ services:
       - CF_Zone_ID
       - VOCE_REPLY_TOKEN
       - VOCE_REPLY_FROM
+      - VOCE_TGBOT=/tgbot   # claude-tgbot's ccrules.py, the grammar of Claude Code's rules (mounted below)
     volumes:
       - ${VOCE_DATA}:/data
       - ${VOCE_ACME}:/acme
+      # the claude-tgbot checkout, read-only: its ccrules.py checks the rules the settings editor and the permission
+      # cards show (a directory: it follows ccrules.py replaced by a rename)
+      - ${VOCE_TGBOT:?set VOCE_TGBOT in .env to the claude-tgbot checkout (its ccrules.py checks permission rules)}:/tgbot:ro
     networks:
       lan:
         ipv4_address: ${VOCE_IP}

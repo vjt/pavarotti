@@ -74,6 +74,10 @@ Under /a/<id>/:
                                  watcher writes (bin/voce-settings, on the host: this server never touches the session's
                                  files) only if the file on disk is still `base` (its hash; "none": no file) → 202 {req};
                                  409 when the file posted is not `base` already. The outcome comes back by api/settings-done
+    POST api/rules  {kind, rules, proposed?}   an admin's page: Claude Code's verdict on each rule, from claude-tgbot's
+                                 ccrules.py (VOCE_TGBOT: its checkout, mounted read-only), the one grammar: {verdicts:
+                                 [{tool, pattern, error, warning, message, args, broader?}]} (broader: with `proposed`,
+                                 the rule at the same place, not shown to allow nothing more); 503 without ccrules.py
     POST api/settings-file  {path, exists, hash, ...}   reply side (the watcher): the file, as it is now → the admins'
                                  pages, event `settings` {hash, exists, mtime_ns} (no content: the page asks for it)
     POST api/settings-done  {req, ok, error?, problems?, hash?, backup?, unchanged?}   reply side: how a write went →
@@ -139,6 +143,8 @@ import base64
 import hashlib
 import hmac
 import html
+import importlib.machinery
+import importlib.util
 import ipaddress
 import json
 import os
@@ -247,6 +253,7 @@ BACKUP_NAME = re.compile(r"\d{8}T\d{6}-[0-9a-f]{12}\.json")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 REQ_ID = re.compile(r"[0-9a-f]{8}")
 SETTINGS_DONE = 20  # outcomes kept, for a page that missed their event
+MAX_RULES = 500  # rules in one api/rules question
 # The session's permission requests (claude-tgbot's perm/): an admin's page only
 PERM_ID = re.compile(r"[0-9a-f]{16}")
 PERM_CHOICES = ("y", "a", "n")
@@ -351,6 +358,28 @@ def watchd_ok(w):
                     and (t.get("cron") is None or text(t["cron"], 64)) and (t.get("next") is None or num(t["next"]))
                     for t in w["tasks"])
             and (w.get("more") is None or num(w["more"])) and wire(w) <= MAX_WATCHD)
+
+
+_ccrules = {"key": None, "mod": None, "lock": threading.Lock()}
+
+
+def ccrules():
+    """claude-tgbot's ccrules.py (VOCE_TGBOT: the checkout, in the container /tgbot mounted read-only), the grammar of
+    Claude Code's rules the page shows: loaded again when it changes; None when it is not there (said at start)."""
+    d = os.environ.get("VOCE_TGBOT")
+    path = os.path.join(d, "ccrules.py") if d else None
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError):
+        return None
+    with _ccrules["lock"]:
+        if _ccrules["key"] != (st.st_ino, st.st_mtime_ns):
+            sys.dont_write_bytecode = True
+            loader = importlib.machinery.SourceFileLoader("ccrules", path)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("ccrules", loader))
+            loader.exec_module(mod)
+            _ccrules.update(key=(st.st_ino, st.st_mtime_ns), mod=mod)
+        return _ccrules["mod"]
 
 
 def settings_text_error(text):
@@ -1449,6 +1478,28 @@ class Handler(BaseHTTPRequestHandler):
             req = hub.settings_ask(self.sender(agent), ask)
             log(f"{self.client_address[0]} {agent['id']} settings {'restore' if 'restore' in ask else 'write'} asked {req} by {self.sender(agent)['from']}")
             return self.send(202, {"req": req})
+        if path == "api/rules":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            obj, err = self.body(MAX_SETTINGS_BODY)
+            if obj is None:
+                return self.fail(413 if err == "body too large" else 400, err)
+            kind, rules, proposed = obj.get("kind"), obj.get("rules"), obj.get("proposed")
+            ok = lambda x: isinstance(x, list) and len(x) <= MAX_RULES and all(isinstance(r, str) and len(r) <= 1000 for r in x)  # noqa: E731
+            if kind not in ("allow", "ask", "deny") or not ok(rules) or proposed is not None and not (ok(proposed) and len(proposed) == len(rules)):
+                return self.fail(400, "kind: allow, ask or deny; rules: strings; proposed: as many")
+            cc = ccrules()
+            if cc is None:
+                return self.fail(503, "no claude-tgbot ccrules.py here: VOCE_TGBOT (the claude-tgbot checkout, mounted by docker-compose)")
+            out = []
+            for i, r in enumerate(rules):
+                v = {**cc.show(r), **cc.check(r, kind)}
+                if proposed is not None:
+                    v["broader"] = cc.within(r, proposed[i]) is not True
+                out.append(v)
+            return self.send(200, {"verdicts": out})
         if path == "api/perm":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -1685,6 +1736,8 @@ def main():
     srv.push = Push(srv.agents.data, f"https://{env.get('VOCE_DOMAIN') or 'localhost'}") if http_ece else None
     if not srv.push:
         log("push: off, no http_ece / cryptography / py_vapid")
+    if ccrules() is None:  # said, never replaced by a grammar of its own: the settings editor checks nothing without it
+        log(f"rules: no claude-tgbot ccrules.py in VOCE_TGBOT ({env.get('VOCE_TGBOT') or 'not set'}): api/rules answers 503")
     cert = env.get("VOCE_CERT", "/acme/live/fullchain.pem")
     srv.tls = TLS(cert, env.get("VOCE_KEY", "/acme/live/key.pem")) if cert else None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

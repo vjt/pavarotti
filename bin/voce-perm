@@ -10,7 +10,7 @@ claude-tgbot's hooks/permission.py: <id>.json pending (with `until` once the hoo
     voce-perm answer --dir <consumer> --data <agent data dir> --by <name>
         stdin {"id", "choice": "y"|"a"|"n", "rules"?: [...]}: writes <consumer>/perm/<id>.answer as the bridge does,
         {choice, by, chat: 0, via: "pavarotti", rules?}, only for a request still pending and not answered yet, `rules`
-        only with "a" (the «always» rules edited on the page, each one checked with Claude Code's grammar, as
+        only with "a" (the «always» rules edited on the page, each one checked with Claude Code's grammar (claude-tgbot's ccrules.py), as
         bin/voce-settings checks them). One JSON line: {ok: true} or {ok: false, error}. Logged in
         <data>/perms.log: when, who, the request's tool, the choice, the rules.
 """
@@ -32,7 +32,7 @@ DONE_SHOWN = 3600  # seconds an outcome is listed (the hook sweeps them after an
 
 
 def settings():
-    """bin/voce-settings as a module: its rule_error, Claude Code's grammar."""
+    """bin/voce-settings as a module: its grammar(), claude-tgbot's ccrules.py (VOCE_TGBOT)."""
     loader = importlib.machinery.SourceFileLoader("voce_settings", os.path.join(HERE, "voce-settings"))
     spec = importlib.util.spec_from_loader("voce_settings", loader)
     mod = importlib.util.module_from_spec(spec)
@@ -99,8 +99,12 @@ def answer(perm, data, by, req):
     if rules is not None:
         if choice != "a" or not (isinstance(rules, list) and 0 < len(rules) <= 10 and all(isinstance(r, str) for r in rules)):
             return {"ok": False, "error": "rules: only with «always», 1 to 10 rules"}
-        grammar = settings()
-        bad = [f"{r}: {e}" for r in rules for e in [grammar.rule_error(r, "allow")] if e]
+        vs = settings()
+        try:
+            cc = vs.grammar()
+        except vs.NoGrammar as e:
+            return {"ok": False, "error": str(e)}
+        bad = [f"{r}: {e}" for r in rules for e in [cc.rule_error(r, "allow")] if e]
         if any("\n" in r or len(r) > 1000 for r in rules):
             bad.append("a rule on one line, 1000 characters at most")
         if bad:

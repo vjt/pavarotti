@@ -109,4 +109,19 @@ function page(appPath, htmlPath, opts = {}) {
   P.w = w;
   return P;
 }
-module.exports = { page, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
+// api/rules in the page tests: on the real server claude-tgbot's ccrules.py answers it (test-settings.py and test-perms.py
+// check that, with the 41-rule corpus); here only the verdicts these tests need, every other rule valid, Tool(x) shown as
+// Tool and x. No grammar: a table.
+const FAKE_VERDICTS = { "bash(lower)": { error: "lowercase_tool" }, "bash(ls)": { error: "lowercase_tool" },
+  "bash(git push)": { error: "lowercase_tool" }, "Read(//scratch/docs/**": { error: "malformed" },
+  "Bash(git * status)": { warning: "bash_star_before", args: { cmd: "git" } } };
+const FAKE_WITHIN = new Set(["Bash(git push origin *)\u0000Bash(git push *)"]);
+function fakeRules(body) {
+  return { verdicts: body.rules.map((r, i) => {
+    const m = /^([^(]+)\((.*)\)$/.exec(r), v = FAKE_VERDICTS[r] || {};
+    return { tool: m ? m[1] : r, pattern: m ? m[2] : "", error: v.error || null, warning: v.warning || null, args: v.args || {},
+      message: null, ...(body.proposed ? { broader: r !== body.proposed[i] && !FAKE_WITHIN.has(`${r}\u0000${body.proposed[i]}`) } : {}) };
+  }) };
+}
+
+module.exports = { page, fakeRules, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };

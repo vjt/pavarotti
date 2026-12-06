@@ -12,6 +12,10 @@
 - Claude Code sessions running in tmux. The watcher is meant to run under
   [claude-watchd](https://github.com/vjt/claude-watchd), which runs it and sets `WATCHD_DIR`. Clearing a
   session from the page uses [claude-watchdog](https://github.com/vjt/claude-watchdog).
+- A checkout of [claude-tgbot](https://github.com/vjt/claude-tgbot): its `ccrules.py` is the grammar of Claude
+  Code's permission rules, the one implementation the settings editor and the permission cards use (the server
+  mounts it read-only, `VOCE_TGBOT` in `web/.env`; the host side reads `VOCE_TGBOT` in `~/.config/voce/env`).
+  Without it the server does not start, and the host side checks and writes no settings.
 
 ## 1. Speech: transcription and synthesis
 
@@ -85,6 +89,7 @@ mkdir -p ~/.config/voce
 cat > ~/.config/voce/env <<'EOF'
 VOCE_URL=https://voce.example.org
 VOCE_REPLY_TOKEN=<the same value as in web/.env>
+VOCE_TGBOT=/path/to/claude-tgbot              # its ccrules.py checks permission rules (voce-settings, voce-perm)
 EOF
 chmod 600 ~/.config/voce/env
 bin/voce-agent add claude "Claude"          # prints ~/.config/voce/claude.link (600): the page's link

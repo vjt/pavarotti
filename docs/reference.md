@@ -172,7 +172,8 @@ voce-settings check < text                                the problems of a sett
 
 Only `<project>/.claude/settings.local.json`, never through a link; only if the file on disk is still `base`; the
 replaced one kept in `<agent data>/settings/` (the newest 20); a line in `<agent data>/settings.log` (counts and key
-names, never a rule). See [permissions](permissions.md).
+names, never a rule). The rules are checked with claude-tgbot's `ccrules.py` (`VOCE_TGBOT`), the one grammar; without
+it `check` exits non-zero and `apply` writes nothing, saying why. See [permissions](permissions.md).
 
 ## `bin/voce-perm`
 
@@ -200,7 +201,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - Every page route under `/a/<id>/` (history, events, sending, files, voices, push, clear, model, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
-  - `api/settings` (the session's `.claude/settings.local.json`, read and saved) and `api/perms`, `api/perm` (its
+  - `api/settings` (the session's `.claude/settings.local.json`, read and saved), `api/rules` (Claude Code's verdict on
+    rules, from claude-tgbot's `ccrules.py`, mounted read-only: 503 without it) and `api/perms`, `api/perm` (its
     permission requests) want, on top of that, the user's role to be `admin`: 403 for anyone else. Their events
     (`settings`, `settings-done`, `perms`, `perm-done`, `perm-answer`) go only to admins' event streams, a request's
     push only to admins' devices, the requests' count in `peer` and `agents` only to admins' pages.

@@ -5,12 +5,15 @@
 # under a tap; the rule editor (one, in the sheet and on the card) is as wide as the block it replaces, as tall as its
 # text, never scrolls sideways, grows with a long rule, stays over the keyboard; «+ aggiungi» opens it on a new item at
 # the end of the list; no page errors. Screenshots in <out dir>.
-# usage: python3 chr-settings.py <web dir> <out dir>   (Playwright for Python, with its Chromium; e.g. the gastone-browser
-# image: docker run --rm --user 1000:1000 --network host -e HOME=/tmp -v <web>:/w:ro -v <out>:/o --entrypoint python3 <image>
-# /w/test/chr-settings.py /w /o)
+# The rules' verdicts come from claude-tgbot's ccrules.py through the server: VOCE_TGBOT must name its checkout.
+# usage: VOCE_TGBOT=<claude-tgbot dir> python3 chr-settings.py <web dir> <out dir>   (Playwright for Python, with its
+# Chromium; e.g. the gastone-browser image: docker run --rm --user 1000:1000 --network host -e HOME=/tmp -e VOCE_TGBOT=/tgbot
+# -v <claude-tgbot>:/tgbot:ro -v <web>:/w:ro -v <out>:/o --entrypoint python3 <image> /w/test/chr-settings.py /w /o)
 import hashlib, json, os, socket, subprocess, sys, tempfile, time, urllib.request
 from playwright.sync_api import sync_playwright
 WEB, OUT = sys.argv[1:3]
+if not os.path.isfile(os.path.join(os.environ.get("VOCE_TGBOT") or "/nonexistent", "ccrules.py")):
+    sys.exit("chr-settings.py: set VOCE_TGBOT to the claude-tgbot checkout (its ccrules.py judges the rules)")
 A, R = "a" * 40, "r" * 40
 K = 336
 data = tempfile.mkdtemp(prefix="voce-perm-")

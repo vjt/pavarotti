@@ -1,10 +1,14 @@
 # The settings editor's server and host side, end to end on throwaway data: web/server.py (plain HTTP on localhost),
 # bin/voce-watch for one agent whose session folder is a scratch project, bin/voce-settings, bin/voce-say. Fake people
 # (alice admin, bob publisher, carol viewer) and fake rules: nothing of a real session.
-# usage: python3 test-settings.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
+# The grammar of the rules is claude-tgbot's ccrules.py, the one implementation: VOCE_TGBOT must name its checkout.
+# usage: VOCE_TGBOT=<claude-tgbot dir> python3 test-settings.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
 import hashlib, http.client, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
+TGBOT = os.environ.get("VOCE_TGBOT")
+if not TGBOT or not os.path.isfile(os.path.join(TGBOT, "ccrules.py")):
+    sys.exit("test-settings.py: set VOCE_TGBOT to the claude-tgbot checkout (its ccrules.py is the rules' grammar)")
 A, B, C, R = "a" * 40, "b" * 40, "c" * 40, "r" * 40
 ok = fail = 0
 
@@ -257,12 +261,47 @@ check("settings.json never touched", open(SHARED, "rb").read() == SHARED_BYTES)
 r = subprocess.run(VS + ["check"], input=open(LOCAL, "rb").read(), capture_output=True)
 check("check: the file as written is clean", r.returncode == 0 and not r.stdout, r.stdout)
 
-# Claude Code's grammar: the same verdicts as the page's on the same rules (test-settings.js; warnings are the page's)
+# Claude Code's grammar, claude-tgbot's ccrules.py the one implementation: the 41 rules whose verdicts matched Claude Code's
+# /status, through voce-settings (the host's check) and through api/rules (what the page shows)
 corpus = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json")))
 wrong = [(r, k, want) for r, k, want in corpus
          if (subprocess.run(VS + ["check"], input=json.dumps({"permissions": {k: [r]}}).encode(), capture_output=True).returncode != 0)
          != (want == "error")]
-check(f"the rule grammar: {len(corpus)} rules, the errors as expected", not wrong, wrong)
+check(f"voce-settings check: {len(corpus)} rules, the errors as Claude Code's", not wrong, wrong)
+wrong = []
+for kind in ("allow", "deny"):
+    part = [(r, w) for r, k, w in corpus if k == kind]
+    code, j = req("POST", "api/rules", {"kind": kind, "rules": [r for r, _ in part]}, cookie=A)
+    got = [("error" if v["error"] else "warning" if v["warning"] else "ok") for v in j["verdicts"]] if code == 200 else []
+    wrong += [(r, w, g) for (r, w), g in zip(part, got) if g != w] or ([] if code == 200 else [code])
+check(f"api/rules: {len(corpus)} rules, error, warning or nothing as Claude Code's", not wrong, wrong)
+code, j = req("POST", "api/rules", {"kind": "allow", "rules": ["Bash(git push origin *)", "Bash(git *)", "Edit(//x/a/**)"],
+                                    "proposed": ["Bash(git push *)", "Bash(git push *)", "Edit(//x/**)"]}, cookie=A)
+check("api/rules: the split to show, broader than proposed", code == 200 and [v["broader"] for v in j["verdicts"]] == [False, True, False]
+      and j["verdicts"][0]["tool"] == "Bash" and j["verdicts"][0]["pattern"] == "git push origin *", j)
+check("api/rules: admins only", req("POST", "api/rules", {"kind": "allow", "rules": ["Bash"]}, cookie=B)[0] == 403
+      and req("POST", "api/rules", {"kind": "allow", "rules": ["Bash"]}, cookie=C)[0] == 403
+      and req("POST", "api/rules", {"kind": "allow", "rules": ["Bash"]})[0] == 401)
+check("api/rules: a bad question: 400", req("POST", "api/rules", {"kind": "maybe", "rules": ["Bash"]}, cookie=A)[0] == 400
+      and req("POST", "api/rules", {"kind": "allow", "rules": ["Bash"], "proposed": []}, cookie=A)[0] == 400)
+# no grammar: said, nothing judged, nothing written
+s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); port2 = s2.getsockname()[1]; s2.close()
+log2 = open(os.path.join(tmp, "srv2.log"), "w")
+env2 = {k: v for k, v in os.environ.items() if k != "VOCE_TGBOT"}
+srv2 = subprocess.Popen([sys.executable, os.path.join(PAV, "web", "server.py")], stderr=log2,
+                        env=dict(env2, VOCE_REPLY_TOKEN=R, VOCE_DATA=data, VOCE_PORT=str(port2), VOCE_CERT=""))
+time.sleep(1.2)
+r2 = urllib.request.Request(f"http://127.0.0.1:{port2}/a/notes/api/rules", data=json.dumps({"kind": "allow", "rules": ["Bash"]}).encode(),
+                            method="POST", headers={"Cookie": f"voce_notes={A}", "Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(r2, timeout=10); code2 = 200
+except urllib.error.HTTPError as e:
+    code2, why2 = e.code, json.loads(e.read())["error"]
+srv2.terminate(); srv2.wait(5)
+check("no VOCE_TGBOT: api/rules 503, the start says so", code2 == 503 and "VOCE_TGBOT" in why2 and "no claude-tgbot ccrules.py" in open(os.path.join(tmp, "srv2.log")).read(), code2)
+r = subprocess.run(VS + ["apply", "--dir", os.path.join(d2, "p"), "--data", os.path.join(d2, "data"), "--by", "x"], capture_output=True, text=True,
+                   input=json.dumps({"base": "none", "text": '{"permissions": {"allow": ["Bash"]}}'}), env=dict(env2, VOCE_ENV="/dev/null"))
+check("no VOCE_TGBOT: voce-settings writes nothing, says why", json.loads(r.stdout)["ok"] is False and "VOCE_TGBOT" in json.loads(r.stdout)["error"], r.stdout)
 
 os.killpg(watch.pid, signal.SIGTERM)
 srv.terminate()

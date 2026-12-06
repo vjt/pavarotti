@@ -1854,99 +1854,56 @@ const perms = {
 const pser = (o) => `${JSON.stringify(o, null, 2)}\n`;
 const pclone = (o) => (o === null ? null : JSON.parse(JSON.stringify(o)));
 
-// Claude Code's grammar of a rule (its validator, 2.1.333, as bin/voce-settings has it): Tool, or Tool(content) ending at
-// the last unescaped ")". {error} when Claude Code would skip it, {warning} when it would match less or more than it
-// seems, else {}.
-const escAt = (s, i) => { let n = 0; while (i - 1 - n >= 0 && s[i - 1 - n] === "\\") n++; return n % 2 === 1; };
-function unescIdx(s, c, last) {
-  for (let i = last ? s.length - 1 : 0; last ? i >= 0 : i < s.length; i += last ? -1 : 1) if (s[i] === c && !escAt(s, i)) return i;
-  return -1;
+// Claude Code's verdict on a rule comes from the server (api/rules): claude-tgbot's ccrules.py, the one implementation of
+// its grammar. The page keeps no copy of it: it shows the verdict, {tool, pattern, error, warning, args, message,
+// broader?}, in its own words (VSAY), and where a verdict has not come it judges nothing: no «salva», no «sempre».
+const verdicts = new Map();  // `${kind}\0${rule}\0${proposed}` → verdict, for the page's life
+const vasked = new Map();    // the same keys → the promise of the question on its way
+const vkey = (kind, rule, proposed = "") => `${kind}\u0000${rule}\u0000${proposed}`;
+let verror = "";             // why the last question failed: said, never guessed past
+// the verdicts of `rules` (with `proposed`: whether each is broader than the one at its place): one question for those
+// with none yet
+function verdictsFor(kind, rules, proposed) {
+  const keys = rules.map((r, i) => vkey(kind, r, proposed ? proposed[i] : ""));
+  const miss = [...new Set(keys.filter((k) => !verdicts.has(k) && !vasked.has(k)))];
+  if (miss.length) {
+    const ask = miss.map((k) => k.split("\u0000"));
+    const pr = fetch(at("api/rules"), { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, rules: ask.map((x) => x[1]), ...(proposed ? { proposed: ask.map((x) => x[2]) } : {}) }) })
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !Array.isArray(j.verdicts)) throw new Error(j.error || `HTTP ${r.status}`);
+        miss.forEach((k, n) => verdicts.set(k, j.verdicts[n]));
+        verror = "";
+      })
+      .catch((e) => { verror = `verifica delle regole non riuscita: ${e.message}`; throw e; })
+      .finally(() => miss.forEach((k) => vasked.delete(k)));
+    miss.forEach((k) => vasked.set(k, pr));
+  }
+  return Promise.all(keys.map((k) => vasked.get(k))).then(() => keys.map((k) => verdicts.get(k)));
 }
-function ruleParse(rule) {
-  if (!rule.includes("(") && !rule.includes(")")) return { kind: "bare" };
-  const t = unescIdx(rule, "("), n = unescIdx(rule, ")", true);
-  if (t === -1 && n === -1) return { kind: "bare" };
-  if (t === -1 || n <= t || n !== rule.length - 1 || /[()]/.test(rule.slice(0, t))) return { kind: "malformed" };
-  return { kind: "call", tool: rule.slice(0, t), raw: rule.slice(t + 1, n) };
-}
-const unescCount = (s, c) => [...s].filter((x, i) => x === c && !escAt(s, i)).length;
-const starIn = (s) => [...s].some((x, i) => x === "*" && !escAt(s, i));
-const shellOp = (t) => /^(?:[|&;<>]|\d+[<>])/.test(t);
-// a Bash allow rule whose * comes before the rest of the command: the command it then approves any option for
-function starBefore(e) {
-  if (e.endsWith(":*")) return undefined;
-  const n = e.trim().split(/\s+/).filter(Boolean), r = n[0];
-  if (n.length < 3 || r === undefined || starIn(r)) return undefined;
-  let a = false;
-  for (const l of n.slice(1)) {
-    if (shellOp(l)) return undefined;
-    if (starIn(l)) { a = true; continue; }
-    if (l.startsWith("-")) continue;
-    return a ? r : undefined;
-  }
-  return undefined;
-}
-// a Bash allow rule with a * in a variable's value (VAR=a* cmd): the command it may then approve later in the line
-function starInVar(e) {
-  if (e.endsWith(":*")) return undefined;
-  const n = e.trim().split(/\s+/).filter(Boolean), r = n.findIndex((l) => !/^[A-Za-z_]\w*\+?=/.test(l)), a = n[r] ?? "";
-  return !shellOp(a) && n.slice(0, r).some(starIn) ? (/^[^*]+/.exec(a) || [])[0] : undefined;
-}
-function ruleCheck(rule, kind) {
-  if (typeof rule !== "string" || !rule.trim()) return { error: "regola vuota" };
-  const p = ruleParse(rule);
-  if (p.kind === "malformed") return { error: "malformata: Strumento o Strumento(pattern), chiusa dalla sua «)»" };
-  if (p.kind === "call" && p.raw === "") return { error: p.tool ? "parentesi vuote: toglile, o scrivi un pattern" : "parentesi vuote senza strumento" };
-  let tool = rule, content;
-  if (p.kind === "call" && p.tool) {
-    tool = p.tool;
-    if (p.raw !== "*") content = p.raw.replaceAll("\\(", "(").replaceAll("\\)", ")").replaceAll("\\\\", "\\");
-  }
-  if (tool.startsWith("mcp__")) {
-    const n = tool.indexOf("__", 5), server = n === -1 ? tool.slice(5) : n === 5 ? "" : tool.slice(5, n);
-    if (server) {
-      if (p.kind === "call") return { error: "le regole MCP non hanno pattern: mcp__server, mcp__server__tool, mcp__server__*" };
-      if (kind === "allow" && tool.includes("*") && server.includes("*")) return { error: "in «consenti» niente * nel nome del server" };
-      return {};
-    }
-  }
-  if (!tool) return { error: "manca lo strumento" };
-  if (kind === "allow" && tool.includes("*")) return { error: "in «consenti» niente * nel nome dello strumento (solo dopo mcp__server__)" };
-  if (!tool.includes("_") && tool[0] !== tool[0].toUpperCase()) return { error: "lo strumento comincia con la maiuscola" };
-  if (p.kind === "call" && /(?:^|[^\\])\\[()]/.test(p.raw) && unescCount(p.raw, "(") !== unescCount(p.raw, ")")) {
-    return { error: "«\\(» o «\\)» ambigui accanto a una parentesi" };
-  }
-  if (content === undefined) return {};
-  if (tool === "WebSearch" && /[*?]/.test(content)) return { error: "WebSearch non accetta * né ?" };
-  if (tool === "WebFetch") {
-    if (content.includes("://") || content.startsWith("http")) return { error: "WebFetch vuole domain:host, non un indirizzo" };
-    if (!content.startsWith("domain:")) return { error: "WebFetch vuole «domain:host»" };
-  }
-  if (tool === "Bash") {
-    if (content === ":*") return { error: "prefisso vuoto prima di :*" };
-    if (kind === "allow") {
-      const v = starInVar(content);
-      if (v !== undefined) return { warning: `un * nel valore di una variabile copre anche gli spazi: può approvare un altro comando con ${v} più avanti` };
-      const b = starBefore(content);
-      if (b !== undefined) return { warning: `un * prima del resto del comando approva qualunque opzione in quel punto${b === "git" ? " (per git, -c ed --exec-path eseguono comandi)" : ""}` };
-    }
-    const pre = (/^(.+):\*$/.exec(content) || [])[1];
-    if (pre !== undefined && starIn(pre.trimEnd())) return { warning: "* insieme al :* finale: letto alla lettera, quasi certamente non scatta mai" };
-    if (pre === undefined && content.includes(":*")) return { warning: ":* non in fondo: vale come un * (il : è letterale)" };
-  }
-  if (["Read", "Write", "Edit", "Glob", "NotebookRead", "NotebookEdit", "Cd"].includes(tool) && content.includes(":*")) {
-    return { error: "«:*» è solo per i prefissi di Bash: per i percorsi * e **" };
-  }
-  const as = ["Write", "NotebookEdit", "MultiEdit"].includes(tool) ? "Edit" : tool === "Glob" ? "Read" : null;
-  if (as && !content.includes(":*")) return { warning: `${tool}(…) non conta nei controlli sui file: vale ${as}(…)` };
-  return {};
-}
-// a rule's two halves, as shown: the tool, and what follows it ("" for none)
-function ruleShow(rule) {
-  const p = ruleParse(rule);
-  if (p.kind === "call" && p.tool) return { tool: p.tool, pat: p.raw };
-  if (rule.startsWith("mcp__")) return { tool: "mcp", pat: rule.slice(5) };
-  return { tool: rule, pat: "" };
+const verdictOf = (kind, rule) => verdicts.get(vkey(kind, rule));
+// the verdict in the page's words: {error} or {warning} (an unknown code: the server's English)
+const VSAY = {
+  empty: "regola vuota", malformed: "malformata: Strumento o Strumento(pattern), chiusa dalla sua «)»",
+  empty_parens: "parentesi vuote: toglile, o scrivi un pattern", empty_parens_no_tool: "parentesi vuote senza strumento",
+  mcp_pattern: "le regole MCP non hanno pattern: mcp__server, mcp__server__tool, mcp__server__*",
+  mcp_server_wildcard: "in «consenti» niente * nel nome del server", empty_tool: "manca lo strumento",
+  tool_wildcard: "in «consenti» niente * nel nome dello strumento (solo dopo mcp__server__)",
+  lowercase_tool: "lo strumento comincia con la maiuscola", ambiguous_escape: "«\\(» o «\\)» ambigui accanto a una parentesi",
+  websearch_wildcard: "WebSearch non accetta * né ?", webfetch_url: "WebFetch vuole domain:host, non un indirizzo",
+  webfetch_domain: "WebFetch vuole «domain:host»", bash_empty_prefix: "prefisso vuoto prima di :*",
+  path_prefix: "«:*» è solo per i prefissi di Bash: per i percorsi * e **",
+  bash_star_in_var: (a) => `un * nel valore di una variabile copre anche gli spazi: può approvare un altro comando con ${a.cmd} più avanti`,
+  bash_star_before: (a) => `un * prima del resto del comando approva qualunque opzione in quel punto${a.cmd === "git" ? " (per git, -c ed --exec-path eseguono comandi)" : ""}`,
+  bash_star_and_prefix: "* insieme al :* finale: letto alla lettera, quasi certamente non scatta mai",
+  bash_prefix_not_last: ":* non in fondo: vale come un * (il : è letterale)",
+  file_rule_unread: (a) => `${a.tool}(…) non conta nei controlli sui file: vale ${a.as}(…)`,
+};
+function vtext(v) {
+  if (!v) return {};
+  const say = (code) => { const t = VSAY[code]; return typeof t === "function" ? t(v.args || {}) : t || v.message || code; };
+  return v.error ? { error: say(v.error) } : v.warning ? { warning: say(v.warning) } : {};
 }
 
 const plist = (o, k) => (o && o.permissions && Array.isArray(o.permissions[k]) ? o.permissions[k] : []);
@@ -1973,8 +1930,10 @@ function diffText() {
   if (other(o) !== other(d) || otherP(o) !== otherP(d)) out.push("altre chiavi");
   return out.join(" · ") || (pdirty() ? "solo la forma del testo" : "nessuna modifica");
 }
-// the problems of the copy, as the host would refuse them: JSON, an object, the lists' rules
-function pproblems() {
+// The problems of the copy, as the host would refuse them: JSON, an object, the lists' rules (by their verdicts). A rule
+// with no verdict yet counts as a problem until it comes (the save waits for it), and is asked for (`ask`: a user's
+// action; its answer draws again without asking, so a server that cannot answer is not asked in a loop).
+function pproblems(ask = true) {
   let d;
   try { d = perms.raw !== null ? JSON.parse(perms.raw) : perms.draft; } catch (e) { return [`JSON non valido: ${e.message}`]; }
   if (!d || typeof d !== "object" || Array.isArray(d)) return ["non è un oggetto JSON"];
@@ -1984,10 +1943,23 @@ function pproblems() {
   for (const [k, label] of [...PLISTS, ["additionalDirectories", "cartelle"]]) {
     if (p[k] === undefined) continue;
     if (!Array.isArray(p[k]) || p[k].some((r) => typeof r !== "string")) { out.push(`${label}: non è una lista di testi`); continue; }
-    if (k !== "additionalDirectories") for (const r of p[k]) { const c = ruleCheck(r, k); if (c.error) out.push(`${label}: ${r}: ${c.error}`); }
+    if (k === "additionalDirectories") continue;
+    const missing = p[k].filter((r) => !verdictOf(k, r));
+    if (missing.length) {
+      out.push(verror || `${label}: verifica in corso`);
+      if (ask) verdictsFor(k, missing).then(pverified, pverified);
+    }
+    for (const r of p[k]) { const t = vtext(verdictOf(k, r)); if (t.error) out.push(`${label}: ${r}: ${t.error}`); }
   }
   if (p.defaultMode !== undefined && ![...PMODES, "manual"].includes(p.defaultMode)) out.push(`modalità: una di ${PMODES.join(", ")}`);
   return out;
+}
+// verdicts came (or the question failed): the rows and the save drawn again, nothing asked
+function pverified() {
+  if (!perms.open) return;
+  if (pkey()) prenderRows();
+  if (perms.tab === "json") perms.problems = pproblems(false).slice(0, 3);
+  pstate(false);
 }
 
 async function openSettings() {
@@ -2147,7 +2119,11 @@ function prender() {
     $("padd").textContent = k === PDIRS ? "+ aggiungi cartella" : "+ aggiungi regola";
     $("padd").disabled = perms.edit !== null || Boolean(perms.req);
   }
-  const bad = f ? pproblems() : [];
+  pstate();
+}
+// what changed, what is wrong, and the save's buttons
+function pstate(ask = true) {
+  const f = perms.file, can = Boolean(f && !f.problem), bad = f ? pproblems(ask) : [];
   $("pdiff").textContent = f ? (bad.length ? `${bad.length} da sistemare` : diffText()) : "";
   $("pdiff").className = bad.length ? "bad" : "";
   $("psave").disabled = !can || !pdirty() || bad.length > 0 || Boolean(perms.req);
@@ -2234,31 +2210,32 @@ function paintRow(row, rule, i, k, was, can) {
     e.start();
     return;
   }
-  if (row.dataset.shown !== rule) {
+  const v = k === PDIRS ? null : verdictOf(k, rule), shown = `${rule}\u0001${v ? "v" : ""}`;
+  if (row.dataset.shown !== shown) {  // drawn again when its verdict comes: until then the rule as written, nothing said
     const line = Object.assign(document.createElement("button"), { type: "button", className: "line" });
-    if (k === PDIRS) line.append(Object.assign(document.createElement("code"), { textContent: rule }));
+    if (!v) line.append(Object.assign(document.createElement("code"), { textContent: rule }));
     else {
-      const s = ruleShow(rule);
-      line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
-                  Object.assign(document.createElement("code"), { textContent: s.pat }));
+      line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: v.tool }),
+                  Object.assign(document.createElement("code"), { textContent: v.pattern }));
     }
     line.onclick = () => { const j = Number(row.dataset.i); perms.sel = perms.sel === j ? null : j; prender(); };
     row.replaceChildren(line);
-    const c = k === PDIRS ? {} : ruleCheck(rule, k);
+    const c = vtext(v);
     if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
     else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
-    row.dataset.shown = rule;
+    row.dataset.shown = shown;
   }
   const acts = row.querySelector(":scope > .racts");
   if (acts) acts.remove();
   if (perms.sel === i && can) row.append(ruleActs(rule, i, k));
 }
-// what the editor says of an item as it is typed: Claude Code's verdict on a rule, and one already in the list
+// what the editor says of an item as it is typed: Claude Code's verdict on a rule (a promise: the server's), and one
+// already in the list
 function itemCheck(v, i, k) {
   const dup = plist(perms.draft, k).some((r, j) => r === v && j !== i) ? { error: "c'è già" } : null;
   if (k === PDIRS) return dup || {};
-  const c = ruleCheck(v, k);
-  return c.error ? c : dup || c;
+  const say = (c) => { const t = vtext(c); return t.error ? t : dup || t; };
+  return verdictOf(k, v) ? say(verdictOf(k, v)) : verdictsFor(k, [v]).then(([c]) => say(c));  // known: at once
 }
 // under the item open: modifica (its editor in its place), to another list, elimina (for the item at index i, as the list
 // is now)
@@ -2298,20 +2275,36 @@ function prenderMore(body, can) {
 // The editor of a rule (or a folder), in place of the block that shows it: one for every list of the sheet and for the
 // «sempre» of a permission request. A textarea as wide as the block and as tall as what is in it (it grows with the text
 // and wraps, never scrolls sideways), what Claude Code would say of it as it is typed, «salva» and «annulla».
-// check(value) → {error?, warning?}: an error turns «salva» off. A rule is one line: Enter saves, a line break is refused.
+// check(value) → {error?, warning?}, or the promise of it (until it comes, no «salva»; a failure is an error): an error
+// turns «salva» off. A rule is one line: Enter saves, a line break is refused.
 // start(), once it is in the page: its height, the check, the focus (inside the tap that opened it: the keyboard comes up).
 function ruleEditor({ value, placeholder = "", check, onSave, onCancel }) {
   const box = Object.assign(document.createElement("div"), { className: "rte" }), t = document.createElement("textarea");
   Object.assign(t, { value, placeholder, rows: 1, spellcheck: false, enterKeyHint: "done" });
   for (const [a, v] of [["autocapitalize", "off"], ["autocorrect", "off"], ["aria-label", "regola"]]) t.setAttribute(a, v);
   const note = Object.assign(document.createElement("p"), { className: "rten" }), bar = Object.assign(document.createElement("div"), { className: "rteb" });
-  const show = () => {
-    const v = t.value.trim(), c = t.value.includes("\n") ? { error: "una regola sta su una riga" } : v ? check(v) : {};
+  let seq = 0, wait = Promise.resolve(), judged = null;  // judged: the text whose verdict is shown
+  const paint = (c, text) => {
     note.textContent = c.error || c.warning || "";
     note.className = `rten${c.error ? " err" : c.warning ? " wrn" : ""}`;
-    save.disabled = !v || Boolean(c.error);
+    save.disabled = !text.trim() || Boolean(c.error);
+    judged = text;
   };
-  const go = () => { show(); if (!save.disabled) onSave(t.value.trim()); };
+  const show = () => {
+    const text = t.value, v = text.trim(), my = ++seq, c = text.includes("\n") ? { error: "una regola sta su una riga" } : v ? check(v) : {};
+    judged = null;
+    if (!c || typeof c.then !== "function") { wait = Promise.resolve(); return paint(c, text); }
+    save.disabled = true;
+    note.textContent = "verifico…";
+    note.className = "rten";
+    wait = c.then((r) => { if (my === seq) paint(r, text); }, (e) => { if (my === seq) paint({ error: `verifica non riuscita: ${e.message}` }, text); });
+  };
+  // the verdict of what is typed shown: saved now; else once it comes
+  const go = () => {
+    if (judged === t.value) { if (!save.disabled) onSave(t.value.trim()); return; }
+    show();
+    wait.then(() => { if (judged === t.value && !save.disabled) onSave(t.value.trim()); });
+  };
   const save = pbtn("salva", go, "go"), cancel = pbtn("annulla", () => onCancel());
   t.oninput = () => { fitArea(t); show(); };
   t.onkeydown = (ev) => {
@@ -2465,34 +2458,6 @@ const asks = { list: [], cards: new Map(), sent: new Map(), loaded: null };  // 
 const ASK_GONE_MS = 4000;  // a card that ended stays this long, saying how
 const VERDICT = { y: "sì", a: "sempre", n: "no" };
 
-// fnmatch's (the gate's: fnmatchcase): * anything, ? one character, [...] a set
-function globRe(p) {
-  let s = "";
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === "*") s += "[\\s\\S]*";
-    else if (c === "?") s += "[\\s\\S]";
-    else if (c === "[") {
-      const j = p.indexOf("]", i + 2);
-      if (j === -1) { s += "\\["; continue; }
-      let set = p.slice(i + 1, j).replace(/\\/g, "\\\\");
-      if (set[0] === "!") set = `^${set.slice(1)}`;
-      s += `[${set}]`;
-      i = j;
-    } else s += c.replace(/[.+^${}()|\\/]/g, "\\$&");
-  }
-  return new RegExp(`^${s}$`);
-}
-// whether rule e is the proposed rule p or narrower: the same tool, and e's own text is one of the things p's pattern
-// matches (a bare tool is everything). Anything else is broader, or another rule.
-function ruleWithin(e, p) {
-  const a = ruleShow(e), b = ruleShow(p);
-  if (a.tool !== b.tool) return false;
-  if (!b.pat) return true;
-  if (!a.pat) return false;
-  return globRe(b.pat).test(a.pat);
-}
-
 async function loadAsks() {
   const a = cur.id;
   if (!isAdmin()) return;
@@ -2565,34 +2530,55 @@ function askRule(c, i) {
   view();
   return blk;
 }
-// a «sempre» rule: Claude Code's verdict, and one that is not provably narrower than the one proposed
+// a «sempre» rule: Claude Code's verdict, and whether it is not shown to allow nothing more than the one proposed (the
+// server's, ccrules.within): a promise
 function askRuleCheck(c, v, i) {
-  const k = ruleCheck(v, "allow");
-  if (k.error) return k;
-  if (v !== c.p.rules[i] && !ruleWithin(v, c.p.rules[i])) return { warning: `più larga di quella proposta (${c.p.rules[i]})` };
-  return k;
+  const say = (k) => {
+    const t = vtext(k);
+    return t.error ? t : k.broader ? { warning: `più larga di quella proposta (${c.p.rules[i]})` } : t;
+  };
+  const known = verdicts.get(vkey("allow", v, c.p.rules[i]));
+  return known ? say(known) : verdictsFor("allow", [v], [c.p.rules[i]]).then(([k]) => say(k));
 }
-// the rules «sempre» will send: errors (no «sempre»), broader than proposed (a warning, «sempre» asks first); while one is
-// being edited, no «sempre» (it would send the rule as it was)
+// the rules «sempre» will send, by their verdicts (the server's): errors (no «sempre»), broader than proposed (a warning,
+// «sempre» asks first); until the verdicts come, and while one is being edited, no «sempre» (it would send the rule as
+// it was)
 function askCheck(c) {
-  const out = [];
-  c.broader = false;
-  c.bad = false;
-  c.rules.forEach((r, i) => {
-    const k = askRuleCheck(c, r, i);
-    if (k.error) { c.bad = true; out.push(`${r || "(vuota)"}: ${k.error}`); return; }
-    if (r !== c.p.rules[i] && !ruleWithin(r, c.p.rules[i])) c.broader = true;
-    if (k.warning) out.push(`${r}: ${k.warning}`);
+  const my = c.checked = (c.checked || 0) + 1;
+  const apply = (vs) => {
+    if (my !== c.checked) return;
+    const out = [];
+    c.broader = c.bad = false;
+    vs.forEach((k, i) => {
+      const r = c.rules[i], t = vtext(k);
+      if (t.error) { c.bad = true; out.push(`${r || "(vuota)"}: ${t.error}`); return; }
+      if (k.broader) { c.broader = true; out.push(`${r}: più larga di quella proposta (${c.p.rules[i]})`); }
+      else if (t.warning) out.push(`${r}: ${t.warning}`);
+    });
+    c.verified = true;
+    c.note.textContent = out.join(" · ");
+    c.note.className = `an${c.bad ? " err" : out.length ? " wrn" : ""}`;
+    askButtons(c);
+  };
+  const known = c.rules.map((r, i) => verdicts.get(vkey("allow", r, c.p.rules[i])));
+  if (known.every(Boolean)) return apply(known);  // all known: at once
+  c.verified = false;
+  askButtons(c);
+  verdictsFor("allow", c.rules, c.p.rules).then(apply, (e) => {
+    if (my !== c.checked) return;
+    c.note.textContent = `verifica non riuscita: ${e.message}`;
+    c.note.className = "an err";
+    askButtons(c);
   });
-  c.note.textContent = out.join(" · ");
-  c.note.className = `an${c.bad ? " err" : out.length ? " wrn" : ""}`;
-  const a = c.btns.find((b) => b.className === "ka");
-  if (a) a.disabled = c.bad || c.editing > 0 || c.gone || Boolean(c.req);
+}
+function askButtons(c) {
+  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req) || (b.className === "ka" && (c.bad || c.editing > 0 || !c.verified));
+  for (const b of c.el.querySelectorAll(".arule button.am")) b.disabled = c.gone || Boolean(c.req);
 }
 async function askAnswer(c, choice) {
   if (c.gone || c.req) return;
   const rules = c.rules, edited = choice === "a" && rules.some((r, i) => r !== c.p.rules[i]);
-  if (choice === "a" && (c.bad || c.editing)) return;
+  if (choice === "a" && (c.bad || c.editing || !c.verified)) return;
   if (choice === "a" && c.broader && !confirm("La regola è più larga di quella proposta. La salvo così?")) return;
   const a = cur.id;
   c.req = "…";
@@ -2610,8 +2596,7 @@ async function askAnswer(c, choice) {
 function askStatus(c, text, bad = false) {
   c.status.textContent = text;
   c.status.className = `as${bad ? " err" : ""}`;
-  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req) || (b.className === "ka" && (c.bad || c.editing > 0));
-  for (const b of c.el.querySelectorAll(".arule button.am")) b.disabled = c.gone || Boolean(c.req);
+  askButtons(c);
 }
 // An answer from here, written or refused by the watcher (api/perm-answer)
 function askAnswered(r) {

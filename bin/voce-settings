@@ -19,9 +19,13 @@ on the host, as the session's user. That one file only: never .claude/settings.j
 
 What check refuses: more than MAX_TEXT bytes; not JSON (NaN and Infinity included); a key twice in one object (one of
 the two would be lost); not an object; `permissions` not an object; allow, deny, ask not lists of strings, or a rule in
-them that Claude Code rejects (rule_error); additionalDirectories not a list of strings; defaultMode not one of MODES;
+them that Claude Code rejects; additionalDirectories not a list of strings; defaultMode not one of MODES;
 disableBypassPermissionsMode or disableAutoMode not "disable"; the block* and denyInsteadOfPrompting switches not true
 or false. Other keys (hooks, env, enabledPlugins, ...) are Claude Code's to judge: kept as they are.
+
+The grammar of a rule is claude-tgbot's ccrules.py, the one implementation (Claude Code's validator, matched rule by rule
+against its /status): VOCE_TGBOT, the claude-tgbot checkout, in the environment or in VOCE_ENV's file
+(~/.config/voce/env). Without it nothing is checked, so nothing is written: an error, never a grammar of its own.
 
 Claude Code (2.1.333, measured) reloads this file while the session runs: a rule added or removed takes effect at the
 next tool call, within seconds, no restart.
@@ -42,88 +46,28 @@ HASH = re.compile(r"[0-9a-f]{64}")
 LISTS = ("allow", "ask", "deny")
 MODES = ("acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan", "manual")  # manual: default's alias
 SWITCHES = ("blockReadsOutsideWorkingDirectories", "blockWritesOutsideWorkingDirectories", "denyInsteadOfPrompting")
-# Claude Code's own grammar of a permission rule, ported from its validator (2.1.333): Tool, or Tool(content), the
-# content ending at the last unescaped ")" which ends the rule. Only the errors (the rule is skipped); its warnings
-# (a rule that never matches, or matches more than it seems) are the page's (app.js, ruleCheck).
-FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "NotebookRead", "NotebookEdit", "Cd")
+class NoGrammar(Exception):
+    """claude-tgbot's ccrules.py is not where VOCE_TGBOT says (or VOCE_TGBOT is not set)."""
 
 
-def _escaped(s, i):
-    n = 0
-    while i - 1 - n >= 0 and s[i - 1 - n] == "\\":
-        n += 1
-    return n % 2 == 1
-
-
-def _unescaped(s, c, last=False):
-    for i in (range(len(s) - 1, -1, -1) if last else range(len(s))):
-        if s[i] == c and not _escaped(s, i):
-            return i
-    return -1
-
-
-def _parse(rule):
-    """("bare",), ("malformed",) or ("call", tool, raw content)."""
-    if "(" not in rule and ")" not in rule:
-        return ("bare",)
-    t, n = _unescaped(rule, "("), _unescaped(rule, ")", last=True)
-    if t == -1 and n == -1:
-        return ("bare",)
-    if t == -1 or n <= t or n != len(rule) - 1 or re.search(r"[()]", rule[:t]):
-        return ("malformed",)
-    return ("call", rule[:t], rule[t + 1:n])
-
-
-def _count(s, c):
-    return sum(1 for i, x in enumerate(s) if x == c and not _escaped(s, i))
-
-
-def rule_error(rule, kind):
-    """Why Claude Code would skip this rule of list `kind` (allow, ask, deny), or None."""
-    if not isinstance(rule, str) or not rule.strip():
-        return "empty rule"
-    p = _parse(rule)
-    if p[0] == "malformed":
-        return 'malformed: Tool or Tool(content), ending at its closing ")"'
-    if p[0] == "call" and p[2] == "":
-        return "empty parentheses" if p[1] else "empty parentheses with no tool name"
-    if p[0] != "call" or not p[1]:
-        tool, content = rule, None
-    elif p[2] == "*":
-        tool, content = p[1], None
-    else:
-        tool, content = p[1], p[2].replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-    mcp = None
-    if tool.startswith("mcp__"):
-        n = tool.find("__", 5)
-        mcp = (tool[5:] or None) if n == -1 else None if n == 5 else tool[5:n]
-    if mcp:
-        if p[0] == "call":
-            return "MCP rules take no pattern in parentheses: mcp__server, mcp__server__tool or mcp__server__*"
-        if kind == "allow" and "*" in tool and "*" in mcp:
-            return "a wildcard in the server name is not allowed in allow rules"
-        return None
-    if not tool:
-        return "empty tool name"
-    if kind == "allow" and "*" in tool:
-        return "a wildcard in the tool name is not allowed in allow rules (only after mcp__<server>__)"
-    if "_" not in tool and tool[0] != tool[0].upper():
-        return "tool names start with an uppercase letter"
-    if p[0] == "call" and re.search(r"(?:^|[^\\])\\[()]", p[2]) and _count(p[2], "(") != _count(p[2], ")"):
-        return 'ambiguous "\\(" or "\\)" beside an unescaped parenthesis'
-    if content is not None:
-        if tool == "WebSearch" and ("*" in content or "?" in content):
-            return "WebSearch takes no wildcards"
-        if tool == "WebFetch":
-            if "://" in content or content.startswith("http"):
-                return "WebFetch takes domain:<host>, not a URL"
-            if not content.startswith("domain:"):
-                return 'WebFetch takes "domain:<host>"'
-        if tool == "Bash" and content == ":*":
-            return "empty prefix before :*"
-        if tool in FILE_TOOLS and ":*" in content:
-            return '":*" is only for Bash prefixes: use * and ** for paths'
-    return None
+def grammar():
+    """claude-tgbot's ccrules.py as a module: VOCE_TGBOT (the claude-tgbot checkout), from the environment, else from
+    VOCE_ENV's file (~/.config/voce/env, as the watcher reads VOCE_BUDGET). NoGrammar when it is not there."""
+    d = os.environ.get("VOCE_TGBOT")
+    if not d:
+        try:
+            with open(os.environ.get("VOCE_ENV") or os.path.expanduser("~/.config/voce/env"), encoding="utf-8") as f:
+                d = next((ln.split("=", 1)[1].strip().strip("'\"") for ln in f if ln.startswith("VOCE_TGBOT=")), None)
+        except OSError:
+            d = None
+    path = os.path.join(d, "ccrules.py") if d else None
+    if not path or not os.path.isfile(path):
+        raise NoGrammar("claude-tgbot's ccrules.py not found: set VOCE_TGBOT, the claude-tgbot checkout, in ~/.config/voce/env")
+    sys.dont_write_bytecode = True
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import ccrules  # noqa: E402
+    return ccrules
 
 
 def problems(text):
@@ -157,7 +101,8 @@ def problems(text):
         if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
             out.append(f"permissions.{kind}: not a list of strings")
         elif v is not None and kind in LISTS:
-            out += [f"permissions.{kind}: {json.dumps(r, ensure_ascii=False)}: {e}" for r in v for e in [rule_error(r, kind)] if e]
+            cc = grammar()
+            out += [f"permissions.{kind}: {json.dumps(r, ensure_ascii=False)}: {e}" for r in v for e in [cc.rule_error(r, kind)] if e]
     if "defaultMode" in perm and perm["defaultMode"] not in MODES:
         out.append(f"permissions.defaultMode: one of {', '.join(MODES)}")
     for k in ("disableBypassPermissionsMode", "disableAutoMode"):
@@ -332,7 +277,10 @@ def main():
     ap.add_argument("--by", default="?", help="who asked (the page's person)")
     a = ap.parse_args()
     if a.op == "check":
-        out = problems(sys.stdin.read())
+        try:
+            out = problems(sys.stdin.read())
+        except NoGrammar as e:
+            sys.exit(f"voce-settings: {e}")
         print("\n".join(out)) if out else None
         sys.exit(1 if out else 0)
     if not a.dir or not a.data:
@@ -347,6 +295,8 @@ def main():
         res = {"ok": False, "error": "bad request"}
     except OSError as e:
         res = {"ok": False, "error": f"write failed: {e.strerror or e}"}
+    except NoGrammar as e:
+        res = {"ok": False, "error": str(e)}
     print(json.dumps(res, ensure_ascii=False))
 
 

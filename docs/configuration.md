@@ -38,6 +38,7 @@ call, such as `STT_LANG`, which `voce-watch` sets.
 | `VOCE_UID`, `VOCE_GID` | the host user the container runs as: the owner of both directories, and the user running `voce-watch` |
 | `VOCE_REPLY_TOKEN` | the reply side's bearer token, one for every agent: `openssl rand -hex 32` (32+ characters) |
 | `VOCE_REPLY_FROM` | comma-separated addresses the reply side may come from: the host's shim |
+| `VOCE_TGBOT` | the claude-tgbot checkout, mounted read-only at `/tgbot`: its `ccrules.py` gives Claude Code's verdict on a permission rule (`api/rules`). Required: docker compose stops without it |
 
 `server.py` also reads `VOCE_PORT` (443), `VOCE_CERT` and `VOCE_KEY` (the acme.sh files; an empty
 `VOCE_CERT` serves plain HTTP), `VOCE_HISTORY` (messages kept per agent, 100) and `VOCE_DATA` (`/data`
@@ -58,6 +59,7 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 | `VOCE_TRANSCRIPTS` | `voce-watch` | the transcript directory, instead of the Claude Code project directory of `WATCHD_DIR` |
 | `WATCHD_STATE` | `voce-watch` | claude-watchd's state file of the session (claude-watchd 0.6 sets it): its watches and scheduled tasks for the page |
 | `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window posted with the state, `1000000` (the page shows tokens) |
+| `VOCE_TGBOT` | `voce-settings`, `voce-perm` | the claude-tgbot checkout, whose `ccrules.py` checks the rules before a settings file or an «always» rule is written; from the environment, else a `VOCE_TGBOT=` line in `~/.config/voce/env` (or `VOCE_ENV`'s file). Without it nothing is written, and the page is told why |
 | `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?, chart?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
 
 ## Agents: `bin/voce-agent`

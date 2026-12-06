@@ -2,11 +2,13 @@
 # on localhost, its Web Push replaced by a recorder), bin/voce-watch for one agent whose `perm` dir is a scratch
 # consumer, bin/voce-perm, bin/voce-say. The hook is played by this script: it writes the pending files as claude-tgbot's
 # hooks/permission.py does, reads the answers, writes the outcomes. Fake people (alice admin, bob publisher, carol viewer).
-# usage: python3 test-perms.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
+# usage: VOCE_TGBOT=<claude-tgbot dir> python3 test-perms.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
 import hashlib, http.client, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
+if not os.path.isfile(os.path.join(os.environ.get("VOCE_TGBOT") or "/nonexistent", "ccrules.py")):
+    sys.exit("test-perms.py: set VOCE_TGBOT to the claude-tgbot checkout (its ccrules.py checks the edited rules)")
 A, B, C, R = "a" * 40, "b" * 40, "c" * 40, "r" * 40
 ok = fail = 0
 
