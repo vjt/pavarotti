@@ -76,9 +76,9 @@ let P;
   // every way the box gets the focus, each with iOS panning by all the keyboard, part of it, or not at all
   const paths = {
     "a tap on the box": () => $("text").focus(),
-    "«rispondi» in a bubble's row": () => {
+    "«rispondi» in a bubble's menu": () => {
       tap(bub("r1").querySelector(":scope > span"));
-      const b = [...bub("r1").querySelectorAll(".acts button")].find((x) => x.textContent === "rispondi");
+      const b = [...d.querySelectorAll("#menu button")].find((x) => x.textContent === "rispondi");
       b.click();
     },
     "the swipe": () => { const r = bub("r1"); touch(r, "touchstart", 50, 300); touch(r, "touchmove", 90, 302); touch(r, "touchmove", 140, 303); touch(r, "touchend", 0, 0); },

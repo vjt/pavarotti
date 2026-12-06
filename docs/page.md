@@ -60,12 +60,14 @@ words, with ✕ to drop it. The next message, typed, said, a picture or a file, 
 own history (`re`, an id; the entry's `reply` {id, who, text}, 140 characters) and the session's line says `RE=<id>`.
 The reply shows its quote on top; a tap on the quote goes to the message, and lights it.
 
-**Copying.** A tap on a bubble (not on a link, a button, a picture or a video) opens a row of actions under it, as
-Telegram's: «copia» puts the message's whole words on the clipboard (✓ «copiato» on the button, then the row closes),
+**Copying.** A tap on a bubble (not on a link, a button, a picture or a video) opens a menu where the finger was, as
+Telegram's: a card over the page, whole on screen with the keyboard up or not, under the finger or over it when there is
+no room under. «copia» puts the message's whole words on the clipboard (✓ «copiato» on the button, then the menu closes),
 «condividi» gives them to the phone's share sheet where there is one, «rispondi» answers it. The words are the message's
 own, links as written, without its quote, name or time; a file or a picture gives its caption, a voice message its
-transcript. A long press stays the phone's (selecting part of the words, a link's or a picture's menu); a tap elsewhere
-closes the row.
+transcript. A long press stays the phone's (selecting part of the words, a link's or a picture's menu), and a tap while
+words are selected only ends the selection. A tap elsewhere, scrolling the log, Escape or the keyboard coming or going
+closes the menu.
 
 **Sharing.** A file or a picture in a bubble has a small ⤴ at its corner: the phone's share sheet with the file itself
 (save the mp3, send it on), fetched with the page's key; where files cannot be shared, the sheet with its address, which

@@ -11,9 +11,9 @@
 {{icon}}
 <title>{{name}}</title>
 <style>
-  :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; --send: #2481cc; }
+  :root { --bg: #f4f4f1; --fg: #161616; --dim: #777; --me: #d8ecff; --it: #fff; --line: #0002; --bad: #c0392b; --on: #1f8a4c; --send: #2481cc; --menu: #fff; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #111; --fg: #eee; --dim: #999; --me: #1d3550; --it: #222; --line: #fff2; --bad: #ff6b5b; --on: #2fbf6c; --send: #3e8ee0; }
+    :root { --bg: #111; --fg: #eee; --dim: #999; --me: #1d3550; --it: #222; --line: #fff2; --bad: #ff6b5b; --on: #2fbf6c; --send: #3e8ee0; --menu: #2c2c2e; }
   }
   * { box-sizing: border-box; }
   /* An app, not a page: the document never scrolls or bounces (only the log does), so a drag at the end of
@@ -302,12 +302,17 @@
                 border-radius: .3rem; background: #0000000f; color: inherit; font: inherit; font-size: .85rem; text-align: left;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: manipulation; }
   .msg .quote b { color: var(--send); margin-right: .35rem; }
-  /* a tapped bubble's actions, under its time: «copia» (✓ once copied), «condividi», «rispondi» */
-  .msg .acts { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0 .1rem; font-style: normal; white-space: normal; }
-  .msg .acts button { min-height: 2.4rem; padding: .3rem .9rem; border: 1px solid var(--line); border-radius: 1.2rem;
-                      background: #0000000d; color: inherit; font: inherit; font-size: .9rem; touch-action: manipulation; }
-  .msg .acts button.done { border-color: var(--on); color: var(--on); }
-  /* the log answers taps (the actions above): on an iPhone no grey flash over all of it; its links and buttons keep theirs */
+  /* a tapped bubble's menu: a card where the finger was, over the app, placed by app.js whole inside the room the keyboard
+     leaves: «copia» (✓ once copied), «condividi», «rispondi». The bubble it is about is outlined */
+  #menu { position: absolute; z-index: 3; min-width: 11rem; padding: .25rem 0; border: 1px solid var(--line); border-radius: .9rem;
+          background: var(--menu); color: var(--fg); box-shadow: 0 .5rem 1.5rem #0006; overflow-y: auto; overscroll-behavior: contain; }
+  #menu[hidden] { display: none; }
+  #menu button { display: block; width: 100%; min-height: 2.75rem; padding: .5rem 1.1rem; border: 0; background: none; color: inherit;
+                 font: inherit; text-align: left; touch-action: manipulation; }
+  #menu button + button { border-top: 1px solid var(--line); }
+  #menu button.done { color: var(--on); }
+  .msg.picked { outline: 2px solid var(--send); outline-offset: 1px; }
+  /* the log answers taps (the menu above): on an iPhone no grey flash over all of it; its links and buttons keep theirs */
   #log { -webkit-tap-highlight-color: transparent; }
   #log a, #log button { -webkit-tap-highlight-color: initial; }
   .msg.flash { animation: flash 1.2s ease-out; }
@@ -469,6 +474,8 @@
     d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>
   <div id="pop" hidden></div></header>
 <main id="log" aria-live="polite"></main>
+<!-- a tapped bubble's menu (app.js, «a message's words»): absolute in <html>, the app -->
+<div id="menu" role="menu" hidden></div>
 <div id="level"><div id="meter"></div></div>
 <footer>
   <!-- the session's permission requests, an admin's page only (app.js, «permission requests») -->

@@ -251,41 +251,93 @@ log.addEventListener("touchend", () => {
 log.addEventListener("dblclick", (ev) => {
   const el = ev.target.closest(".msg");
   if (!el || !el.dataset.id || ev.target.closest("a, button, audio, video, img")) return;
-  closeActs();  // its first click opened them
+  closeMenu("reply");  // its first click opened it
   setReply(el.dataset.id);
 });
 
 // ---- a message's words, whole, as Telegram's: a tap on a bubble (not on a link, a button, a picture or a video) opens a
-// row of actions under it: «copia» puts its words on the clipboard, «condividi» gives them to the phone's share sheet
+// menu where the finger was: «copia» puts its words on the clipboard, «condividi» gives them to the phone's share sheet
 // (where there is one), «rispondi» answers it. Both inside the tap, as the clipboard and the sheet want. The words are
 // the message's own (`e.text`, links as written), never the bubble's: no quote, name or time; a file or a picture gives
-// its caption. A long press stays the phone's (part of the words, a link's or a picture's menu), the swipe still replies,
-// a mouse selecting words opens nothing, a double click still replies. One row at a time; a tap elsewhere closes it.
-let acts = null;  // the open row, in its bubble
-const closeActs = () => { if (acts) acts.remove(); acts = null; };
-function act(label, fn) {
+// its caption. A long press stays the phone's (part of the words, a link's or a picture's menu): nothing here stands in
+// its way, and a tap while words are selected only ends the selection. The swipe and a double click still reply.
+//
+// The menu is a card in the app (<html>, which fit() puts on the visual viewport, keyboard up or not), whole inside the
+// body's room (under the status bar, over the home indicator or the keyboard): under the finger, over it when the room
+// under is too short, pushed off the edges; never a scroll away. It keeps the point tapped as a point of its bubble, and
+// closes on a tap anywhere else (a finger that scrolls the log starts with one), a wheel over the log, its action,
+// Escape, its message drawn again or gone, the keyboard coming or going. Two moves are the page's, not the reader's, and
+// the card follows its bubble through them: the log kept at its end when something new comes, and the keyboard that the
+// opening tap itself let go (a tap on words takes the focus from the box). Once the point tapped leaves the log's view,
+// it closes. One at a time.
+const MENU_GAP = 8, MENU_EDGE = 8;  // px: from the finger's point to the card, from the room's edges to the card
+let menu = null;  // {el: the bubble, dx, dy: the point tapped, in it, drop: the tap took the focus from the box, at: where}
+let tapBox = false, tapSel = false, tapClosed = null;  // at this tap's start: the box focused, words selected, the bubble whose menu it closed
+function closeMenu(why) {
+  if (!menu) return;
+  menu.el.classList.remove("picked");
+  $("menu").hidden = true;
+  $("menu").replaceChildren();
+  menu = null;
+  trace(`pop close ${why}`);
+}
+function menuItem(label, fn) {
   const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
-  b.onclick = (ev) => { ev.stopPropagation(); fn(b); };
+  b.setAttribute("role", "menuitem");
+  b.onclick = () => { trace(`pop ${label}`); fn(b); };
   return b;
 }
-function openActs(el) {
+function openMenu(el, x, y) {
   const m = msgs.get(el.dataset.id);
-  closeActs();
   if (!m) return;
-  const row = Object.assign(document.createElement("div"), { className: "acts" });
-  if (m.e.text && navigator.clipboard) row.append(act("copia", (b) => copyText(m, b)));
-  if (m.e.text && navigator.share) row.append(act("condividi", () => shareText(m)));
-  row.append(act("rispondi", () => { closeActs(); setReply(el.dataset.id); }));
-  el.append(row);
-  acts = row;
+  const items = [];
+  if (m.e.text && navigator.clipboard) items.push(menuItem("copia", (b) => copyText(m, b)));
+  if (m.e.text && navigator.share) items.push(menuItem("condividi", () => shareText(m)));
+  items.push(menuItem("rispondi", () => { closeMenu("done"); setReply(m.e.id); }));
+  $("menu").replaceChildren(...items);
+  $("menu").hidden = false;
+  const r = el.getBoundingClientRect();
+  menu = { el, dx: x - r.left, dy: y - r.top, drop: tapBox && document.activeElement !== $("text"), at: "" };
+  el.classList.add("picked");
+  placeMenu("open");
+}
+// The card, from the point tapped where its bubble is now. Traced in the app's own px (its top left is 0,0): the point,
+// the side (flip=1: over the finger), the card's top left and size, the room it had (left, top, right, bottom).
+function placeMenu(why) {
+  const box = $("menu"), app = document.documentElement.getBoundingClientRect(), body = document.body.getBoundingClientRect();
+  const r = menu.el.getBoundingClientRect(), view = log.getBoundingClientRect(), cs = getComputedStyle(document.body);
+  const x = r.left + menu.dx, y = r.top + menu.dy;
+  if (y < view.top || y > view.bottom) return closeMenu("away");
+  const top = body.top + (parseFloat(cs.paddingTop) || 0) + MENU_EDGE, bottom = body.bottom - (parseFloat(cs.paddingBottom) || 0) - MENU_EDGE;
+  const left = body.left + MENU_EDGE, right = body.right - MENU_EDGE;
+  // measured at the corner, where nothing squeezes it; a room shorter than the card (a turned phone, the keyboard up):
+  // it scrolls in itself
+  Object.assign(box.style, { left: "0px", top: "0px", maxWidth: `${Math.max(0, Math.floor(right - left))}px`,
+                             maxHeight: `${Math.max(0, Math.floor(bottom - top))}px` });
+  const w = box.offsetWidth, h = box.offsetHeight, under = bottom - (y + MENU_GAP), over = y - MENU_GAP - top;
+  const flip = h <= under ? 0 : h <= over ? 1 : over > under ? 1 : 0;
+  const t = Math.max(top, Math.min(flip ? y - MENU_GAP - h : y + MENU_GAP, bottom - h)), l = Math.max(left, Math.min(x - w / 2, right - w));
+  box.style.left = `${Math.round(l - app.left)}px`;
+  box.style.top = `${Math.round(t - app.top)}px`;
+  const X = (v) => Math.round(v - app.left), Y = (v) => Math.round(v - app.top);
+  const at = `flip=${flip} at=${X(l)},${Y(t)} size=${w}x${h} room=${X(left)},${Y(top)},${X(right)},${Y(bottom)}`;
+  if (why === "open") trace(`pop open x=${X(x)} y=${Y(y)} ${at} drop=${menu.drop ? 1 : 0}`);
+  else if (at !== menu.at) trace(`pop follow ${why} ${at}`);
+  menu.at = at;
+}
+// the keyboard came or went (fit: the app's height changed). The one the opening tap let go is followed, any other closes
+function fitMenu(was, h) {
+  if (!menu || !was || h === was) return;
+  if (menu.drop && h > was && document.activeElement !== $("text")) placeMenu("kbd");
+  else closeMenu("kbd");
 }
 function copyText(m, b) {
-  const text = m.e.text, row = acts;
+  const text = m.e.text, mine = menu;
   navigator.clipboard.writeText(text).then(() => {
     trace(`copy ok chars=${text.length}`);
     b.textContent = "copiato ✓";
     b.classList.add("done");
-    setTimeout(() => { if (acts === row) closeActs(); }, 1200);
+    setTimeout(() => { if (menu === mine) closeMenu("done"); }, 1200);
   }, (err) => {
     trace(`copy ${err.name}`);
     conv(`copia non riuscita: ${err.message || err.name}`, true);
@@ -293,7 +345,7 @@ function copyText(m, b) {
 }
 async function shareText(m) {
   const text = m.e.text;
-  closeActs();
+  closeMenu("done");
   try {
     await navigator.share({ text });
     trace(`share text ok chars=${text.length}`);
@@ -302,15 +354,36 @@ async function shareText(m) {
     if (err.name !== "AbortError") conv(`condividi: ${err.message || err.name}`, true);
   }
 }
+// The tap's start, before the browser moves the focus or ends a selection: what its click will need to know. A tap
+// anywhere but on the card closes it.
+document.addEventListener("pointerdown", (ev) => {
+  const s = getSelection();
+  tapBox = document.activeElement === $("text");
+  tapSel = Boolean(s && !s.isCollapsed && log.contains(s.anchorNode));
+  tapClosed = null;
+  if (menu && !$("menu").contains(ev.target)) { tapClosed = menu.el; closeMenu("outside"); }
+}, true);
 log.addEventListener("click", (ev) => {
   const el = ev.target.closest(".msg");
   if (!el || !el.dataset.id || ev.detail > 1 || ev.target.closest("a, button, audio, video, img")) return;
   const s = getSelection();
-  if (s && !s.isCollapsed && el.contains(s.anchorNode)) return;  // words being selected
-  if (acts && acts.parentNode === el) closeActs();
-  else openActs(el);
+  if (tapSel || (s && !s.isCollapsed && el.contains(s.anchorNode))) return trace("pop sel");  // words being selected
+  if (tapClosed === el || (menu && menu.el === el)) return closeMenu("again");  // a second tap on it closes it
+  closeMenu("other");
+  openMenu(el, ev.clientX, ev.clientY);
 });
-document.addEventListener("click", (ev) => { if (acts && !acts.parentNode.contains(ev.target)) closeActs(); }, true);
+log.addEventListener("wheel", () => closeMenu("scroll"), { passive: true });
+log.addEventListener("scroll", () => { if (menu) placeMenu("scroll"); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu("esc"); });
+new MutationObserver(() => { if (menu && !menu.el.isConnected) closeMenu("gone"); }).observe(log, { childList: true });
+// A long press selects part of the words: no user-select or touch-callout rule, and no touchstart or pointerdown here
+// prevents its default. Traced when a selection starts in the log, its length only, so the phone's trace shows it.
+let selecting = false;
+document.addEventListener("selectionchange", () => {
+  const s = getSelection(), on = Boolean(s && !s.isCollapsed && log.contains(s.anchorNode));
+  if (on && !selecting) trace(`sel chars=${s.toString().length}`);
+  selecting = on;
+});
 
 // ⤴ on a file or a picture: the phone's share sheet with the file itself; where files cannot be shared, the sheet with
 // its address (which opens only with this app's key); with no sheet at all, the address copied. The bytes come at the
@@ -607,7 +680,15 @@ function upsert(e, state) {
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
-  showMedia(m, fill(m.el.querySelector(":scope > span"), words(m.e)));  // the words' own, not a track's name
+  // the words are drawn again only when they change (a transcript): a selection in them survives a state or a voice
+  // coming, and a menu on them closes when they change
+  const said = words(m.e);
+  if (m.said !== said) {
+    if (menu && menu.el === m.el) closeMenu("redraw");
+    m.said = said;
+    m.media = fill(m.el.querySelector(":scope > span"), said);  // the words' own, not a track's name
+  }
+  showMedia(m, m.media);
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
@@ -1803,7 +1884,6 @@ function switchTo(id) {
   vadReset();
   stopReply("switch");
   takeReply();  // a message of that agent: nothing to answer here
-  closeActs();
   if (es) { es.close(); es = null; }
   cur = a;
   try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }
@@ -2684,18 +2764,21 @@ viewer.addEventListener("touchend", (ev) => {
 // times its scale, the top where that room starts. --kbd, the screen under the app, takes the home indicator's inset
 // off the bottom over the keyboard. Whole pixels, so a pinch's float noise never lays the page out again.
 const vv = window.visualViewport;
-let fitted = "";
+let fitted = "", fittedH = 0;
 function fit() {
   const h = Math.round(vv.height * vv.scale), top = Math.max(0, Math.round(vv.offsetTop + vv.height - h));
   const kbd = Math.max(0, document.documentElement.clientHeight - h);  // the root's: the layout viewport
   if (`${top} ${h} ${kbd}` === fitted) return;
   fitted = `${top} ${h} ${kbd}`;
+  const was = fittedH;
+  fittedH = h;
   const s = document.documentElement.style;
   s.setProperty("--app-top", `${top}px`);
   s.setProperty("--app-h", `${h}px`);
   s.setProperty("--kbd", `${kbd}px`);
   sizePop();
   refitEditors();
+  fitMenu(was, h);
   kbdTrace("fit");
 }
 // for the phone's trace: the layout viewport (innerHeight, the root's height), the visual one, and the box's bottom
@@ -2713,7 +2796,7 @@ if (vv) {
 document.addEventListener("focusin", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusin"); });
 document.addEventListener("focusout", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusout"); });
 // A tap on a control while you type leaves the keyboard up, whatever the control, made now or later (the clip, ✕, ⤴,
-// a bubble's row, the player, the header): it never takes the focus from the box (the default of its pointerdown moves
+// a bubble's menu, the player, the header): it never takes the focus from the box (the default of its pointerdown moves
 // it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets it back in the same tap.
 // Words, pictures and links are no controls: a tap there lets the keyboard go, as Telegram's. Under the clip's menu and
 // pickers the keyboard is iOS's: WebKit takes it away while they show, and gives it back to the box that kept the focus.
@@ -2730,13 +2813,13 @@ document.addEventListener("click", (ev) => {
 
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
 // page; fit() would bring the app back, a step behind the finger). Only the log scrolls, the box once its lines
-// overflow, the panel once it is taller than its room, and the permissions' list and JSON: a drag anywhere else is no
-// scroll, and neither is one that pushes any of them past its end, which iOS would hand on to the app.
+// overflow, the panel or a bubble's menu once taller than its room, and the permissions' list and JSON: a drag anywhere
+// else is no scroll, and neither is one that pushes any of them past its end, which iOS would hand on to the app.
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
   if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
-  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #praw, #pbody, #asks");
+  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #menu, #praw, #pbody, #asks");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();

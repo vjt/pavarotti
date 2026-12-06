@@ -57,12 +57,14 @@ let P;
   // every control, those of the page and those made later: none takes the focus from the box
   $("text").focus();
   bub("r1").dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));  // the reply bar and its ✕
-  bub("r1").querySelector(":scope > span").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));  // its row
+  bub("r1").querySelector(":scope > span").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));  // its menu
   $("text").focus();
-  const controls = [...d.querySelectorAll("button, [role=slider]")].filter((el) => !el.closest("#viewer"));
+  // the menu's own first: a tap anywhere else closes it (and its buttons go)
+  const controls = [...d.querySelectorAll("button, [role=slider]")].filter((el) => !el.closest("#viewer"))
+    .sort((a, b) => Boolean(b.closest("#menu")) - Boolean(a.closest("#menu")));
   const missing = ["#pick", "#unreply", "#sendbtn", "#toggle", "#speak", "#mute", "#nr", "#clear", "#down", "#pplay", "#pseek", "#pclose",
-                   ".acts button", ".att button", ".share", ".quote", "button.track"].filter((s) => !controls.some((el) => el.matches(s)));
-  check("the controls tested include the clip, ✕ of the reply, a bubble's row, an attachment's ✕, ⤴, a quote, a chip", missing.length === 0, missing.join(" "));
+                   "#menu button", ".att button", ".share", ".quote", "button.track"].filter((s) => !controls.some((el) => el.matches(s)));
+  check("the controls tested include the clip, ✕ of the reply, a bubble's menu, an attachment's ✕, ⤴, a quote, a chip", missing.length === 0, missing.join(" "));
   const notKept = controls.filter((el) => { $("text").focus(); return !down(el); }).map((el) => el.id || el.className || el.textContent);
   check(`every control (${controls.length}): its pointerdown never takes the focus from the box`, notKept.length === 0, notKept.join(" | "));
   // should the box lose the focus anyway (an old WebKit moving it on the tap), it gets it back in the same tap

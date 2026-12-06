@@ -94,7 +94,7 @@ with sync_playwright() as pw:
 
     def rispondi():
         pg.tap("#log .msg:nth-last-child(2) > span")
-        pg.tap("#log .acts button:has-text('rispondi')")
+        pg.tap("#menu button:has-text('rispondi')")
 
     case("tap-pan-full", lambda: pg.tap("#text"), K)
     case("tap-pan-none", lambda: pg.tap("#text"), 0)
