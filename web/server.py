@@ -42,12 +42,13 @@ Under /a/<id>/:
                                  for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify}]: those
                                  its user opens, this one included (the page's switcher; notify: this person's
                                  choice, api/notify), and `me` {name, role, speak}
-    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?, bg?}   reply side: the
-                                 session's context fill, model, whether it is working (and since when, at
+    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?, bg?, watchd?}   reply side:
+                                 the session's context fill, model, whether it is working (and since when, at
                                  what), the background work it waits on (bg), its running (with their own bg
                                  and wait) and just finished subagents, the models it may be
-                                 switched to, the subscription's budget {at, level, lines, week?, today?, chart?} → the pages (event
-                                 `agent`, and on connect)
+                                 switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
+                                 its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
+                                 the pages (event `agent`, and on connect)
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds. Not
                                  for a viewer (403), nor api/model
@@ -194,8 +195,12 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 # FROM=<name>: no space, quote or =.
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
-STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget", "bg")
-MAX_STATE = 8192
+STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget", "bg", "watchd")
+# Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
+# push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
+MAX_STATE = 16384
+MAX_WATCHD = 8192
+WATCH_STATES = ("up", "restarting", "dead")
 CGNAT = ipaddress.ip_network("100.64.0.0/10")  # not is_private, not routed on the Internet either
 MAX_SAY = 4000
 MAX_REPLY = 50000
@@ -281,6 +286,32 @@ def chart_ok(c):
             and isinstance(c["line"], list) and len(c["line"]) == 2 and all(pct(x) for x in c["line"]))
 
 
+def wire(obj):
+    """An object's size in bytes as compact UTF-8 JSON, the watcher's own measure (jq's tojson | utf8bytelength, never
+    smaller than this)."""
+    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def watchd_ok(w):
+    """The session's watches and schedule, as claude-watchd's state file has them and the watcher cut them: each
+    watch's name, state, since when (epoch s), lines handed on, restarts, when the last line came; each task, soonest
+    first: id, label, kind, cron, zone, next time (epoch s) and the start of its prompt; `more` tasks left out."""
+    def num(x):
+        return type(x) is int and x >= 0
+
+    def text(x, n, empty=False):
+        return isinstance(x, str) and (empty or x != "") and len(x) <= n
+    return (isinstance(w["watches"], list)
+            and all(text(x["name"], 64) and x["state"] in WATCH_STATES and all(num(x[k]) for k in ("since", "lines", "restarts"))
+                    and (x.get("last") is None or num(x["last"])) for x in w["watches"])
+            and isinstance(w["tasks"], list)
+            and all(text(t["id"], 16) and t["kind"] in ("at", "cron") and text(t["tz"], 64) and text(t["prompt"], 200, True)
+                    and (t.get("label") is None or text(t["label"], 80))
+                    and (t.get("cron") is None or text(t["cron"], 64)) and (t.get("next") is None or num(t["next"]))
+                    for t in w["tasks"])
+            and (w.get("more") is None or num(w["more"])) and wire(w) <= MAX_WATCHD)
+
+
 def state_ok(st):
     """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
     used, window, model, busy."""
@@ -307,7 +338,8 @@ def state_ok(st):
                      and all(type(x) in (int, float) and abs(x) <= 1000
                              for k in ("week", "today") for x in (st["budget"].get(k) or {}).values())
                      and (st["budget"].get("chart") is None or chart_ok(st["budget"]["chart"])))
-                and len(json.dumps(st)) <= MAX_STATE)
+                and (st.get("watchd") is None or watchd_ok(st["watchd"]))
+                and wire(st) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False
 
@@ -1189,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
             if not state_ok(st):
-                return self.fail(400, err or "used, window, model, busy; work, subs, done, models, budget")
+                return self.fail(400, err or "used, window, model, busy; work, subs, done, models, budget, watchd")
             return self.send(200, {"pages": hub.set_state(st)})
         if path == "api/model-done":
             res = {k: obj.get(k) for k in ("name", "result", "line")} if obj else {}
