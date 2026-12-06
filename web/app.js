@@ -1834,18 +1834,17 @@ function switchTo(id) {
 // Claude Code reads the file again by itself: a rule counts from the session's next tool call (measured, 2.1.333).
 const PLISTS = [["allow", "consenti"], ["ask", "chiedi"], ["deny", "nega"]];
 const PMODES = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
-// the tool picker of the rule builder: a tool and its pattern make the rule; «mcp» takes server__tool; «regola» the whole rule
-const PTOOLS = ["Bash", "Read", "Edit", "Write", "WebFetch", "WebSearch", "Glob", "Grep", "Agent", "Skill", "NotebookEdit", "mcp", "regola"];
-const PHINT = { Bash: "git status *", Read: "//srv/**", Edit: "~/progetto/**", Write: "~/progetto/**", WebFetch: "esempio.it",
-  WebSearch: "parole esatte", Glob: "src/**", Grep: "src/**", Agent: "Explore", Skill: "nome", NotebookEdit: "**/*.ipynb",
-  mcp: "server__tool, server__*", regola: "Strumento(pattern)" };
+const PDIRS = "additionalDirectories";  // «altro»'s folders: a list edited as the rules are
+// what a new item's editor shows while empty
+const PHINT = { rule: "Strumento(pattern): Bash(git log *), Read(//srv/**), WebFetch(domain:esempio.it), mcp__server__tool",
+  dir: "/percorso/della/cartella" };
 const isAdmin = () => Boolean(me && me.role === "admin");
 const perms = {
   open: false, file: null,  // the file as the server has it: {path, exists, hash, text, backups, problem}
   base: null, orig: null,   // the hash the edits start from ("none": no file), and its content parsed (null: not JSON)
   draft: null,              // the edited copy, an object
   raw: null,                // the text of the JSON tab, when it was edited there last (sent as it is)
-  tab: "allow", sel: null, edit: null, find: "",  // the list shown, the rule open (its index), the one in the builder, the filter
+  tab: "allow", sel: null, edit: null, find: "",  // the list shown, the item open (its index), the one being edited (or "new"), the filter
   req: null, sent: null, waitT: 0, changed: null,  // a save on its way: its id, the text sent; the hash on disk when it moved
   rev: 0,                   // bumped when the copy is replaced (read again, merged, dropped, saved): the JSON tab redrawn
   await: null,              // the hash just written: the server's copy is older until the watcher posts it
@@ -1949,22 +1948,6 @@ function ruleShow(rule) {
   if (rule.startsWith("mcp__")) return { tool: "mcp", pat: rule.slice(5) };
   return { tool: rule, pat: "" };
 }
-// the builder: a tool from the picker and its pattern → the rule
-function ruleBuild(tool, pat) {
-  pat = pat.trim();
-  if (tool === "regola") return pat;
-  if (tool === "mcp") return pat.startsWith("mcp__") ? pat : `mcp__${pat}`;
-  if (!pat) return tool;
-  if (tool === "WebFetch" && !pat.startsWith("domain:")) pat = `domain:${pat}`;
-  return `${tool}(${pat})`;
-}
-// a rule into the builder: its tool when the picker has it, else the whole rule
-function ruleUnbuild(rule) {
-  const s = ruleShow(rule);
-  if (s.tool === "mcp") return { tool: "mcp", pat: s.pat };
-  if (PTOOLS.includes(s.tool)) return { tool: s.tool, pat: s.tool === "WebFetch" ? s.pat.replace(/^domain:/, "") : s.pat };
-  return { tool: "regola", pat: rule };
-}
 
 const plist = (o, k) => (o && o.permissions && Array.isArray(o.permissions[k]) ? o.permissions[k] : []);
 // the text a save sends: the JSON tab's as typed, else the copy, 2 spaces as Claude Code and the Telegram bridge write it
@@ -2051,6 +2034,7 @@ async function psync(fresh, note = "") {
     try { perms.orig = f.exists ? JSON.parse(f.text) : {}; } catch { perms.orig = null; }
     perms.draft = pclone(perms.orig);
     perms.rev++;
+    perms.sel = perms.edit = null;
     perms.raw = perms.orig ? null : f.text;  // not JSON: only the JSON tab, to mend it
     if (!perms.orig) perms.tab = "json";
     perms.changed = null; perms.problems = [];
@@ -2106,7 +2090,7 @@ async function pmerge() {
   }
   perms.file = f; perms.base = f.hash || "none"; perms.await = null;
   perms.orig = f.exists ? JSON.parse(f.text) : {};
-  perms.draft = next; perms.raw = null; perms.changed = null; perms.problems = []; perms.rev++;
+  perms.draft = next; perms.raw = null; perms.changed = null; perms.problems = []; perms.rev++; perms.sel = perms.edit = null;
   trace("settings merge");
   setNote("le tue modifiche sono sul file nuovo: guarda e salva");
   prender();
@@ -2137,27 +2121,32 @@ function prender() {
     b.disabled = !d && !["json", "versions"].includes(k);
     return b;
   }));
-  // The list is drawn once per tab and then updated in place, row by row: rebuilt, it left the scrolled list for a moment
+  // A list is drawn once per tab and then updated in place, row by row: rebuilt, it left the scrolled list for a moment
   // with nothing in it, its rows and the tapped button gone, and the browser moved it (measured in Chromium, a pointer's
-  // taps on a rule: 900 → 854 → 809, its scroll anchoring at work; on the phone, back at the top). So is the builder, per
-  // rule edited (what is typed in it stays), and the JSON tab's
-  // text, until the copy is replaced (rev). The other views are short, and drawn again.
-  const body = $("pbody"), ed = $("pedit"), list = PLISTS.some(([k]) => k === perms.tab);
-  const view = !f ? "" : list && d ? `list:${perms.tab}` : perms.tab === "more" && d ? "more" : perms.tab === "json" ? `json:${perms.rev}`
+  // taps on a rule: 900 → 854 → 809, its scroll anchoring at work; on the phone, back at the top). So is «altro» (its
+  // folders are such a list), an item being edited with what is typed in it, and the JSON tab's text, until the copy is
+  // replaced (rev). The rest is short, and drawn again.
+  const body = $("pbody"), ed = $("pedit"), k = d ? pkey() : null;
+  const view = !f ? "" : k && k !== PDIRS ? `list:${k}` : k === PDIRS ? "more" : perms.tab === "json" ? `json:${perms.rev}`
     : perms.tab === "versions" ? "versions" : "";
-  const bkey = list && d && can ? `${view}:${perms.edit}` : "";
-  if (view.startsWith("list:") && body.dataset.view === view) prenderRows();
-  else {
+  if (k && body.dataset.view === view) {
+    if (view === "more" && document.activeElement !== $("pmode")) $("pmode").value = (d.permissions || {}).defaultMode || "";
+    prenderRows();
+  } else {
     body.replaceChildren();
-    if (!list || ed.dataset.key !== bkey) { ed.replaceChildren(); ed.dataset.key = ""; ed.hidden = true; }
     if (view.startsWith("list:")) prenderList(body);
-    else if (view === "more") prenderMore(body, ed, can);
+    else if (view === "more") prenderMore(body, can);
     else if (view.startsWith("json:")) prenderJson(body, can);
     else if (view === "versions") prenderVersions(body, can);
   }
   body.dataset.view = view;
-  if (bkey && ed.dataset.key !== bkey) { ed.replaceChildren(); prenderBuilder(ed, perms.tab); ed.dataset.key = bkey; }
-  else if (bkey && ed.refresh) ed.refresh();  // the list changed under it: its «c'è già»
+  // under a list: «+ aggiungi», which opens a new item at the end of it, being edited (one item at a time)
+  ed.hidden = !(k && can);
+  if (!ed.hidden) {
+    if (!$("padd")) ed.replaceChildren(Object.assign(pbtn("", padd, "go"), { id: "padd" }));
+    $("padd").textContent = k === PDIRS ? "+ aggiungi cartella" : "+ aggiungi regola";
+    $("padd").disabled = perms.edit !== null || Boolean(perms.req);
+  }
   const bad = f ? pproblems() : [];
   $("pdiff").textContent = f ? (bad.length ? `${bad.length} da sistemare` : diffText()) : "";
   $("pdiff").className = bad.length ? "bad" : "";
@@ -2185,53 +2174,99 @@ function prenderList(body) {
   body.append(find, rows);
   prenderRows();
 }
-// The rows, in place: a rule keeps its element (keyed by its text, and which of its copies it is), only its marks and
-// actions change; a rule gone takes its element away, a new one comes in at its place. Nothing else is rebuilt.
+// the list the view edits: a list of rules, «altro»'s folders, or none
+const pkey = () => (PLISTS.some(([k]) => k === perms.tab) ? perms.tab : perms.tab === "more" ? PDIRS : null);
+// «+ aggiungi»: a new item at the end of the list, being edited (the editor takes the focus inside this tap: the keyboard)
+function padd() {
+  if (perms.edit !== null || !pkey()) return;
+  perms.sel = null;
+  perms.edit = "new";
+  prender();
+}
+// The rows, in place: an item keeps its element (keyed by its text, and which of its copies it is), only its marks,
+// actions or editor change; an item gone takes its element away, a new one comes in at its place. The new item being
+// added is a row at the end. Nothing else is rebuilt.
 function prenderRows() {
-  const rows = $("pbody").querySelector(".rules");
-  if (!rows) return;
-  const k = perms.tab, list = plist(perms.draft, k), was = plist(perms.orig, k), can = Boolean(perms.file && !perms.file.problem);
-  const q = perms.find.trim().toLowerCase(), old = new Map(), copies = new Map();
+  const rows = $("pbody").querySelector(".rules"), k = pkey();
+  if (!rows || !k) return;
+  const list = plist(perms.draft, k), was = plist(perms.orig, k), can = Boolean(perms.file && !perms.file.problem);
+  const q = k === PDIRS ? "" : perms.find.trim().toLowerCase(), old = new Map(), copies = new Map();
   for (const el of rows.children) if (el.dataset.key) old.set(el.dataset.key, el); else el.remove();
   let at = rows.firstElementChild, shown = 0;
-  list.forEach((rule, i) => {
-    const n = (copies.get(rule) || 0) + 1, key = `${rule}\u0000${n}`;
-    copies.set(rule, n);
+  const place = (key, rule, i) => {
     let row = old.get(key);
-    if (row) old.delete(key); else row = ruleRow(rule, key, k);
-    row.dataset.i = i;
-    row.className = `rule${was.includes(rule) ? "" : " new"}${perms.sel === i ? " sel" : ""}`;
-    row.hidden = Boolean(q) && !rule.toLowerCase().includes(q);
-    shown += !row.hidden;
-    const acts = row.querySelector(":scope > .racts");
-    if (acts) acts.remove();
-    if (perms.sel === i && can) row.append(ruleActs(rule, i, k));
+    if (row) old.delete(key);
+    else row = Object.assign(document.createElement("div"), { className: "rule" });
+    row.dataset.key = key;
     if (row === at) at = at.nextElementSibling;
     else rows.insertBefore(row, at);
+    paintRow(row, rule, i, k, was, can);  // in the page first: an editor it opens takes the focus and measures its text
+    row.hidden = Boolean(q) && perms.edit !== i && !rule.toLowerCase().includes(q);
+    shown += !row.hidden;
+  };
+  list.forEach((rule, i) => {
+    const n = (copies.get(rule) || 0) + 1;
+    copies.set(rule, n);
+    place(`${rule}\u0000${n}`, rule, i);
   });
+  if (perms.edit === "new" && can) place("\u0000new", "", "new");
   for (const el of old.values()) el.remove();
-  if (!shown) rows.append(para(q ? "nessuna regola trovata" : "nessuna regola", true));
+  if (!shown) rows.append(para(q ? "nessuna regola trovata" : k === PDIRS ? "nessuna cartella" : "nessuna regola", true));
 }
-function ruleRow(rule, key, k) {
-  const s = ruleShow(rule), c = ruleCheck(rule, k), row = document.createElement("div");
-  row.dataset.key = key;
-  const line = document.createElement("button");
-  line.type = "button";
-  line.className = "line";
-  line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
-              Object.assign(document.createElement("code"), { textContent: s.pat }));
-  line.onclick = () => { const i = Number(row.dataset.i); perms.sel = perms.sel === i ? null : i; prender(); };
-  row.append(line);
-  if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
-  else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
-  return row;
+// One item of a list, in its element: the rule (its tool and its pattern) or the folder, what Claude Code would say of it
+// and, open, what can be done with it; being edited, the editor in its place. The element stays the same through all of it.
+function paintRow(row, rule, i, k, was, can) {
+  const editing = can && perms.edit === i;
+  row.dataset.i = i;
+  row.className = `rule${k === PDIRS ? " dir" : ""}${i === "new" || !was.includes(rule) ? " new" : ""}`
+    + `${editing ? " editing" : perms.sel === i ? " sel" : ""}`;
+  if (editing) {
+    if (row.dataset.shown === "\u0000editor") return;
+    const e = ruleEditor({ value: rule, placeholder: PHINT[k === PDIRS ? "dir" : "rule"], check: (v) => itemCheck(v, i, k),
+      onSave: (v) => {
+        row.dataset.key = `${v}\u00001`;  // its key once saved (no copy of it can be there: itemCheck): the element stays
+        pchange((d) => { const l = plistOf(d, k); if (i === "new") l.push(v); else l[i] = v; perms.edit = null; });
+        trace(`settings ${i === "new" ? "add" : "edit"} list=${k}`);
+      },
+      onCancel: () => { perms.edit = null; prender(); } });
+    row.replaceChildren(e);
+    row.dataset.shown = "\u0000editor";
+    e.start();
+    return;
+  }
+  if (row.dataset.shown !== rule) {
+    const line = Object.assign(document.createElement("button"), { type: "button", className: "line" });
+    if (k === PDIRS) line.append(Object.assign(document.createElement("code"), { textContent: rule }));
+    else {
+      const s = ruleShow(rule);
+      line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
+                  Object.assign(document.createElement("code"), { textContent: s.pat }));
+    }
+    line.onclick = () => { const j = Number(row.dataset.i); perms.sel = perms.sel === j ? null : j; prender(); };
+    row.replaceChildren(line);
+    const c = k === PDIRS ? {} : ruleCheck(rule, k);
+    if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
+    else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
+    row.dataset.shown = rule;
+  }
+  const acts = row.querySelector(":scope > .racts");
+  if (acts) acts.remove();
+  if (perms.sel === i && can) row.append(ruleActs(rule, i, k));
 }
-// under the rule open: modifica, to another list, elimina (for the rule at index i, as the list is now)
+// what the editor says of an item as it is typed: Claude Code's verdict on a rule, and one already in the list
+function itemCheck(v, i, k) {
+  const dup = plist(perms.draft, k).some((r, j) => r === v && j !== i) ? { error: "c'è già" } : null;
+  if (k === PDIRS) return dup || {};
+  const c = ruleCheck(v, k);
+  return c.error ? c : dup || c;
+}
+// under the item open: modifica (its editor in its place), to another list, elimina (for the item at index i, as the list
+// is now)
 function ruleActs(rule, i, k) {
   const acts = document.createElement("div");
   acts.className = "racts";
-  acts.append(pbtn("modifica", () => { perms.edit = i; perms.sel = null; prender(); const t = $("ppat"); if (t) t.focus({ preventScroll: true }); }));
-  for (const [to, label] of PLISTS) {
+  acts.append(pbtn("modifica", () => { perms.edit = i; perms.sel = null; prender(); }));
+  if (k !== PDIRS) for (const [to, label] of PLISTS) {
     if (to !== k) acts.append(pbtn(`→ ${label}`, () => pchange((d) => {
       const from = plistOf(d, k), dest = plistOf(d, to);
       from.splice(i, 1);
@@ -2242,59 +2277,7 @@ function ruleActs(rule, i, k) {
   acts.append(pbtn("elimina", () => pchange((d) => { plistOf(d, k).splice(i, 1); perms.sel = null; }), "bad"));
   return acts;
 }
-// the builder, under the list: a tool, its pattern, the rule they make and what Claude Code would say of it
-function prenderBuilder(ed, k) {
-  ed.hidden = false;
-  const editing = perms.edit !== null ? plist(perms.draft, k)[perms.edit] : null;
-  const start = editing !== null && editing !== undefined ? ruleUnbuild(editing) : { tool: ed.dataset.tool || "Bash", pat: "" };
-  const sel = document.createElement("select");
-  sel.id = "ptool";
-  sel.setAttribute("aria-label", "strumento");
-  for (const t of PTOOLS) sel.append(Object.assign(document.createElement("option"), { value: t, textContent: t }));
-  sel.value = start.tool;
-  const pat = Object.assign(document.createElement("input"), { type: "text", id: "ppat", value: start.pat, autocapitalize: "off",
-    spellcheck: false, enterKeyHint: "done" });
-  pat.setAttribute("autocorrect", "off");
-  pat.setAttribute("aria-label", "pattern");
-  const out = document.createElement("p");
-  out.id = "prule";
-  const go = pbtn(editing ? "aggiorna" : "aggiungi", null, "go");
-  const show = () => {
-    pat.placeholder = PHINT[sel.value] || "";
-    const rule = ruleBuild(sel.value, pat.value), c = rule ? ruleCheck(rule, k) : {};
-    out.replaceChildren();
-    if (rule) out.append(Object.assign(document.createElement("code"), { textContent: rule }));
-    if (c.error || c.warning) out.append(Object.assign(document.createElement("span"), { className: c.error ? "err" : "wrn", textContent: ` ${c.error || c.warning}` }));
-    const dup = rule && plist(perms.draft, k).some((r, j) => r === rule && j !== perms.edit);
-    if (dup) out.append(Object.assign(document.createElement("span"), { className: "wrn", textContent: " c'è già" }));
-    go.disabled = !rule || Boolean(c.error) || dup;
-    return rule;
-  };
-  sel.onchange = () => { ed.dataset.tool = sel.value; show(); };
-  pat.oninput = show;
-  const add = () => {
-    const rule = show();
-    if (go.disabled) return;
-    if (!editing) pat.value = "";  // the builder stays (prender keeps it): ready for the next one
-    pchange((d) => {
-      const l = plistOf(d, k);
-      if (perms.edit !== null) l[perms.edit] = rule; else l.push(rule);
-      perms.edit = null;
-    });
-    trace(`settings ${editing ? "edit" : "add"} list=${k}`);
-  };
-  ed.refresh = show;
-  go.onclick = add;
-  pat.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } };
-  const row = document.createElement("div");
-  row.append(sel, pat, go);
-  if (editing) row.append(pbtn("✕", () => { perms.edit = null; prender(); }, "x"));
-  ed.append(row, out);
-  show();
-}
-function prenderMore(body, ed, can) {
-  ed.replaceChildren();
-  ed.hidden = true;
+function prenderMore(body, can) {
   const p = (perms.draft.permissions || {}), mode = document.createElement("select");
   mode.id = "pmode";
   mode.append(Object.assign(document.createElement("option"), { value: "", textContent: "— non impostata —" }),
@@ -2306,30 +2289,57 @@ function prenderMore(body, ed, can) {
   const lab = document.createElement("label");
   lab.className = "mode";
   lab.append("modalità ", mode);
-  body.append(lab, para("cartelle in più (additionalDirectories)", true));
-  const dirs = plist(perms.draft, "additionalDirectories"), was = plist(perms.orig, "additionalDirectories"), rows = document.createElement("div");
-  rows.className = "rules";
-  dirs.forEach((dir, i) => {
-    const row = document.createElement("div");
-    row.className = `rule dir${was.includes(dir) ? "" : " new"}`;
-    row.append(Object.assign(document.createElement("code"), { textContent: dir }));
-    if (can) row.append(pbtn("✕", () => pchange((d) => plistOf(d, "additionalDirectories").splice(i, 1)), "x"));
-    rows.append(row);
-  });
-  if (!dirs.length) rows.append(para("nessuna", true));
-  body.append(rows, para("Le altre chiavi del file (hooks, env, …) si cambiano nella scheda JSON.", true));
-  if (!can) return;
-  ed.hidden = false;
-  const dir = Object.assign(document.createElement("input"), { type: "text", id: "pdir", placeholder: "/percorso/della/cartella", autocapitalize: "off", spellcheck: false });
-  dir.setAttribute("autocorrect", "off");
-  const go = pbtn("aggiungi", () => {
-    const v = dir.value.trim();
-    if (!v || dirs.includes(v)) return;
-    pchange((d) => plistOf(d, "additionalDirectories").push(v));
-  }, "go");
-  const row = document.createElement("div");
-  row.append(dir, go);
-  ed.append(row);
+  const rows = Object.assign(document.createElement("div"), { className: "rules" });
+  body.append(lab, para("cartelle in più (additionalDirectories)", true), rows,
+              para("Le altre chiavi del file (hooks, env, …) si cambiano nella scheda JSON.", true));
+  prenderRows();
+}
+
+// The editor of a rule (or a folder), in place of the block that shows it: one for every list of the sheet and for the
+// «sempre» of a permission request. A textarea as wide as the block and as tall as what is in it (it grows with the text
+// and wraps, never scrolls sideways), what Claude Code would say of it as it is typed, «salva» and «annulla».
+// check(value) → {error?, warning?}: an error turns «salva» off. A rule is one line: Enter saves, a line break is refused.
+// start(), once it is in the page: its height, the check, the focus (inside the tap that opened it: the keyboard comes up).
+function ruleEditor({ value, placeholder = "", check, onSave, onCancel }) {
+  const box = Object.assign(document.createElement("div"), { className: "rte" }), t = document.createElement("textarea");
+  Object.assign(t, { value, placeholder, rows: 1, spellcheck: false, enterKeyHint: "done" });
+  for (const [a, v] of [["autocapitalize", "off"], ["autocorrect", "off"], ["aria-label", "regola"]]) t.setAttribute(a, v);
+  const note = Object.assign(document.createElement("p"), { className: "rten" }), bar = Object.assign(document.createElement("div"), { className: "rteb" });
+  const show = () => {
+    const v = t.value.trim(), c = t.value.includes("\n") ? { error: "una regola sta su una riga" } : v ? check(v) : {};
+    note.textContent = c.error || c.warning || "";
+    note.className = `rten${c.error ? " err" : c.warning ? " wrn" : ""}`;
+    save.disabled = !v || Boolean(c.error);
+  };
+  const go = () => { show(); if (!save.disabled) onSave(t.value.trim()); };
+  const save = pbtn("salva", go, "go"), cancel = pbtn("annulla", () => onCancel());
+  t.oninput = () => { fitArea(t); show(); };
+  t.onkeydown = (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); go(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); onCancel(); }
+  };
+  bar.append(cancel, save);
+  box.append(t, note, bar);
+  box.start = () => {
+    fitArea(t);
+    show();
+    t.focus({ preventScroll: true });
+    t.setSelectionRange(t.value.length, t.value.length);
+    box.scrollIntoView({ block: "nearest" });
+  };
+  return box;
+}
+// A textarea as tall as its text: measured with no height of its own, then given that one (and its borders)
+function fitArea(t) {
+  if (!t.isConnected) return;
+  t.style.height = "auto";
+  t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
+}
+// the editors open, after the app's size changed (the keyboard, a rotation): their height again, the one typed in in view
+function refitEditors() {
+  for (const t of document.querySelectorAll(".rte textarea")) fitArea(t);
+  const a = document.activeElement;
+  if (a && a.closest && a.closest(".rte")) a.closest(".rte").scrollIntoView({ block: "nearest" });
 }
 function prenderJson(body, can) {
   const t = document.createElement("textarea");
@@ -2503,7 +2513,8 @@ function showAsks(list) {
   trace(`perms n=${list.length}`);
 }
 function askCard(p) {
-  const el = document.createElement("div"), c = { p, el, gone: false, inputs: [] };
+  // rules: «sempre»'s, as edited here; views: each rule's block drawn as shown (closing its editor); editing: editors open
+  const el = document.createElement("div"), c = { p, el, gone: false, rules: [...p.rules], views: [], editing: 0 };
   el.className = "ask";
   el.dataset.id = p.id;
   const head = document.createElement("p");
@@ -2515,17 +2526,7 @@ function askCard(p) {
   if (p.desc) el.append(Object.assign(para(p.desc, true), { className: "ad" }));
   const note = document.createElement("p");
   note.className = "an";
-  for (const r of p.rules) {
-    const lab = document.createElement("label");
-    lab.className = "ar";
-    const inp = Object.assign(document.createElement("input"), { type: "text", value: r, autocapitalize: "off", spellcheck: false });
-    inp.setAttribute("autocorrect", "off");
-    inp.setAttribute("aria-label", "regola di «sempre»");
-    inp.oninput = () => askCheck(c);
-    lab.append("sempre = ", inp);
-    el.append(lab);
-    c.inputs.push(inp);
-  }
+  p.rules.forEach((_, i) => el.append(askRule(c, i)));
   const row = document.createElement("div");
   row.className = "ab";
   c.btns = [["y", "✅ sì"], ...(p.rules.length ? [["a", "✅ sempre"]] : []), ["n", "❌ no"]].map(([k, label]) => {
@@ -2540,26 +2541,58 @@ function askCard(p) {
   askCheck(c);
   return c;
 }
-// the edited rules: errors (no «sempre»), broader than proposed (a warning, «sempre» asks first)
+// One rule of «sempre», as a block: the rule, whole, and «modifica», which puts the rule editor (ruleEditor, the sheet's
+// own) in its place; «salva» there changes the rule «sempre» will send, «annulla» leaves it.
+function askRule(c, i) {
+  const blk = Object.assign(document.createElement("div"), { className: "arule" });
+  const view = () => {
+    const head = Object.assign(document.createElement("div"), { className: "arh" });
+    const edit = pbtn("modifica", () => {
+      c.editing++;
+      const e = ruleEditor({ value: c.rules[i], check: (v) => askRuleCheck(c, v, i),
+        onSave: (v) => { c.rules[i] = v; close(); }, onCancel: () => close() });
+      blk.replaceChildren(e);
+      blk.dataset.editing = "1";
+      e.start();
+      askCheck(c);
+    }, "am");
+    edit.disabled = c.gone || Boolean(c.req);
+    head.append(Object.assign(document.createElement("span"), { textContent: "sempre =" }), edit);
+    blk.replaceChildren(head, Object.assign(document.createElement("code"), { textContent: c.rules[i] }));
+  };
+  const close = () => { if (blk.dataset.editing) { delete blk.dataset.editing; c.editing--; } view(); askCheck(c); };
+  c.views[i] = close;
+  view();
+  return blk;
+}
+// a «sempre» rule: Claude Code's verdict, and one that is not provably narrower than the one proposed
+function askRuleCheck(c, v, i) {
+  const k = ruleCheck(v, "allow");
+  if (k.error) return k;
+  if (v !== c.p.rules[i] && !ruleWithin(v, c.p.rules[i])) return { warning: `più larga di quella proposta (${c.p.rules[i]})` };
+  return k;
+}
+// the rules «sempre» will send: errors (no «sempre»), broader than proposed (a warning, «sempre» asks first); while one is
+// being edited, no «sempre» (it would send the rule as it was)
 function askCheck(c) {
-  const rules = c.inputs.map((i) => i.value.trim()), out = [];
+  const out = [];
   c.broader = false;
   c.bad = false;
-  rules.forEach((r, i) => {
-    const k = ruleCheck(r, "allow");
+  c.rules.forEach((r, i) => {
+    const k = askRuleCheck(c, r, i);
     if (k.error) { c.bad = true; out.push(`${r || "(vuota)"}: ${k.error}`); return; }
-    if (r !== c.p.rules[i] && !ruleWithin(r, c.p.rules[i])) { c.broader = true; out.push(`${r}: più larga di quella proposta (${c.p.rules[i]})`); }
-    else if (k.warning) out.push(`${r}: ${k.warning}`);
+    if (r !== c.p.rules[i] && !ruleWithin(r, c.p.rules[i])) c.broader = true;
+    if (k.warning) out.push(`${r}: ${k.warning}`);
   });
   c.note.textContent = out.join(" · ");
   c.note.className = `an${c.bad ? " err" : out.length ? " wrn" : ""}`;
   const a = c.btns.find((b) => b.className === "ka");
-  if (a) a.disabled = c.bad || c.gone || Boolean(c.req);
+  if (a) a.disabled = c.bad || c.editing > 0 || c.gone || Boolean(c.req);
 }
 async function askAnswer(c, choice) {
   if (c.gone || c.req) return;
-  const rules = c.inputs.map((i) => i.value.trim()), edited = choice === "a" && rules.some((r, i) => r !== c.p.rules[i]);
-  if (choice === "a" && c.bad) return;
+  const rules = c.rules, edited = choice === "a" && rules.some((r, i) => r !== c.p.rules[i]);
+  if (choice === "a" && (c.bad || c.editing)) return;
   if (choice === "a" && c.broader && !confirm("La regola è più larga di quella proposta. La salvo così?")) return;
   const a = cur.id;
   c.req = "…";
@@ -2577,7 +2610,8 @@ async function askAnswer(c, choice) {
 function askStatus(c, text, bad = false) {
   c.status.textContent = text;
   c.status.className = `as${bad ? " err" : ""}`;
-  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req) || (b.className === "ka" && c.bad);
+  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req) || (b.className === "ka" && (c.bad || c.editing > 0));
+  for (const b of c.el.querySelectorAll(".arule button.am")) b.disabled = c.gone || Boolean(c.req);
 }
 // An answer from here, written or refused by the watcher (api/perm-answer)
 function askAnswered(r) {
@@ -2597,8 +2631,8 @@ function askEnded(id, d, text) {
     text = d.choice ? `deciso: ${VERDICT[d.choice]} (${who})` : d.where === "timeout" ? "nessuna risposta in tempo" : "deciso nel pane";
   }
   c.gone = true;
+  for (const close of c.views) close();  // an editor open: nothing left to edit
   askStatus(c, text || "non più in attesa");
-  for (const i of c.inputs) i.disabled = true;
   clearTimeout(c.t);
   c.t = setTimeout(() => {
     if (asks.list.some((p) => p.id === id)) return;  // back in the list (never: ids are not reused)
@@ -2676,6 +2710,7 @@ function fit() {
   s.setProperty("--app-h", `${h}px`);
   s.setProperty("--kbd", `${kbd}px`);
   sizePop();
+  refitEditors();
   kbdTrace("fit");
 }
 // for the phone's trace: the layout viewport (innerHeight, the root's height), the visual one, and the box's bottom

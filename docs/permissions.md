@@ -25,11 +25,15 @@ sheet in place of the conversation, for the agent in front; ‹ closes it, and s
   that matches more, or less, than it seems says so in yellow (its warnings: a `*` before the rest of a command, a `*`
   in a variable's value, `Write(…)` where only `Edit(…)` counts, …). Rules added since the file was read have a green
   edge.
-- **A tap on a rule**: «modifica» puts it in the builder, «→ chiedi» / «→ nega» / «→ consenti» move it to another list,
-  «elimina» takes it out.
-- **The builder**, under the list: a tool from the picker and a pattern make the rule, shown as it will be written,
-  with what Claude Code would say of it. `WebFetch` gets its `domain:`, «mcp» its `mcp__`; «regola» takes a whole rule
-  as typed. «aggiungi» (or «aggiorna» when editing) is off for a rule Claude Code would reject or one already there.
+- **A tap on a rule**: «modifica», «→ chiedi» / «→ nega» / «→ consenti» (move it to another list), «elimina».
+- **«modifica»** turns that rule's block into the editor, in place: the whole rule (`Bash(git log *)`) in a text area as
+  wide as the block and as tall as the rule, growing and wrapping as it is typed, never scrolling sideways; under it what
+  Claude Code would say of it, as it is typed, and «annulla» / «salva». «salva» (or Enter: a rule is one line) is off for
+  a rule Claude Code would reject or one already in the list. The list is not redrawn around it: it stays where it was
+  scrolled, and what is typed survives anything else the page redraws.
+- **«+ aggiungi regola»**, under the list, opens a new item at the end of the list, already in that editor (the keyboard
+  comes up). «altro»'s folders work the same way: «+ aggiungi cartella», and a tap on a folder for «modifica» /
+  «elimina». It is the same editor as the «sempre» of a [permission request](permission-requests.md).
 - **«salva»** sends the whole file. What changed is counted beside it («consenti +2 −1 · modalità»); «annulla» drops
   every change. A list edit writes the file as JSON with 2 spaces, as Claude Code and the Telegram bridge write it; the
   «JSON» tab's text is written exactly as typed.

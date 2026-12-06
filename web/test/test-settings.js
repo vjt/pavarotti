@@ -48,10 +48,15 @@ function open(role, opts = {}) {
   await sleep(40);
   const w = P.w, d = w.document, $ = (id) => d.getElementById(id);
   const tabs = () => [...$("ptabs").children].map((b) => `${b.textContent}${b.getAttribute("aria-selected") === "true" ? "*" : ""}`);
-  const rows = () => [...$("pbody").querySelectorAll(".rule")].filter((r) => !r.hidden).map((r) => `${r.querySelector(".tool").textContent}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
+  const rows = () => [...$("pbody").querySelectorAll(".rule")].filter((r) => !r.hidden && !r.classList.contains("editing")).map((r) => `${r.querySelector(".tool").textContent}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
   const tab = (label) => [...$("ptabs").children].find((b) => b.textContent.startsWith(label)).click();
   const btn = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
   const type = (el, v) => { el.value = v; el.dispatchEvent(new w.Event("input", { bubbles: true })); };
+  // the editor (one, shared by every list and by the cards' «sempre»), its textarea and buttons; adding through it
+  const editor = () => $("pbody").querySelector(".rule.editing .rte");
+  const ta = () => editor().querySelector("textarea");
+  const esave = () => btn(editor(), "salva");
+  const add = (v) => { $("padd").click(); type(ta(), v); esave().click(); };
 
   P.es.emit("agent", STATE);
   $("session").click();
@@ -68,17 +73,14 @@ function open(role, opts = {}) {
   check("nothing changed: save off, «1 da sistemare» (the file's own bad rule)", $("psave").disabled && $("pdiff").textContent === "1 da sistemare", $("pdiff").textContent);
 
   // a tap on a rule changes that row only: the list is not rebuilt (rebuilt, a scrolled list went back to its top on the
-  // phone), «cerca», the rows' box and every row stay the same elements, and what is typed in the builder stays
+  // phone), «cerca», the rows' box and every row stay the same elements
   const els = () => [$("pfind"), $("pbody").querySelector(".rules"), ...$("pbody").querySelectorAll(".rule")];
   const before = els();
-  $("ppat").value = "half typed";
   $("pbody").querySelectorAll(".rule")[0].querySelector("button.line").click();
   check("tap: the same elements, only that row open", els().every((e, i) => e === before[i]) && els().length === before.length
     && $("pbody").querySelectorAll(".rule.sel").length === 1 && $("pbody").querySelectorAll(".racts").length === 1);
-  check("tap: the builder kept what was typed", $("ppat").value === "half typed");
   $("pbody").querySelectorAll(".rule")[0].querySelector("button.line").click();
   check("tap again: closed, the same elements", els().every((e, i) => e === before[i]) && !$("pbody").querySelector(".racts"));
-  $("ppat").value = "";
 
   // delete the bad one
   bad.querySelector("button.line").click();
@@ -87,34 +89,50 @@ function open(role, opts = {}) {
   check("elimina: gone, «consenti −1», save on", rows().length === 2 && $("pdiff").textContent === "consenti −1" && !$("psave").disabled, $("pdiff").textContent);
   check("elimina: the other rows are the same elements", els()[2] === before[2] && els()[3] === before[3] && !before[4].isConnected);
 
-  // the builder
-  const tool = $("ptool"), pat = $("ppat");
-  check("the builder: Bash and an empty pattern", tool.value === "Bash" && pat.value === "" && $("pedit").querySelector("button.go").textContent === "aggiungi");
-  type(pat, "git log *");
-  check("it shows the rule it makes", $("prule").querySelector("code").textContent === "Bash(git log *)" && !$("pedit").querySelector("button.go").disabled);
-  $("pedit").querySelector("button.go").click();
-  check("aggiungi: the builder stays, emptied for the next one", $("ppat") === pat && pat.value === "");
-  check("aggiungi: the new rule at the end, marked new; «consenti +1 −1»", rows().join(" ") === "Bash|fixture-one:* Read|//scratch/** Bash|git log *+" && $("pdiff").textContent === "consenti +1 −1", `${rows()} ${$("pdiff").textContent}`);
-  $("ptool").value = "WebFetch"; $("ptool").dispatchEvent(new w.Event("change"));
-  type($("ppat"), "example.org");
-  check("WebFetch: domain: added", $("prule").querySelector("code").textContent === "WebFetch(domain:example.org)");
-  $("ptool").value = "regola"; $("ptool").dispatchEvent(new w.Event("change"));
-  type($("ppat"), "bash(ls)");
-  check("a whole rule Claude Code rejects: why, and no «aggiungi»", /maiuscola/.test($("prule").textContent) && $("pedit").querySelector("button.go").disabled);
-  type($("ppat"), "Bash(fixture-one:*)");
-  check("a rule already there: «c'è già», no «aggiungi»", /c'è già/.test($("prule").textContent) && $("pedit").querySelector("button.go").disabled);
-  $("ptool").value = "Bash"; $("ptool").dispatchEvent(new w.Event("change"));
-  type($("ppat"), "git * status");
-  check("a warning (a * before the rest of the command) does not stop it", $("prule").querySelector(".wrn") && !$("pedit").querySelector("button.go").disabled);
-  type($("ppat"), "");
+  // adding: «+ aggiungi» opens a new item at the end of the list, already in the editor; no form with a small field
+  check("under the list only «+ aggiungi regola»: no builder", !$("ptool") && !$("ppat") && $("pedit").children.length === 1
+    && $("padd").textContent === "+ aggiungi regola" && !$("padd").disabled);
+  const kept = els();
+  $("padd").click();
+  const newRow = $("pbody").querySelector(".rules").lastElementChild;
+  check("aggiungi: a new row at the end, its editor open, the textarea focused, the other rows untouched",
+    editor() && newRow.classList.contains("editing") && newRow.contains(editor()) && d.activeElement === ta()
+    && kept.every((e) => e.isConnected) && $("padd").disabled);
+  check("empty: «salva» off, the hint shown", esave().disabled && /Strumento\(pattern\)/.test(ta().placeholder) && ta().rows === 1);
+  type(ta(), "Bash(git log *)");
+  check("typed: «salva» on, nothing to say", !esave().disabled && !editor().querySelector(".rten").textContent);
+  esave().click();
+  check("salva: the rule at the end, marked new; «consenti +1 −1»; «+ aggiungi» back",
+    rows().join(" ") === "Bash|fixture-one:* Read|//scratch/** Bash|git log *+" && $("pdiff").textContent === "consenti +1 −1" && !editor()
+    && !$("padd").disabled, `${rows()} ${$("pdiff").textContent}`);
+  check("salva: the row that was the editor is the rule's element now", $("pbody").querySelector(".rules").lastElementChild === newRow);
+  $("padd").click();
+  type(ta(), "bash(ls)");
+  check("a rule Claude Code rejects: why, no «salva»", /maiuscola/.test(editor().querySelector(".rten").textContent)
+    && editor().querySelector(".rten").classList.contains("err") && esave().disabled);
+  type(ta(), "Bash(fixture-one:*)");
+  check("a rule already there: «c'è già», no «salva»", /c'è già/.test(editor().querySelector(".rten").textContent) && esave().disabled);
+  type(ta(), "Bash(a)\nBash(b)");
+  check("a line break: refused", /una riga/.test(editor().querySelector(".rten").textContent) && esave().disabled);
+  type(ta(), "Bash(git * status)");
+  check("a warning (a * before the rest of the command) does not stop it", editor().querySelector(".rten.wrn") && !esave().disabled);
+  btn(editor(), "annulla").click();
+  check("annulla: no new row, nothing changed", !editor() && rows().length === 3 && $("pdiff").textContent === "consenti +1 −1");
 
-  // edit and move
+  // editing: «modifica» turns that block into the editor, in place, the whole rule in it
   $("pbody").querySelectorAll(".rule")[1].querySelector("button.line").click();
   btn($("pbody"), "modifica").click();
-  check("modifica: the rule in the builder, «aggiorna»", $("ptool").value === "Read" && $("ppat").value === "//scratch/**" && $("pedit").querySelector("button.go").textContent === "aggiorna");
-  type($("ppat"), "//scratch/docs/**");
-  $("pedit").querySelector("button.go").click();
-  check("aggiorna: replaced in place", rows()[1] === "Read|//scratch/docs/**+", rows().join(" "));
+  const r1 = $("pbody").querySelectorAll(".rule")[1];
+  check("modifica: that block is the editor now, the whole rule in it, focused", r1.classList.contains("editing") && r1.contains(editor())
+    && ta().value === "Read(//scratch/**)" && d.activeElement === ta() && $("padd").disabled);
+  type(ta(), "Read(//scratch/docs/**");
+  const area = ta();
+  w.eval("prender()");
+  check("a redraw keeps the editor and what is typed", ta() === area && area.value === "Read(//scratch/docs/**" && /malformata/.test(editor().querySelector(".rten").textContent));
+  type(ta(), "Read(//scratch/docs/**)");
+  ta().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  check("Enter saves: replaced in place, the same element", rows()[1] === "Read|//scratch/docs/**+" && $("pbody").querySelectorAll(".rule")[1] === r1 && !editor(),
+    rows().join(" "));
   $("pbody").querySelectorAll(".rule")[0].querySelector("button.line").click();
   btn($("pbody"), "→ nega").click();
   check("→ nega: out of «consenti», into «nega»", tabs()[0] === "consenti 2*" && tabs()[2] === "nega 2", tabs().join(" "));
@@ -126,8 +144,11 @@ function open(role, opts = {}) {
   // altro: the mode, the folders
   tab("altro");
   $("pmode").value = "plan"; $("pmode").dispatchEvent(new w.Event("change"));
-  type($("pdir"), "/scratch/more");
-  btn($("pedit"), "aggiungi").click();
+  check("altro: «+ aggiungi cartella», no small field", $("padd").textContent === "+ aggiungi cartella" && !$("pdir"));
+  $("padd").click();
+  check("a folder in the same editor", editor() && /percorso/.test(ta().placeholder));
+  type(ta(), "/scratch/more");
+  esave().click();
   check("altro: mode and a folder", /modalità/.test($("pdiff").textContent) && /cartelle \+1/.test($("pdiff").textContent) && $("pbody").querySelector(".rule.dir code").textContent === "/scratch/more", $("pdiff").textContent);
 
   // save: the copy, 2 spaces, with the hash it was read at
@@ -147,8 +168,7 @@ function open(role, opts = {}) {
 
   // the file changed on disk, with an edit of ours pending: reload or merge
   tab("consenti");
-  type($("ppat"), "fixture-mine");
-  $("pedit").querySelector("button.go").click();
+  add("Bash(fixture-mine)");
   const OTHER = { ...want, permissions: { ...want.permissions, allow: [...want.permissions.allow, "Bash(fixture-always)"] } };
   P.S.file = { ...P.S.file, hash: H3, text: `${JSON.stringify(OTHER, null, 2)}\n` };
   P.es.emit("settings", { hash: H3, exists: true, mtime_ns: 3 });
@@ -213,8 +233,7 @@ function open(role, opts = {}) {
 
   // a stale base at the server: 409
   P.S.postReply = () => json({ error: "conflict", hash: "7".repeat(64) }, 409);
-  type($("ppat"), "fixture-x");
-  $("pedit").querySelector("button.go").click();
+  add("Bash(fixture-x)");
   $("psave").click();
   await sleep(10);
   check("409 from the server: the banner", /cambiato sul disco/.test($("pnote").textContent));

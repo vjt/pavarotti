@@ -19,6 +19,9 @@ function page(appPath, htmlPath, opts = {}) {
   if (opts.mute) w.localStorage.setItem("voce-mute", opts.mute);
   for (const [k, v] of Object.entries(opts.local || {})) w.localStorage.setItem(k, v);
   P.w = w;
+  // jsdom lays nothing out, so it has no scrollIntoView: here it records which element asked, and does nothing
+  P.scrolled = [];
+  w.Element.prototype.scrollIntoView = function () { P.scrolled.push(this); };
   if (opts.before) opts.before(P);
   if (opts.sw) Object.defineProperty(w.navigator, "serviceWorker", { value: opts.sw(P) });
   Object.defineProperty(w.document, "hidden", { get: () => P.hidden, configurable: true });

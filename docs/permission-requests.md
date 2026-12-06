@@ -27,10 +27,11 @@ Each request the hook waits on is a card over the buttons, yellow-edged:
 
 - «🔐 <tool> · chiede» (the dialog) or «· fuori dalle regole» (the gate), and until when the hook waits;
 - what is asked, as the DM shows it: the command, the path, the address, or the input; the command's description;
-- «sempre =», the rule «always» would store, one field per rule, **editable**. An edited rule is checked with Claude
-  Code's grammar (as in [the settings editor](permissions.md)): an error turns «✅ sempre» off. One that is not provably
-  narrower than the rule proposed (the same tool, and its text one of the things the proposed pattern matches, as the
-  gate's fnmatch reads it) is said to be broader, and «✅ sempre» asks before sending it;
+- «sempre =», the rule «always» would store, whole, one block per rule, with «modifica»: it turns the block into the
+  rule editor of [the settings sheet](permissions.md), in place (as wide as the block, growing with the text). An edited
+  rule is checked with Claude Code's grammar: an error turns «salva» off. One that is not provably narrower than the rule
+  proposed (the same tool, and its text one of the things the proposed pattern matches, as the gate's fnmatch reads it)
+  is said to be broader, and «✅ sempre» asks before sending it. While a rule is being edited, «✅ sempre» waits;
 - «✅ sì» (this once), «✅ sempre» (also store the rule, the edited one if it was edited), «❌ no». «✅ sempre» is not
   there when the hook proposes no rule.
 

@@ -381,7 +381,7 @@
   #perms .rule .line { display: flex; align-items: baseline; gap: .5rem; width: 100%; min-height: 2.6rem; border: 0; background: none;
                        text-align: left; }
   .rule .tool { flex: none; font-size: .72rem; font-weight: 600; padding: .1rem .4rem; border-radius: .35rem; background: var(--line); }
-  .rule code, #prule code { font: .85rem/1.35 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .rule code { font: .85rem/1.35 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
   .rule p { margin: 0 .75rem .45rem; font-size: .8rem; }
   .err { color: var(--bad); }
   .wrn { color: #d9a400; }
@@ -391,14 +391,26 @@
   #perms .rule button.x { flex: none; width: 2.5rem; padding: 0; }
   label.mode { display: flex; align-items: center; gap: .6rem; margin: .2rem 0 .4rem; }
   label.mode select { flex: 1; }
+  /* under a list: «+ aggiungi», a new item at its end, being edited */
   #pedit { padding: .5rem .75rem 0; border-top: 1px solid var(--line); }
   #pedit[hidden] { display: none; }
-  #pedit > div { display: flex; gap: .35rem; }
-  #ptool { flex: none; max-width: 7.5rem; }
-  #ppat, #pdir { flex: 1; min-width: 0; }
-  #perms #pedit button.go { flex: none; }
-  #perms #pedit button.x { flex: none; width: 2.5rem; padding: 0; }
-  #prule { margin: .3rem 0 0; min-height: 1.1rem; font-size: .8rem; color: var(--dim); overflow-wrap: anywhere; }
+  #perms #padd { width: 100%; }
+  .rule.editing { border-color: var(--send); }
+  /* The editor of a rule or a folder (ruleEditor), in place of the block that shows it, in the sheet and on a permission
+     request's card: a textarea as wide as the block and as tall as its text (app.js sets the height), wrapping. */
+  .rte { display: flex; flex-direction: column; gap: .35rem; padding: .45rem; }
+  .rte textarea { display: block; width: 100%; min-height: 2.6rem; margin: 0; padding: .45rem .55rem; resize: none; overflow: hidden;
+                  white-space: pre-wrap; overflow-wrap: anywhere; font: 16px/1.4 ui-monospace, Menlo, monospace; color: var(--fg);
+                  background: var(--bg); border: 1px solid var(--send); border-radius: .5rem; }
+  .rte .rten { margin: 0; font-size: .8rem; overflow-wrap: anywhere; }
+  .rte .rten:empty { display: none; }
+  .rte .rten.err { color: var(--bad); }
+  .rte .rten.wrn { color: #d9a400; }
+  .rteb { display: flex; gap: .4rem; justify-content: flex-end; }
+  .rteb button, #perms .rteb button { min-height: 2.5rem; padding: .3rem 1rem; font: inherit; font-size: .9rem; border: 1px solid var(--line);
+                                      border-radius: .55rem; background: var(--it); color: var(--fg); touch-action: manipulation; }
+  .rteb button.go, #perms .rteb button.go { background: var(--send); border-color: var(--send); color: #fff; }
+  .rteb button:disabled { opacity: .45; }
   #praw { flex: 1; width: 100%; min-height: 10rem; resize: none; font: 14px/1.4 ui-monospace, Menlo, monospace; }
   #pfoot { display: flex; align-items: center; gap: .4rem; padding: .5rem .75rem 0; }
   #pdiff { flex: 1; min-width: 0; font-size: .8rem; color: var(--dim); }
@@ -418,9 +430,16 @@
   .ask pre { margin: .25rem 0; padding: .35rem .5rem; border-radius: .45rem; background: var(--line); white-space: pre-wrap;
              overflow-wrap: anywhere; max-height: 8.5rem; overflow-y: auto; font: .82rem/1.35 ui-monospace, Menlo, monospace; }
   .ask .ad { color: var(--dim); font-size: .82rem; }
-  .ask label.ar { display: flex; align-items: center; gap: .4rem; margin: .3rem 0; font-size: .8rem; color: var(--dim); white-space: nowrap; }
-  .ask label.ar input { flex: 1; min-width: 0; font: 16px ui-monospace, Menlo, monospace; color: var(--fg); background: var(--bg);
-                        border: 1px solid var(--line); border-radius: .45rem; padding: .3rem .45rem; }
+  /* a rule of «sempre»: «sempre =», «modifica», the rule whole under them; being edited, the editor in its place */
+  .ask .arule { margin: .3rem 0; border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); }
+  .ask .arule[data-editing] { border-color: var(--send); }
+  .ask .arh { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .2rem .2rem 0 .5rem;
+              font-size: .8rem; color: var(--dim); }
+  .ask .arh button { min-height: 2.2rem; padding: .2rem .7rem; font: inherit; font-size: .85rem; border: 1px solid var(--line);
+                     border-radius: .45rem; background: var(--it); color: var(--fg); touch-action: manipulation; }
+  .ask .arh button:disabled { opacity: .45; }
+  .ask .arule > code { display: block; padding: .25rem .5rem .45rem; white-space: pre-wrap; overflow-wrap: anywhere;
+                       font: .85rem/1.35 ui-monospace, Menlo, monospace; }
   .ask .an { font-size: .78rem; }
   .ask .an.err { color: var(--bad); }
   .ask .an.wrn { color: #d9a400; }

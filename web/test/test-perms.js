@@ -40,6 +40,7 @@ function open(role, o = {}) {
   const w = P.w, d = w.document, $ = (id) => d.getElementById(id);
   const card = (id) => d.querySelector(`.ask[data-id="${id}"]`);
   const btn = (c, k) => c.querySelector(`button.k${k}`);
+  const lbl = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
   const type = (el, v) => { el.value = v; el.dispatchEvent(new w.Event("input", { bubbles: true })); };
   const A = "1".repeat(16), B = "2".repeat(16), C = "3".repeat(16);
 
@@ -47,22 +48,35 @@ function open(role, o = {}) {
   check("admin: the pending request as a card over the buttons", c && !$("asks").hidden && $("asks").parentElement.tagName === "FOOTER");
   check("its tool, what, description", c.querySelector(".ah b").textContent === "🔐 Bash" && c.querySelector("pre").textContent === "git push origin main"
     && c.querySelector(".ad").textContent === "push the branch");
-  check("«sempre =» the proposed rule, editable", c.querySelector("label.ar input").value === "Bash(git push *)");
+  check("«sempre =» the proposed rule, whole, with «modifica»; no small field", c.querySelector(".arule > code").textContent === "Bash(git push *)"
+    && lbl(c.querySelector(".arule"), "modifica") && !c.querySelector("input"));
   check("✅ sì, ✅ sempre, ❌ no", [...c.querySelectorAll(".ab button")].map((b) => b.textContent).join("|") === "✅ sì|✅ sempre|❌ no");
   check("the other agent's requests: 🔐 by the name", !$("plock").hidden);
 
-  // edit the rule: narrower is fine, broader warns, invalid stops «sempre»
-  const inp = c.querySelector("label.ar input");
-  type(inp, "Bash(git push origin *)");
-  check("narrower: no warning, «sempre» on", !c.querySelector(".an").textContent && !btn(c, "a").disabled, c.querySelector(".an").textContent);
-  type(inp, "Bash(git *)");
-  check("broader: said, «sempre» still on", /più larga/.test(c.querySelector(".an").textContent) && c.querySelector(".an").classList.contains("wrn") && !btn(c, "a").disabled);
-  type(inp, "bash(git push)");
-  check("invalid: why, «sempre» off", /maiuscola/.test(c.querySelector(".an").textContent) && btn(c, "a").disabled);
-  type(inp, "Read(//srv/**)");
-  check("another tool: broader", /più larga/.test(c.querySelector(".an").textContent));
+  // edit the rule: «modifica» puts the sheet's own editor in the rule's block; narrower is fine, broader warns, invalid
+  // cannot be saved; while it is open «sempre» waits
+  const blk = c.querySelector(".arule");
+  lbl(blk, "modifica").click();
+  const ed = () => blk.querySelector(".rte"), area = () => ed().querySelector("textarea"), note = () => ed().querySelector(".rten");
+  check("modifica: the editor in the block, the rule in its textarea, focused; «sempre» off meanwhile", ed() && area().value === "Bash(git push *)"
+    && d.activeElement === area() && btn(c, "a").disabled && !blk.querySelector(":scope > code"));
+  check("the same editor as the sheet's (ruleEditor)", ed().className === "rte" && lbl(ed(), "salva") && lbl(ed(), "annulla"));
+  type(area(), "Bash(git push origin *)");
+  check("narrower: nothing to say, «salva» on", !note().textContent && !lbl(ed(), "salva").disabled);
+  type(area(), "Bash(git *)");
+  check("broader: said, «salva» still on", /più larga/.test(note().textContent) && note().classList.contains("wrn") && !lbl(ed(), "salva").disabled);
+  type(area(), "bash(git push)");
+  check("invalid: why, no «salva»", /maiuscola/.test(note().textContent) && lbl(ed(), "salva").disabled);
+  type(area(), "Read(//srv/**)");
+  check("another tool: broader", /più larga/.test(note().textContent));
+  lbl(ed(), "annulla").click();
+  check("annulla: the rule as it was, «sempre» back", blk.querySelector(":scope > code").textContent === "Bash(git push *)" && !btn(c, "a").disabled);
+  lbl(blk, "modifica").click();
+  type(area(), "Bash(git *)");
+  lbl(ed(), "salva").click();
+  check("salva: the block shows the edited rule; the card says it is broader; «sempre» on", blk.querySelector(":scope > code").textContent === "Bash(git *)"
+    && /più larga/.test(c.querySelector(".an").textContent) && c.querySelector(".an").classList.contains("wrn") && !btn(c, "a").disabled);
   // «sempre» broader: asks first; no → nothing sent
-  type(inp, "Bash(git *)");
   P.S.confirm = false;
   btn(c, "a").click();
   await sleep(10);
@@ -75,7 +89,7 @@ function open(role, o = {}) {
 
   // a new list keeps the card as it is (its edit, its state); a second request gets its own
   P.es.emit("perms", { pending: [REQ(A), REQ(B, { tool: "Write", what: "/scratch/x", desc: "", rules: ["Write(//scratch/x)"], kind: "gate" })] });
-  check("a new list: the same card, untouched", card(A) === c && c.querySelector("label.ar input").value === "Bash(git *)" && card(B));
+  check("a new list: the same card, untouched", card(A) === c && c.querySelector(".arule > code").textContent === "Bash(git *)" && card(B));
   check("the gate's: «fuori dalle regole», no description", /fuori dalle regole/.test(card(B).querySelector(".ah").textContent) && !card(B).querySelector(".ad"));
   // the hook took the answer: it leaves the list, then how
   P.es.emit("perms", { pending: [REQ(B, { tool: "Write", what: "/scratch/x", desc: "", rules: ["Write(//scratch/x)"], kind: "gate" })] });
@@ -112,7 +126,7 @@ function open(role, o = {}) {
   // no rules proposed (an MCP tool): no «sempre»
   P.es.emit("perms", { pending: [REQ("5".repeat(16), { tool: "mcp__x__y", what: "{}", rules: [] })] });
   check("no rule proposed: no «sempre», no field", ![...card("5".repeat(16)).querySelectorAll(".ab button")].some((b) => b.textContent === "✅ sempre")
-    && !card("5".repeat(16)).querySelector("label.ar"));
+    && !card("5".repeat(16)).querySelector(".arule"));
 
   // the agents' list: the lock and its count
   $("title").click();
