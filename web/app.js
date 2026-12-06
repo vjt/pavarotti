@@ -1178,6 +1178,7 @@ function setOn(on, why = "tap") {
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch { /* older iOS */ }
     st.frames = 0;  // the first level line counts this microphone only, not what came before «pausa»
     st.peak = -100;
+    pauseMedia();  // the microphone must not hear the music or a video, and send it as messages
     resume();
     wakeLock();
     openMic();

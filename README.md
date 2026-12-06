@@ -462,7 +462,7 @@ tap on the chip of the track loaded pauses or resumes it. One track at a time; t
 the log is shorter by its height, so it covers no message. The lock screen shows the track and drives it (Media
 Session); the page leaves it playing in the background. Nothing loads before a tap and nothing plays by itself (CSP
 `media-src 'self' https:`). Starting the track or a video pauses the others and the reply, and puts the microphone in
-«pausa»: what the phone plays must not become a message. A reply that starts pauses them.
+«pausa»: what the phone plays must not become a message. A reply that starts pauses them, and so does «parla».
 
 **Pictures.** A tap on a picture in the conversation opens it full screen (a `<dialog>`), with the browser's own
 pinch zoom: the page's viewport, which forbids zooming the app, allows it while the picture is open. ‹ ›, the arrow
