@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""voce-perm — a session's permission requests (claude-tgbot's hooks, <consumer>/perm/) for its voce page, as a second
+answerer beside Telegram: bin/voce-watch runs it, on the host, as the session's user. The hooks' format is in
+claude-tgbot's hooks/permission.py: <id>.json pending (with `until` once the hook waits), <id>.answer the answer,
+<id>.done how it ended.
+
+    voce-perm list --dir <consumer>
+        one JSON line: {pending: [{id, tool, agent, what, desc, rules, kind, at, until}], done: [{id, choice, by, where,
+        rules, at}]}: the requests a hook waits on now, oldest first, and how the last ones ended, newest first
+    voce-perm answer --dir <consumer> --data <agent data dir> --by <name>
+        stdin {"id", "choice": "y"|"a"|"n", "rules"?: [...]}: writes <consumer>/perm/<id>.answer as the bridge does,
+        {choice, by, chat: 0, via: "pavarotti", rules?}, only for a request still pending and not answered yet, `rules`
+        only with "a" (the «always» rules edited on the page, each one checked with Claude Code's grammar, as
+        bin/voce-settings checks them). One JSON line: {ok: true} or {ok: false, error}. Logged in
+        <data>/perms.log: when, who, the request's tool, the choice, the rules.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+
+sys.dont_write_bytecode = True  # voce-settings is loaded below: no __pycache__ beside the scripts
+HERE = os.path.dirname(os.path.realpath(__file__))
+ID = re.compile(r"[0-9a-f]{16}")
+VIA = "pavarotti"
+MAX_PENDING, MAX_DONE = 20, 30
+DONE_SHOWN = 3600  # seconds an outcome is listed (the hook sweeps them after an hour)
+
+
+def settings():
+    """bin/voce-settings as a module: its rule_error, Claude Code's grammar."""
+    loader = importlib.machinery.SourceFileLoader("voce_settings", os.path.join(HERE, "voce-settings"))
+    spec = importlib.util.spec_from_loader("voce_settings", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            obj = json.load(f)
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def cut(x, n):
+    return x[:n] if isinstance(x, str) else ""
+
+
+def rules_of(x):
+    return [r[:1000] for r in x if isinstance(r, str)][:10] if isinstance(x, list) else []
+
+
+def listing(perm):
+    pending, done = [], []
+    try:
+        names = os.listdir(perm)
+    except OSError:
+        names = []
+    now = time.time()
+    for n in names:
+        stem, ext = os.path.splitext(n)
+        if not ID.fullmatch(stem) or ext not in (".json", ".done"):
+            continue
+        d = read(os.path.join(perm, n))
+        if d is None:
+            continue
+        if ext == ".json" and isinstance(d.get("until"), (int, float)):  # the hook waits on it (its DMs are out)
+            pending.append({"id": stem, "tool": cut(d.get("tool"), 100), "agent": cut(d.get("agent"), 100),
+                            "what": cut(d.get("what"), 1500), "desc": cut(d.get("desc"), 300), "rules": rules_of(d.get("rules")),
+                            "kind": d.get("kind") if d.get("kind") in ("dialog", "gate") else "dialog",
+                            "at": int(d.get("at") or 0), "until": int(d["until"])})
+        elif ext == ".done" and isinstance(d.get("at"), (int, float)) and now - d["at"] < DONE_SHOWN:
+            done.append({"id": stem, "choice": d.get("choice") if d.get("choice") in ("y", "a", "n") else None,
+                         "by": cut(d.get("by"), 64) or None, "where": cut(d.get("where"), 32) or "?",
+                         "rules": rules_of(d.get("rules")) or None, "at": int(d["at"])})
+    pending.sort(key=lambda x: x["at"])
+    done.sort(key=lambda x: -x["at"])
+    return {"pending": pending[:MAX_PENDING], "done": done[:MAX_DONE]}
+
+
+def answer(perm, data, by, req):
+    pid, choice, rules = req.get("id"), req.get("choice"), req.get("rules")
+    if not (isinstance(pid, str) and ID.fullmatch(pid)):
+        return {"ok": False, "error": "no such request"}
+    if choice not in ("y", "a", "n"):
+        return {"ok": False, "error": "choice: y, a or n"}
+    pending = read(os.path.join(perm, f"{pid}.json"))
+    if pending is None or "until" not in pending:
+        return {"ok": False, "error": "no longer pending: decided elsewhere, or expired"}
+    if os.path.exists(os.path.join(perm, f"{pid}.answer")):
+        return {"ok": False, "error": "already answered"}
+    if rules is not None:
+        if choice != "a" or not (isinstance(rules, list) and 0 < len(rules) <= 10 and all(isinstance(r, str) for r in rules)):
+            return {"ok": False, "error": "rules: only with «always», 1 to 10 rules"}
+        grammar = settings()
+        bad = [f"{r}: {e}" for r in rules for e in [grammar.rule_error(r, "allow")] if e]
+        if any("\n" in r or len(r) > 1000 for r in rules):
+            bad.append("a rule on one line, 1000 characters at most")
+        if bad:
+            return {"ok": False, "error": "invalid rule: " + "; ".join(bad)[:280]}
+    ans = {"choice": choice, "by": by, "chat": 0, "via": VIA, **({"rules": rules} if rules else {})}
+    tmp = os.path.join(perm, f".{pid}.voce")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ans, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(perm, f"{pid}.answer"))
+    os.makedirs(data, exist_ok=True)
+    with open(os.path.join(data, "perms.log"), "a", encoding="utf-8") as f:
+        shown = " + ".join(rules or (pending.get("rules") if choice == "a" else []) or [])
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} by={by} id={pid} tool={cut(pending.get('tool'), 40) or '?'}"
+                f" choice={choice}{' edited' if rules else ''}{f' rules={shown[:300]}' if shown else ''}\n")
+    return {"ok": True}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("op", choices=("list", "answer"))
+    ap.add_argument("--dir", required=True, help="the consumer dir of the session's claude-tgbot hooks")
+    ap.add_argument("--data", help="the agent's voce data dir (the log)")
+    ap.add_argument("--by", default="?", help="who answers (the page's person)")
+    a = ap.parse_args()
+    perm = os.path.join(a.dir, "perm")
+    if a.op == "list":
+        print(json.dumps(listing(perm), ensure_ascii=False))
+        return
+    if not a.data:
+        sys.exit("voce-perm: --data")
+    try:
+        req = json.loads(sys.stdin.read())
+        res = answer(perm, a.data, re.sub(r"[^\w.-]", "_", a.by)[:32], req) if isinstance(req, dict) else {"ok": False, "error": "bad request"}
+    except ValueError:
+        res = {"ok": False, "error": "bad request"}
+    except OSError as e:
+        res = {"ok": False, "error": f"write failed: {e.strerror or e}"}
+    print(json.dumps(res, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

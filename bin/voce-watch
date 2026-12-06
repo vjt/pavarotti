@@ -44,8 +44,15 @@
 #                                    that file, checked, only if still the version the page loaded, the old one kept),
 #                                    and the outcome goes to the page (voce-say --settings-done), never to stdout. Not
 #                                    from an admin, or older than 2 min: dropped.
+#   {perm: {id, choice, rules?}, req, from, role, time}   an admin's page answers one of the session's permission
+#                                    requests (claude-tgbot's hooks, the agent's `perm` dir in agents.json: voce-agent
+#                                    perm): bin/voce-perm answer writes the hook's <id>.answer, as the Telegram bridge
+#                                    does (via pavarotti), only for a request still pending; the outcome goes to the page
+#                                    (voce-say --perm-answer), never to stdout. Not from an admin, or older than 2 min:
+#                                    refused.
 # The session's .claude/settings.local.json, as bin/voce-settings shows it, goes to the server (voce-say --settings) when
 # it changes on disk, checked every SETTINGS_EVERY s, and once a minute anyway (settings_loop): an admin's page shows it.
+# So do its pending permission requests and how the last ones ended (bin/voce-perm list, voce-say --perms: perm_check).
 # The session's state, every 3 s, posted with `voce-say --state` when it changes:
 # - from its transcript (the newest *.jsonl in VOCE_TRANSCRIPTS, default the Claude Code project dir of
 #   $WATCHD_DIR), only the end of the file read: context fill = input + cache read + cache creation tokens of
@@ -481,9 +488,24 @@ settings_post() {
 # Posted when the file, or the folder of its kept versions, changed (inode, mtime, size), and once a minute: a restarted
 # server knows nothing. A post that failed (the server down, or one from before this) is tried again at the minute,
 # never every second.
+# The agent's perm dir (agents.json, read again when it changes), and its requests to the server when a file there
+# changed, and once a minute.
+perm_check() {
+  local k
+  k=$(stat -c %Y "$AGENTS" 2>/dev/null)
+  [[ $k != "$PERM_AK" ]] && { PERM_AK=$k; PERM=$(jq -r --arg a "$AGENT" '.agents[]? | select(.id == $a) | .perm // empty' "$AGENTS" 2>/dev/null); }
+  [[ -n $PERM ]] || return 0
+  k=$(stat -c '%n %.9Y' "$PERM"/perm/*.json "$PERM"/perm/*.done 2>/dev/null)
+  if [[ $k != "$PERM_LAST" ]] || (( EPOCHSECONDS - PERM_AT >= 60 )); then
+    "$PAV/bin/voce-perm" list --dir "$PERM" 2>/dev/null | "${SAY[@]}" --perms >/dev/null 2>&1
+    PERM_LAST=$k PERM_AT=$EPOCHSECONDS
+  fi
+}
+
 settings_loop() {
-  local key last="" at=0
+  local key last="" at=0 PERM="" PERM_AK="" PERM_LAST="" PERM_AT=0
   while [[ -d /proc/$WATCHER ]]; do
+    perm_check
     key=$(stat -c '%i %.9Y %s' "$SESSION_DIR/.claude/settings.local.json" "$DATA/settings" 2>/dev/null)
     if [[ $key != "$last" ]] || (( EPOCHSECONDS - at >= 60 )); then
       settings_post
@@ -511,6 +533,26 @@ settings_msg() {
   log "settings: $req $(jq -r 'if .ok then "ok \(.hash[:12] // "-")\(if .unchanged then " unchanged" else "" end)" else "refused: \(.error)" end' <<<"$r" 2>/dev/null) by=$by"
   jq -c --arg req "$req" '. + {req: $req}' <<<"$r" | "${SAY[@]}" --settings-done >/dev/null 2>&1 || log "settings: the page was not told"
   [[ -n $SESSION_DIR ]] && settings_post
+}
+
+# An admin's page answers a permission request: bin/voce-perm answer, its outcome to the page.
+perm_msg() {
+  local f=$1 req fresh role by dir r
+  req=$(jq -r '.req // ""' "$f" 2>/dev/null)
+  fresh=$(jq -r '(.time | fromdateiso8601) > (now - 120)' "$f" 2>/dev/null)
+  role=$(jq -r '.role // ""' "$f" 2>/dev/null)
+  by=$(jq -r '.from // "?"' "$f" 2>/dev/null)
+  dir=$(jq -r --arg a "$AGENT" '.agents[]? | select(.id == $a) | .perm // empty' "$AGENTS" 2>/dev/null)
+  if [[ ! $req =~ ^[0-9a-f]{8}$ ]]; then rm -f -- "$f"; log "perm: no request id, dropped"; return; fi
+  if [[ $fresh != true ]]; then r='{"ok":false,"error":"the answer is older than 2 minutes"}'
+  elif [[ $role != admin ]]; then r='{"ok":false,"error":"admins only"}'
+  elif [[ -z $dir ]]; then r='{"ok":false,"error":"no perm dir for this agent (voce-agent perm)"}'
+  else r=$(jq -c '.perm' "$f" | "$PAV/bin/voce-perm" answer --dir "$dir" --data "$DATA" --by "$by" 2>/dev/null)
+  fi
+  rm -f -- "$f"
+  [[ -n $r ]] || r='{"ok":false,"error":"voce-perm failed"}'
+  log "perm: $req $(jq -r 'if .ok then "answered" else "refused: \(.error)" end' <<<"$r" 2>/dev/null) by=$by"
+  jq -c --arg req "$req" '. + {req: $req}' <<<"$r" | "${SAY[@]}" --perm-answer >/dev/null 2>&1 || log "perm: the page was not told"
 }
 
 model() {
@@ -580,7 +622,7 @@ emit() {
   name=${f##*/}
   [[ $name == *.json && $name != .* && -f $f ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
-                 elif (.settings | type) == "object" then "settings"
+                 elif (.settings | type) == "object" then "settings" elif (.perm | type) == "object" then "perm"
                  elif .audio == true then "audio" elif (.image | type) == "string" then "image"
                  elif (.file | type) == "string" then "file" else "text" end' "$f" 2>/dev/null)
   case $kind in
@@ -588,6 +630,7 @@ emit() {
     clear) clear_session "$f" ;;
     model) model "$f" ;;
     settings) settings_msg "$f" ;;
+    perm) perm_msg "$f" ;;
     audio) audio_msg "$f" ;;
     image|file) kept_msg "$f" "$kind" ;;
     text) text_msg "$f" ;;

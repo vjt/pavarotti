@@ -32,7 +32,10 @@ credential: no login. Several links may carry one name (one person, several apps
                                      voce-watch), e.g. "opus sonnet haiku"; - for none: no switch
     voce-agent budget <id> on|off    the subscription's budget in the page's status panel (voce-watch runs
                                      VOCE_BUDGET); the subscription is the account's, so one per agent
-    voce-agent list                  ids, titles, watchdogs, models and budget; then each user, its name, role,
+    voce-agent perm <id> <dir>|-     the session's permission requests on its admins' pages: <dir> is the consumer dir
+                                     of its claude-tgbot permission hooks (the one with perm/), whose pending requests
+                                     voce-watch shows and answers as a second answerer beside Telegram; - for none
+    voce-agent list                  ids, titles, watchdogs, models, budget and perm dir; then each user, its name, role,
                                      agents and icon; never tokens
     voce-agent icon <id>             its Home-screen icon from <data>/<id>/avatar.jpg (ImageMagick): icon-180,
                                      -192 and -512.png next to it, cropped square, which the page and its
@@ -143,6 +146,9 @@ def main():
     p = sub.add_parser("budget")
     p.add_argument("id")
     p.add_argument("on", choices=("on", "off"))
+    p = sub.add_parser("perm")
+    p.add_argument("id")
+    p.add_argument("dir")
     sub.add_parser("list")
     sub.add_parser("icon").add_argument("id")
     p = sub.add_parser("user")
@@ -169,7 +175,7 @@ def main():
     if a.cmd == "list":
         for x in agents:
             print(f"{x['id']}\t{x['title']}\t{x.get('watchdog') or '-'}\t{' '.join(x.get('models', [])) or '-'}"
-                  f"\t{'budget' if x.get('budget') else '-'}")
+                  f"\t{'budget' if x.get('budget') else '-'}\t{x.get('perm') or '-'}")
         for u in users:
             print(f"user {u['id']}\t{u.get('name') or u['id']}\t{u.get('role') or 'publisher'}\t{' '.join(u['agents']) or '-'}"
                   f"\t{u.get('icon') or '-'}")
@@ -242,6 +248,19 @@ def main():
             x.pop("budget", None)
         save(path, agents, users)
         print(f"{a.id} budget {a.on}")
+        return
+    if a.cmd == "perm":
+        x = next((x for x in agents if x["id"] == a.id), None)
+        if not x:
+            sys.exit(f"voce-agent: no agent {a.id}")
+        if a.dir == "-":
+            x.pop("perm", None)
+        elif os.path.isabs(a.dir) and os.path.isdir(a.dir):
+            x["perm"] = os.path.realpath(a.dir)
+        else:
+            sys.exit("voce-agent: perm: an absolute path to an existing directory, or -")
+        save(path, agents, users)
+        print(f"{a.id} perm {x.get('perm') or '-'}")
         return
     if a.cmd == "models":
         x = next((x for x in agents if x["id"] == a.id), None)

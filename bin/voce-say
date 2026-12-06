@@ -29,6 +29,9 @@
     voce-say --settings < json       the watcher: the session's .claude/settings.local.json as bin/voce-settings shows
                                      it → the server, for the page of an admin only
     voce-say --settings-done < json  the watcher: {req, ok, ...}, how a write the page asked for went → the admins' pages
+    voce-say --perms < json          the watcher: the session's pending permission requests and their outcomes
+                                     (bin/voce-perm list) → the server, for the pages of admins only
+    voce-say --perm-answer < json    the watcher: {req, ok, error?}, how an answer from the page went → the admins' pages
     --agent <id>                     the agent (session) whose page this is: default $VOCE_AGENT, else
                                      claude
 
@@ -148,6 +151,8 @@ def main():
     ap.add_argument("--model-done", action="store_true", help="how a switch of model went, JSON on stdin")
     ap.add_argument("--settings", action="store_true", help="the session's settings.local.json, JSON on stdin")
     ap.add_argument("--settings-done", action="store_true", help="how a settings write went, JSON on stdin")
+    ap.add_argument("--perms", action="store_true", help="the pending permission requests, JSON on stdin")
+    ap.add_argument("--perm-answer", action="store_true", help="how an answer to a permission request went, JSON on stdin")
     a = ap.parse_args()
     env = load_env(a.env)
     env["agent"] = a.agent
@@ -185,7 +190,8 @@ def main():
 
     # a file's caption may be empty: run from a terminal, there is none to wait for
     text = "" if a.file and sys.stdin.isatty() else sys.stdin.read().strip()
-    posts = {"state": a.state, "model-done": a.model_done, "settings-file": a.settings, "settings-done": a.settings_done}
+    posts = {"state": a.state, "model-done": a.model_done, "settings-file": a.settings, "settings-done": a.settings_done,
+             "perms": a.perms, "perm-answer": a.perm_answer}
     what = next((k for k, on in posts.items() if on), None)
     if what:
         r = call(env, "POST", what, json.loads(text))
