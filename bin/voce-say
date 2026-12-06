@@ -8,7 +8,7 @@
     voce-say --re <id> < text        the reply answers message <id> (the id of its MSG line)
     voce-say --file <path> < caption a file as the reply, the caption (stdin) may be empty: an image is
                                      shown (a HEIC as a JPEG), anything else is a card the phone opens or
-                                     saves; 50 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
+                                     saves; 500 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
                                      then the caption is spoken as above. --re and --no-voice apply
     voce-say --pending               the messages still without a reply, oldest first, one
                                      `MSG <id> FROM=<name> ROLE=<role> SPEAK=0|1 "<text>"`, `IMG <id> FROM=… <path>
@@ -59,19 +59,23 @@ def load_env(path):
 
 
 PAV = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-MAX_FILE = 50 * 1024 * 1024  # the server's cap
+MAX_FILE = 500 * 1024 * 1024  # the server's cap
 HEIC = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
 
 
 def call(env, method, path, body=None, ctype="application/json"):
+    """body: JSON (a dict), bytes, or a file open for reading, sent from disk as it goes (never whole in memory)."""
     path = f"/a/{env['agent']}/api/{path}"
-    if body is not None and not isinstance(body, bytes):
+    headers = {"Authorization": f"Bearer {env['VOCE_REPLY_TOKEN']}", "Content-Type": ctype}
+    if hasattr(body, "read"):  # its length up front: the server takes no chunked body
+        headers["Content-Length"] = str(os.fstat(body.fileno()).st_size)
+    elif body is not None and not isinstance(body, bytes):
         body = json.dumps(body).encode()
-    req = urllib.request.Request(
-        env["VOCE_URL"].rstrip("/") + path, method=method, data=body,
-        headers={"Authorization": f"Bearer {env['VOCE_REPLY_TOKEN']}", "Content-Type": ctype})
+    req = urllib.request.Request(env["VOCE_URL"].rstrip("/") + path, method=method, data=body, headers=headers)
     deadline = time.monotonic() + 20
     while True:
+        if hasattr(body, "read"):
+            body.seek(0)  # a retry sends it all again
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return json.load(r)
@@ -109,20 +113,22 @@ def voice(env, rid, text):
 
 
 def send_file(env, path, caption, re_id):
-    """The file to api/reply-file under its own name; a HEIC as a JPEG, which every browser shows."""
+    """The file to api/reply-file under its own name, from disk as it goes; a HEIC as a JPEG, which every browser shows."""
     if not os.path.isfile(path):
         sys.exit(f"voce-say: no such file {path}")
     if os.path.getsize(path) > MAX_FILE:
-        sys.exit(f"voce-say: {path} is {os.path.getsize(path) / 1e6:.1f} MB, the cap is 50 MB")
+        sys.exit(f"voce-say: {path} is {os.path.getsize(path) / 1e6:.1f} MB, the cap is {MAX_FILE >> 20} MB")
     with open(path, "rb") as f:
-        data = f.read()
+        head = f.read(12)
     name = os.path.basename(path)
-    if data[4:8] == b"ftyp" and data[8:12] in HEIC:
-        p = subprocess.run(["magick", path, "-quality", "90", "jpg:-"], capture_output=True)
-        if p.returncode == 0:
-            data, name = p.stdout, os.path.splitext(name)[0] + ".jpg"
-    q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {})})
-    return call(env, "POST", f"reply-file?{q}", data, "application/octet-stream")
+    with tempfile.TemporaryDirectory() as d:
+        if head[4:8] == b"ftyp" and head[8:12] in HEIC:
+            jpg = os.path.join(d, "f.jpg")
+            if subprocess.run(["magick", path, "-quality", "90", jpg], capture_output=True).returncode == 0:
+                path, name = jpg, os.path.splitext(name)[0] + ".jpg"
+        q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {})})
+        with open(path, "rb") as f:
+            return call(env, "POST", f"reply-file?{q}", f, "application/octet-stream")
 
 
 def main():

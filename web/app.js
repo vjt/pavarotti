@@ -71,11 +71,11 @@ function showSpeak() {
 }
 const at = (p, a = cur.id) => `/a/${a}/${p}`;
 // Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
-// api/file (a FILE line); 50 MB at most, the server's cap. Of the files, the page shows as pictures those the
+// api/file (a FILE line); 500 MB at most, the server's cap. Of the files, the page shows as pictures those the
 // server stored as one (it names them by their bytes); the others are cards.
 const IMAGE_TYPE = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
 const PICTURE = /\.(jpg|png|gif|webp)$/;
-const MAX_FILE = 50 * 1024 * 1024;
+const MAX_FILE = 500 * 1024 * 1024;
 const TOO_BIG = `troppo grande, al massimo ${MAX_FILE / 2 ** 20} MB`;
 const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const AC = window.AudioContext || window.webkitAudioContext;

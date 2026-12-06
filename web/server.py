@@ -160,7 +160,9 @@ MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
-MAX_FILE = 50 * 1024 * 1024  # an image or any other file, from either side
+MAX_FILE = 500 * 1024 * 1024  # an image or any other file, from either side (an iPhone video of 94.5 MB was refused at 50)
+CHUNK = 1024 * 1024  # a kept file goes to disk, and back out, this much at a time: never whole in memory
+SNIFF = 16  # the bytes image_kind and file_ext look at
 IMAGES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic"}
 # a file served inline, as this type: only when its bytes said so on the way in (file_ext)
 INLINE = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "pdf": "application/pdf"}
@@ -206,7 +208,7 @@ def log(msg):
 
 
 def image_kind(b):
-    """The image's type from its first bytes, the browser's Content-Type being only a claim; None if it
+    """The image's type from its first SNIFF bytes, the browser's Content-Type being only a claim; None if it
     is none of IMAGES."""
     if b[:3] == b"\xff\xd8\xff":
         return "jpg"
@@ -222,7 +224,7 @@ def image_kind(b):
 
 
 def file_ext(name, data):
-    """A kept file's extension: from its bytes for an image or a PDF, else from its name, sanitized, and never
+    """A kept file's extension: from its first bytes for an image or a PDF, else from its name, sanitized, and never
     one that is served inline (a .pdf that is not one is a .bin)."""
     kind = image_kind(data)
     if kind in INLINE:
@@ -334,6 +336,10 @@ class Hub:
         self.file_dir = os.path.join(data, "files")  # the same, for any other file, and for the session's
         for d in (self.inbox, self.voice_dir, self.image_dir, self.file_dir):
             os.makedirs(d, exist_ok=True)
+        for d in (self.image_dir, self.file_dir):  # uploads cut off by a server that stopped: no Hub, no upload yet
+            for name in os.listdir(d):
+                if name.startswith(".tmp-"):
+                    os.unlink(os.path.join(d, name))
         self.lock = threading.Lock()
         self.pages = set()
         # the event streams of pages showing another agent of the same user: they get this one's `peer` only, and do
@@ -412,15 +418,13 @@ class Hub:
         t = time.time()  # names sort by time: the watcher takes what it finds oldest first
         return os.path.join(self.inbox, time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)) + f"{int(t * 1000) % 1000:03d}-{tag}")
 
-    def store(self, base, data, ext, filename=None):
-        """An image from the page (no filename) into images/, any other file into files/, for good; the
-        fields of its message that name it."""
+    def store(self, base, tmp, ext, filename=None):
+        """An upload (Handler.upload_file's temporary file, in the folder it goes to) renamed in place: an image from
+        the page (no filename) in images/, any other file in files/, for good; the fields of its message that name it."""
         name = f"{os.path.basename(base)}.{ext}"
-        if filename is None:
-            write_atomic(os.path.join(self.image_dir, name), data)
-            return {"image": name}
-        write_atomic(os.path.join(self.file_dir, name), data)
-        return {"file": name, "filename": filename, "size": len(data)}
+        path = os.path.join(self.image_dir if filename is None else self.file_dir, name)
+        os.replace(tmp, path)
+        return {"image": name} if filename is None else {"file": name, "filename": filename, "size": os.path.getsize(path)}
 
     def quote(self, mid):
         """{id, who, text} of message `mid` in the history, for a reply to it: who is "claude" for the agent's, the
@@ -436,8 +440,8 @@ class Hub:
 
     def say(self, sender, text, wav=None, kept=None, hint=None, reply=None):
         """A message from the page, from `sender` {from, role}: its text, or a WAV to transcribe (text "" until
-        /api/heard, `hint` for the watcher next to it), or an image (data, kind) or a file (data, ext, its name)
-        with its caption; `reply`, a quote(), when it answers another message."""
+        /api/heard, `hint` for the watcher next to it), or an image (upload, kind) or a file (upload, ext, its name)
+        with its caption (the upload: upload_file's temporary file); `reply`, a quote(), when it answers another message."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False, **sender}
         msg = {"id": mid, "time": entry["time"], "text": text, **sender}
@@ -500,7 +504,7 @@ class Hub:
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
         if re:
             entry["re"] = re
-        if kept is not None:  # a file (data, ext, its name)
+        if kept is not None:  # a file (upload, ext, its name)
             entry.update(self.store(self._name(entry["id"]), *kept))
         with self.lock:
             answered = []
@@ -758,17 +762,21 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", ctype="application/json", headers=(), cache="no-cache"):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
+        self.head(code, len(body), ctype, headers, cache)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def head(self, code, length, ctype, headers=(), cache="no-cache"):
+        """The status line and headers of a response of `length` bytes, its body still to be written."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
 
     def fail(self, code, why):
         self.close_connection = True  # a body we did not read must not be taken for the next request
@@ -839,9 +847,9 @@ class Handler(BaseHTTPRequestHandler):
             return None, "bad json"
         return (obj, None) if isinstance(obj, dict) else (None, "bad json")
 
-    def upload(self, ok, cap):
-        """The request body, if `ok(its Content-Type)` and it is at most `cap` bytes; else None, the error
-        already sent."""
+    def length(self, ok, cap):
+        """The request body's length, if `ok(its Content-Type)` and it is 1 to `cap` bytes; else None, the error
+        already sent. Never more than that length is read: the cap holds whatever the client sends."""
         if not ok(self.headers.get("Content-Type", "").split(";")[0].strip().lower()):
             return self.fail(400, "type")
         try:
@@ -850,8 +858,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(411, "length required")
         if n > cap:
             return self.fail(413, "too large")
-        data = self.rfile.read(n) if n > 0 else b""
-        return data if data and len(data) == n else self.fail(400, "empty or short body")
+        return n if n > 0 else self.fail(400, "empty or short body")
+
+    def upload(self, ok, cap):
+        """The request body, in memory, as length() allows it; else None, the error already sent."""
+        n = self.length(ok, cap)
+        if n is None:
+            return None
+        data = self.rfile.read(n)
+        return data if len(data) == n else self.fail(400, "empty or short body")
+
+    def upload_file(self, ok, cap, folder):
+        """The request body, as length() allows it, written CHUNK by CHUNK to a temporary file in `folder`, where it
+        is kept (Hub.store renames it): a file of hundreds of MB is never in memory. (its path, its first SNIFF bytes);
+        else None, the error sent and nothing left on disk."""
+        n = self.length(ok, cap)
+        if n is None:
+            return None
+        tmp = os.path.join(folder, f".tmp-{secrets.token_hex(8)}")
+        head, left = b"", n
+        try:
+            with open(tmp, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(left, CHUNK))
+                    if not chunk:
+                        break
+                    head += chunk[:SNIFF - len(head)]
+                    f.write(chunk)
+                    left -= len(chunk)
+        except BaseException:  # the connection cut or timed out midway: handle_one_request ends it
+            os.unlink(tmp)
+            raise
+        if left:
+            os.unlink(tmp)
+            return self.fail(400, "empty or short body")
+        return tmp, head
 
     def wav(self, cap):
         """The request body, if it is a WAV of at most `cap` bytes; else None, the error already sent."""
@@ -931,14 +972,24 @@ class Handler(BaseHTTPRequestHandler):
                 if start > end:
                     return self.send(416, {"error": "range"}, headers=[("Content-Range", f"bytes */{size}")])
                 code = 206
-            with open(path, "rb") as f:
-                f.seek(start)
-                data = f.read(end - start + 1)
             # the names never change; whatever the bytes are, they never run here as a page
-            return self.send(code, data, ctype or "application/octet-stream", cache="private, max-age=31536000, immutable",
-                             headers=[("Content-Disposition", "inline" if ctype else "attachment"),
-                                      ("Content-Security-Policy", "sandbox"), ("Accept-Ranges", "bytes")]
-                             + ([("Content-Range", f"bytes {start}-{end}/{size}")] if code == 206 else []))
+            self.head(code, end - start + 1, ctype or "application/octet-stream", cache="private, max-age=31536000, immutable",
+                      headers=[("Content-Disposition", "inline" if ctype else "attachment"),
+                               ("Content-Security-Policy", "sandbox"), ("Accept-Ranges", "bytes")]
+                      + ([("Content-Range", f"bytes {start}-{end}/{size}")] if code == 206 else []))
+            if self.command == "HEAD":
+                return
+            with open(path, "rb") as f:  # CHUNK by CHUNK: a video of hundreds of MB is never in memory
+                f.seek(start)
+                left = end - start + 1
+                while left:
+                    data = f.read(min(left, CHUNK))
+                    if not data:  # shorter than its size said: never for a kept file (renamed in whole); ends the loop
+                        self.close_connection = True
+                        return
+                    self.wfile.write(data)
+                    left -= len(data)
+            return
         m = VOICE_PATH.fullmatch(rest)
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):
@@ -996,17 +1047,20 @@ class Handler(BaseHTTPRequestHandler):
             text = tidy(q.get("text", [""])[0])
             if len(text) > MAX_SAY:
                 return self.fail(400, "text")
-            data = self.upload(lambda t: path == "api/file" or t.startswith("image/"), MAX_FILE)
-            if data is None:
+            up = self.upload_file(lambda t: path == "api/file" or t.startswith("image/"), MAX_FILE,
+                                  hub.file_dir if path == "api/file" else hub.image_dir)
+            if up is None:
                 return
-            kind = image_kind(data)
+            tmp, head = up
+            kind = image_kind(head)
             if path == "api/file":
                 name = q.get("name", [""])[0]
-                entry = hub.say(self.sender(agent), text, kept=(data, file_ext(name, data), file_label(name)),
+                entry = hub.say(self.sender(agent), text, kept=(tmp, file_ext(name, head), file_label(name)),
                                 reply=hub.quote(q.get("re", [None])[0]))
             elif kind:
-                entry = hub.say(self.sender(agent), text, kept=(data, kind), reply=hub.quote(q.get("re", [None])[0]))
+                entry = hub.say(self.sender(agent), text, kept=(tmp, kind), reply=hub.quote(q.get("re", [None])[0]))
             else:
+                os.unlink(tmp)
                 return self.fail(400, "jpeg, png, gif, webp or heic only")
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/push":
@@ -1084,10 +1138,11 @@ class Handler(BaseHTTPRequestHandler):
             text, re_, name = (q.get(k, [""])[0] for k in ("text", "re", "name"))
             if len(text) > MAX_SAY:
                 return self.fail(400, "text")
-            data = self.upload(lambda t: True, MAX_FILE)
-            if data is None:
+            up = self.upload_file(lambda t: True, MAX_FILE, hub.file_dir)
+            if up is None:
                 return
-            entry, pages = hub.reply(text.strip(), re_, (data, file_ext(name, data), file_label(name)))
+            tmp, head = up
+            entry, pages = hub.reply(text.strip(), re_, (tmp, file_ext(name, head), file_label(name)))
             if not pages and self.server.push:
                 self.server.push.send(hub, agent["title"], f"📎 {entry['filename']}\n{entry['text']}".strip())
             return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"], "speak": self.wanted(agent, hub)})

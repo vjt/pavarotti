@@ -491,7 +491,7 @@ keyboard up: they never take the focus from the box. The box grows with its line
 pasted into the box, wait over the box in a row, each with its ✕. «invia» sends each one as its own message, in
 their order: the box's words are the first one's caption (and a reply bar the first one's), the others go
 without. Images (jpeg, png, gif, webp, heic) become `IMG` lines and any other file a `FILE` line, one line per
-file, 50 MB at most each. A HEIC is converted to a JPEG
+file, 500 MB at most each. A HEIC is converted to a JPEG
 next to it, because Claude Code's Read does not open HEIC. The session sends files back with `voce-say
 --file`. An image shows in its bubble, and anything else shows as a card with its name and size. A tap on
 a card opens the share sheet in an iPhone Home-screen app (open in another app, save to Files, print),
@@ -639,7 +639,7 @@ without it there is no model switch.
 voce-say [--agent <id>] [--re <id>] < text     a reply: `sent id=<id> pages=<n>` as soon as the text is on the
                                                pages, then `voiced id=… where=remote|local ms=… bytes=… pages=…`
                                                or `voice: none (<why>)`
-voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption may be empty), 50 MB at most;
+voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption may be empty), 500 MB at most;
                                                a HEIC is sent as a JPEG
 voce-say --no-voice < text                     the text only; without it, `voice: skipped (speech off)` when nobody
                                                wants the reply spoken (the speaker button): nothing is synthesized
@@ -679,7 +679,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   answers them). Anything else is `application/octet-stream` with `Content-Disposition: attachment`. Everything is served with
   `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
 - **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
-  32 MB for a reply's voice, 50 MB for a file. At most 16 open pages and 8 push subscriptions per agent.
+  32 MB for a reply's voice, 500 MB for a file. A file goes to disk as it arrives, and back out as it is read,
+  1 MB at a time: never whole in memory. At most 16 open pages and 8 push subscriptions per agent.
 
 The data directory:
 
