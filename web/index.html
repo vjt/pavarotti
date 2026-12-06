@@ -250,12 +250,15 @@
                 background: #000a; color: #fff; display: grid; place-items: center; touch-action: manipulation; }
   .msg .share svg { width: 1rem; height: 1rem; }
   .msg:has(> button.file) { padding-right: 2.5rem; }  /* the card keeps clear of it; a picture lets it sit on its corner */
-  /* a file waiting for «invia», over the box: an image's thumbnail, or the name and size of anything else */
-  #attach { position: relative; align-self: flex-start; max-width: 100%; }
+  /* the files waiting for «invia», over the box, in a row that scrolls sideways: an image's thumbnail, or the name and
+     size of anything else, each with its ✕ */
+  #attach { display: flex; align-items: center; gap: .4rem; align-self: flex-start; max-width: 100%; overflow-x: auto;
+            scrollbar-width: none; }
+  #attach[hidden] { display: none; }
+  #attach .att { position: relative; flex: none; }
   #attach img { display: block; height: 4.5rem; max-width: 60vw; object-fit: cover; border-radius: .6rem; }
-  #attach img[hidden], #attname:empty { display: none; }
-  #attname { display: block; padding: .6rem 2.4rem .6rem .8rem; border: 1px solid var(--line); border-radius: .6rem;
-             background: var(--it); font-size: .9rem; overflow-wrap: anywhere; }
+  #attach span { display: block; max-width: 60vw; padding: .6rem 2.4rem .6rem .8rem; border: 1px solid var(--line);
+                 border-radius: .6rem; background: var(--it); font-size: .9rem; overflow-wrap: anywhere; }
   #attach button { position: absolute; top: .25rem; right: .25rem; width: 1.6rem; height: 1.6rem; padding: 0; border: 0;
                    border-radius: 50%; background: #000a; color: #fff; font: .9rem/1 system-ui, sans-serif; touch-action: manipulation; }
   /* as Telegram: a pill growing with its lines (app.js) up to 4, then it scrolls; the clip and the arrow are
@@ -301,16 +304,15 @@
       stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z"/><path
       d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3"/><path class="slash" d="M3 3l18 18"/></svg></button></div>
   <div id="reply" hidden><span id="replytext"></span><button id="unreply" type="button" aria-label="non rispondere">✕</button></div>
-  <div id="attach" hidden><img alt="immagine da inviare"><span id="attname"></span><button id="unattach" type="button"
-      aria-label="togli l'allegato">✕</button></div>
+  <div id="attach" hidden></div>
   <form id="type"><button id="pick" type="button" aria-label="allega"><svg viewBox="0 0 24 24" aria-hidden="true"
       fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path transform="rotate(45 12 12)"
       d="M14 8v8a2 2 0 0 1-4 0V6a4 4 0 0 1 8 0v10a6 6 0 0 1-12 0V9"/></svg></button>
     <textarea id="text" rows="1" autocomplete="off" placeholder="oppure scrivi"></textarea><button id="send"
       aria-label="invia"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" stroke="currentColor"
       stroke-width="1.5" stroke-linejoin="round"><path d="M3 3l18 9-18 9 3-9z"/></svg></button></form>
-  <!-- no accept: iOS offers the photo library, the camera and the files -->
-  <input id="file" type="file" hidden>
+  <!-- no accept: iOS offers the photo library, the camera and the files; several at once -->
+  <input id="file" type="file" multiple hidden>
 </footer>
 <dialog id="viewer" aria-label="immagine"><img alt=""><button id="vprev" type="button" aria-label="precedente">‹</button><button
     id="vnext" type="button" aria-label="successiva">›</button><button id="vclose" type="button" aria-label="chiudi">✕</button><span

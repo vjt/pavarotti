@@ -76,6 +76,7 @@ const at = (p, a = cur.id) => `/a/${a}/${p}`;
 const IMAGE_TYPE = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
 const PICTURE = /\.(jpg|png|gif|webp)$/;
 const MAX_FILE = 50 * 1024 * 1024;
+const TOO_BIG = `troppo grande, al massimo ${MAX_FILE / 2 ** 20} MB`;
 const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const AC = window.AudioContext || window.webkitAudioContext;
 // a module that only a browser with WebAssembly SIMD validates (wasm-feature-detect's test)
@@ -415,12 +416,11 @@ function unauthorized() { conv("serve il link con la chiave", true); }
 
 // To the agent in front when called: an answer that comes after a switch is that agent's, in its history, and never
 // shown here (gone: no bubble, no retry, which would go to the agent now in front).
-async function post(path, ctype, body) {
-  const a = cur.id;
+async function post(path, ctype, body, a = cur.id) {
   const r = await fetch(at(path, a), { method: "POST", headers: { "Content-Type": ctype }, body });
   if (a !== cur.id) throw Object.assign(new Error(`${r.status} after the switch`), { quiet: true, gone: true });
   if (r.status === 401) { unauthorized(); throw Object.assign(new Error("chiave"), { quiet: true }); }
-  if (r.status === 413) throw new Error("troppo grande, al massimo 50 MB");
+  if (r.status === 413) throw new Error(TOO_BIG);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.json()).entry;
 }
@@ -440,42 +440,67 @@ async function send(text, re = takeReply()) {
   }
 }
 
-// A file, from the picker (photo library, camera, files) or pasted; the words in the box go with it.
-async function sendFile(f, text, re = takeReply()) {
-  stopReply("file");
-  conv("invio…");
+// A file, from the picker (photo library, camera, files) or pasted, with its caption, to agent `a`: the one it was
+// attached in front of. After a switch it still goes there, quietly: what plays and the status line are the new one's.
+async function sendFile(f, text, re = takeReply(), a = cur.id) {
+  if (a === cur.id) { stopReply("file"); conv("invio…"); }
   const image = IMAGE_TYPE.test(f.type), q = `text=${encodeURIComponent(text)}${re ? `&re=${re}` : ""}`;
   try {
     upsert(await post(image ? `api/image?${q}` : `api/file?name=${encodeURIComponent(f.name)}&${q}`,
-                      f.type || "application/octet-stream", f), "inviato");
+                      f.type || "application/octet-stream", f, a), "inviato");
     if (RANK[st.conv] === undefined || RANK[st.conv] < RANK.inviato) conv("inviato");
   } catch (err) {
-    if (err.gone) return;
+    if (err.gone || a !== cur.id) return;  // that agent is no longer in front: nowhere to show it
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
-    failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text, re));
+    failed(`(${image ? "immagine" : `📄 ${f.name}`}) ${text}`.trim(), () => sendFile(f, text, re, a));
+  }
+}
+// The files waiting over the box, each its own message, one after the other in their order (the session gets one IMG
+// or FILE line each): the box's words are the first one's caption, and the message answered is the first one's too.
+async function sendFiles(files, text) {
+  const a = cur.id;
+  let re = takeReply();
+  for (const f of files) {
+    await sendFile(f, text, re, a);
+    text = "";
+    re = null;
   }
 }
 
-// A picked or pasted file waits over the box, as Telegram's, an image as its thumbnail, anything else as its name
-// and size; «invia» sends it with the box's words, and the box is left alone. One at a time: another one takes its
-// place.
-let attached = null;
-function setAttached(f) {
-  const img = $("attach").querySelector("img");
-  if (img.src) URL.revokeObjectURL(img.src);
-  attached = f;
-  const pic = Boolean(f && IMAGE_TYPE.test(f.type));
-  if (pic) img.src = URL.createObjectURL(f); else img.removeAttribute("src");
-  img.hidden = !pic;
-  $("attname").textContent = f && !pic ? `📄 ${f.name} · ${bytes(f.size)}` : "";
-  $("attach").hidden = !f;
+// Picked or pasted files wait over the box, as Telegram's, in a row: an image as its thumbnail, anything else as its
+// name and size, each with its ✕. «invia» sends them with the box's words, and the box is left alone.
+let attached = [];  // [{f, el}], in the order they came
+function attachFile(f) {
+  const el = document.createElement("div"), x = document.createElement("button");
+  el.className = "att";
+  if (IMAGE_TYPE.test(f.type)) el.append(Object.assign(document.createElement("img"), { src: URL.createObjectURL(f), alt: f.name }));
+  else el.append(Object.assign(document.createElement("span"), { textContent: `📄 ${f.name} · ${bytes(f.size)}` }));
+  Object.assign(x, { type: "button", textContent: "✕" });
+  x.setAttribute("aria-label", "togli l'allegato");
+  keepKeyboard(x);
+  const it = { f, el };
+  x.onclick = () => unattach(it);
+  el.append(x);
+  attached.push(it);
+  $("attach").append(el);
+  $("attach").hidden = false;
+}
+// one of them (its ✕), or all (sent)
+function unattach(it) {
+  for (const a of it ? [it] : attached) {
+    const img = a.el.querySelector("img");
+    if (img) URL.revokeObjectURL(img.src);
+    a.el.remove();
+  }
+  attached = it ? attached.filter((a) => a !== it) : [];
+  $("attach").hidden = !attached.length;
 }
 
 function take(f, how) {
   if (!f) return false;
   trace(`${IMAGE_TYPE.test(f.type) ? "image" : "file"} ${how} type=${f.type || "-"} bytes=${f.size}`);
-  if (f.size > MAX_FILE) conv(`${f.name}: troppo grande, al massimo 50 MB`, true);
-  else setAttached(f);
+  if (f.size > MAX_FILE) conv(`${f.name}: ${TOO_BIG}`, true);
+  else attachFile(f);
   return true;
 }
 
@@ -1528,7 +1553,7 @@ $("pick").onclick = () => $("file").click();
 // A tap on a control by the box, while you type, leaves the keyboard up: the button never takes the focus (the default
 // of its pointerdown moves it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets
 // it back in the same tap. The clip is left out: its picker takes the screen.
-for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #unattach, #down, #nr")) {
+function keepKeyboard(b) {
   let had = false;
   b.addEventListener("pointerdown", (ev) => {
     had = document.activeElement === $("text");
@@ -1539,19 +1564,19 @@ for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #unatt
     had = false;
   }, true);
 }
-$("file").onchange = () => { take($("file").files[0], "pick"); $("file").value = ""; };
-$("unattach").onclick = () => setAttached(null);
-// a file pasted (into the box, on iOS) is attached, not pasted as text
+for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #down, #nr")) keepKeyboard(b);
+$("file").onchange = () => { for (const f of $("file").files) take(f, "pick"); $("file").value = ""; };
+// files pasted (into the box, on iOS) are attached, not pasted as text
 document.addEventListener("paste", (ev) => {
-  const item = [...(ev.clipboardData ? ev.clipboardData.items : [])].find((i) => i.kind === "file");
-  if (item && take(item.getAsFile(), "paste")) ev.preventDefault();
+  const files = [...(ev.clipboardData ? ev.clipboardData.items : [])].filter((i) => i.kind === "file").map((i) => i.getAsFile());
+  if (files.filter((f) => take(f, "paste")).length) ev.preventDefault();
   setTimeout(grow);
 });
 $("type").onsubmit = (ev) => {
   ev.preventDefault();
-  if (attached) sendFile(attached, $("text").value.trim());
+  if (attached.length) sendFiles(attached.map((a) => a.f), $("text").value.trim());
   else send($("text").value);
-  setAttached(null);
+  unattach();
   clearBox();
 };
 // The box grows with its lines, as Telegram's, up to its CSS max-height (4 lines), then scrolls. The return key

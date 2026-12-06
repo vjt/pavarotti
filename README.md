@@ -487,9 +487,11 @@ the log where it is, a message of yours brings it to the end.
 keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
 ⌘/Ctrl+Enter from a real keyboard, and the line breaks reach the session.
 
-**Files.** A file from the paperclip (the photo library, the camera or the files on iOS), or pasted into
-the box, waits over the box. It goes with the box's words as its caption. Images (jpeg, png, gif, webp,
-heic) become `IMG` lines and any other file a `FILE` line, 50 MB at most. A HEIC is converted to a JPEG
+**Files.** Files from the paperclip (the photo library, the camera or the files on iOS, several at once), or
+pasted into the box, wait over the box in a row, each with its ✕. «invia» sends each one as its own message, in
+their order: the box's words are the first one's caption (and a reply bar the first one's), the others go
+without. Images (jpeg, png, gif, webp, heic) become `IMG` lines and any other file a `FILE` line, one line per
+file, 50 MB at most each. A HEIC is converted to a JPEG
 next to it, because Claude Code's Read does not open HEIC. The session sends files back with `voce-say
 --file`. An image shows in its bubble, and anything else shows as a card with its name and size. A tap on
 a card opens the share sheet in an iPhone Home-screen app (open in another app, save to Files, print),
