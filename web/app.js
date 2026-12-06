@@ -801,6 +801,7 @@ async function load() {
     }
     st.loaded = true;
     if (st.bad) conv("");
+    loadAsks();
   } catch (err) {
     if (a === cur.id) conv(`storia: ${err.message}`, true);
   }
@@ -826,6 +827,10 @@ function connect() {
   // an admin's page only: the session's settings file changed, a save went
   es.addEventListener("settings", (ev) => psettingsEvent(JSON.parse(ev.data)));
   es.addEventListener("settings-done", (ev) => psettingsDone(JSON.parse(ev.data)));
+  // an admin's page only: the permission requests waiting, how one ended, how an answer from here went
+  es.addEventListener("perms", (ev) => showAsks(JSON.parse(ev.data).pending));
+  es.addEventListener("perm-done", (ev) => { const d = JSON.parse(ev.data); askEnded(d.id, d); });
+  es.addEventListener("perm-answer", (ev) => askAnswered(JSON.parse(ev.data)));
   es.addEventListener("voice", (ev) => {
     const v = JSON.parse(ev.data);
     const m = msgs.get(v.id);
@@ -1713,6 +1718,7 @@ function showAgents(list) {
 function renderAgents() {
   $("title").classList.toggle("pick", others().length > 0);
   $("unread").hidden = !others().some(isUnread);
+  $("plock").hidden = !others().some((a) => a.perms > 0);  // another agent waits on a permission (an admin's page)
   if (pop === "agents") openPop("agents");
 }
 function peer(p) {
@@ -1739,6 +1745,7 @@ function agentChoice() {
     b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
              glyphs(document.createElement("span"), { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
+    if (a.perms > 0) b.append(Object.assign(document.createElement("i"), { className: "lock", textContent: `🔐${a.perms}`, title: "richieste di permesso" }));
     const bell = Object.assign(document.createElement("button"), { type: "button", className: "bell", title: `notifiche: ${off ? "no" : "sì"}` });
     bell.innerHTML = BELL;  // a constant of this file
     bell.setAttribute("aria-label", `notifiche di ${a.title} silenziate`);
@@ -1761,7 +1768,7 @@ async function setNotify(id, on) {
   else conv("notifiche: non cambiate, errore", true);
 }
 function pickAgent() { if (others().length) togglePop("agents"); }
-$("title").onclick = $("unread").onclick = pickAgent;
+$("title").onclick = $("unread").onclick = $("plock").onclick = pickAgent;
 if ($("avatar")) $("avatar").onclick = pickAgent;
 
 // The header shows the agent in front: its name, its avatar, the page's title.
@@ -1785,6 +1792,7 @@ function showAgent() {
 function switchTo(id) {
   closePop();
   closeSettings();
+  clearAsks();
   const a = agents.find((x) => x.id === id);
   if (!a || id === cur.id) return;
   trace(`switch to=${id}`);
@@ -2394,6 +2402,176 @@ $("pundo").onclick = () => {
   prender();
 };
 
+// ---- the session's permission requests (claude-tgbot's hooks), on an admin's page only: a second answerer beside Telegram,
+// whose DMs stay as they are. Each request the hook waits on is a card over the buttons: the tool, what it asks (the
+// command, path, address or input, as the DM shows it), its description, the rules «sempre» would store, editable, and
+// ✅ sì / ✅ sempre / ❌ no. An edited rule is checked with Claude Code's grammar (an error stops «sempre») and against the
+// rule proposed: one that is not provably narrower is said to be broader, and «sempre» asks first. The answer goes to the
+// watcher, which writes the hook's answer as the Telegram bridge does (via pavarotti); whoever answers first decides. A
+// request that ends, here or elsewhere (Telegram, the pane, nobody in time), shows how for a moment, then goes.
+const asks = { list: [], cards: new Map(), sent: new Map(), loaded: null };  // pending; id → card; req → id
+const ASK_GONE_MS = 4000;  // a card that ended stays this long, saying how
+const VERDICT = { y: "sì", a: "sempre", n: "no" };
+
+// fnmatch's (the gate's: fnmatchcase): * anything, ? one character, [...] a set
+function globRe(p) {
+  let s = "";
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === "*") s += "[\\s\\S]*";
+    else if (c === "?") s += "[\\s\\S]";
+    else if (c === "[") {
+      const j = p.indexOf("]", i + 2);
+      if (j === -1) { s += "\\["; continue; }
+      let set = p.slice(i + 1, j).replace(/\\/g, "\\\\");
+      if (set[0] === "!") set = `^${set.slice(1)}`;
+      s += `[${set}]`;
+      i = j;
+    } else s += c.replace(/[.+^${}()|\\/]/g, "\\$&");
+  }
+  return new RegExp(`^${s}$`);
+}
+// whether rule e is the proposed rule p or narrower: the same tool, and e's own text is one of the things p's pattern
+// matches (a bare tool is everything). Anything else is broader, or another rule.
+function ruleWithin(e, p) {
+  const a = ruleShow(e), b = ruleShow(p);
+  if (a.tool !== b.tool) return false;
+  if (!b.pat) return true;
+  if (!a.pat) return false;
+  return globRe(b.pat).test(a.pat);
+}
+
+async function loadAsks() {
+  const a = cur.id;
+  if (!isAdmin()) return;
+  const r = await fetch(at("api/perms")).catch(() => null);
+  if (a !== cur.id || !r || !r.ok) return;
+  const h = await r.json();
+  if (h.pending) showAsks(h.pending);
+}
+function showAsks(list) {
+  if (!isAdmin()) return;
+  asks.list = list;
+  const now = new Set(list.map((p) => p.id));
+  for (const [id, c] of asks.cards) if (!now.has(id) && !c.gone) askEnded(id, null);
+  for (const p of list) if (!asks.cards.has(p.id)) asks.cards.set(p.id, askCard(p));
+  const box = $("asks");
+  box.replaceChildren(...[...asks.cards.values()].map((c) => c.el));
+  box.hidden = !asks.cards.size;
+  trace(`perms n=${list.length}`);
+}
+function askCard(p) {
+  const el = document.createElement("div"), c = { p, el, gone: false, inputs: [] };
+  el.className = "ask";
+  el.dataset.id = p.id;
+  const head = document.createElement("p");
+  head.className = "ah";
+  head.append(Object.assign(document.createElement("b"), { textContent: `🔐 ${p.tool}` }),
+              Object.assign(document.createElement("span"), { textContent: ` · ${p.kind === "gate" ? "fuori dalle regole" : "chiede"}`
+                + ` · fino alle ${new Date(p.until * 1000).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}` }));
+  el.append(head, Object.assign(document.createElement("pre"), { className: "aw", textContent: p.what }));
+  if (p.desc) el.append(Object.assign(para(p.desc, true), { className: "ad" }));
+  const note = document.createElement("p");
+  note.className = "an";
+  for (const r of p.rules) {
+    const lab = document.createElement("label");
+    lab.className = "ar";
+    const inp = Object.assign(document.createElement("input"), { type: "text", value: r, autocapitalize: "off", spellcheck: false });
+    inp.setAttribute("autocorrect", "off");
+    inp.setAttribute("aria-label", "regola di «sempre»");
+    inp.oninput = () => askCheck(c);
+    lab.append("sempre = ", inp);
+    el.append(lab);
+    c.inputs.push(inp);
+  }
+  const row = document.createElement("div");
+  row.className = "ab";
+  c.btns = [["y", "✅ sì"], ...(p.rules.length ? [["a", "✅ sempre"]] : []), ["n", "❌ no"]].map(([k, label]) => {
+    const b = pbtn(label, () => askAnswer(c, k), `k${k}`);
+    row.append(b);
+    return b;
+  });
+  c.status = document.createElement("p");
+  c.status.className = "as";
+  el.append(note, row, c.status);
+  c.note = note;
+  askCheck(c);
+  return c;
+}
+// the edited rules: errors (no «sempre»), broader than proposed (a warning, «sempre» asks first)
+function askCheck(c) {
+  const rules = c.inputs.map((i) => i.value.trim()), out = [];
+  c.broader = false;
+  c.bad = false;
+  rules.forEach((r, i) => {
+    const k = ruleCheck(r, "allow");
+    if (k.error) { c.bad = true; out.push(`${r || "(vuota)"}: ${k.error}`); return; }
+    if (r !== c.p.rules[i] && !ruleWithin(r, c.p.rules[i])) { c.broader = true; out.push(`${r}: più larga di quella proposta (${c.p.rules[i]})`); }
+    else if (k.warning) out.push(`${r}: ${k.warning}`);
+  });
+  c.note.textContent = out.join(" · ");
+  c.note.className = `an${c.bad ? " err" : out.length ? " wrn" : ""}`;
+  const a = c.btns.find((b) => b.className === "ka");
+  if (a) a.disabled = c.bad || c.gone || Boolean(c.req);
+}
+async function askAnswer(c, choice) {
+  if (c.gone || c.req) return;
+  const rules = c.inputs.map((i) => i.value.trim()), edited = choice === "a" && rules.some((r, i) => r !== c.p.rules[i]);
+  if (choice === "a" && c.bad) return;
+  if (choice === "a" && c.broader && !confirm("La regola è più larga di quella proposta. La salvo così?")) return;
+  const a = cur.id;
+  c.req = "…";
+  askStatus(c, "invio…");
+  const r = await fetch(at("api/perm"), { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: c.p.id, choice, ...(edited ? { rules } : {}) }) }).catch(() => null);
+  if (a !== cur.id) return;
+  const j = r ? await r.json().catch(() => ({})) : {};
+  trace(`perm answer ${choice}${edited ? " edited" : ""} ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) { c.req = j.req; asks.sent.set(j.req, c.p.id); return askStatus(c, "inviato: decide l'hook"); }
+  c.req = null;
+  if (r && r.status === 409) return askEnded(c.p.id, null, "non più in attesa: deciso altrove, o scaduto");
+  askStatus(c, `non inviato: ${r ? (j.error || `HTTP ${r.status}`) : "rete"}`, true);
+}
+function askStatus(c, text, bad = false) {
+  c.status.textContent = text;
+  c.status.className = `as${bad ? " err" : ""}`;
+  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req) || (b.className === "ka" && c.bad);
+}
+// An answer from here, written or refused by the watcher (api/perm-answer)
+function askAnswered(r) {
+  const id = asks.sent.get(r.req), c = id && asks.cards.get(id);
+  asks.sent.delete(r.req);
+  if (!c || c.gone) return;
+  c.req = null;
+  if (!r.ok) askStatus(c, `non scritto: ${r.error || "?"}`, true);
+}
+// A request that ended: how (perm-done {choice, by, where}), or only that it left the pending list (d null: how comes
+// next, or never)
+function askEnded(id, d, text) {
+  const c = asks.cards.get(id);
+  if (!c) return;
+  if (d) {
+    const who = [d.by, d.where === "telegram" ? "Telegram" : d.where === "pane" ? "nel pane" : d.where].filter(Boolean).join(", ");
+    text = d.choice ? `deciso: ${VERDICT[d.choice]} (${who})` : d.where === "timeout" ? "nessuna risposta in tempo" : "deciso nel pane";
+  }
+  c.gone = true;
+  askStatus(c, text || "non più in attesa");
+  for (const i of c.inputs) i.disabled = true;
+  clearTimeout(c.t);
+  c.t = setTimeout(() => {
+    if (asks.list.some((p) => p.id === id)) return;  // back in the list (never: ids are not reused)
+    asks.cards.delete(id);
+    c.el.remove();
+    $("asks").hidden = !asks.cards.size;
+  }, d || text ? ASK_GONE_MS : ASK_GONE_MS * 2);
+}
+function clearAsks() {
+  for (const c of asks.cards.values()) clearTimeout(c.t);
+  asks.list = []; asks.cards.clear(); asks.sent.clear();
+  $("asks").replaceChildren();
+  $("asks").hidden = true;
+}
+
 // ---- pictures: a tap on one opens it full screen (#viewer, a <dialog>), with the browser's own pinch zoom: the page's
 // viewport, which forbids zooming the app, allows it while the viewer is open. ‹ ›, the arrow keys or a swipe go through
 // the conversation's pictures; ✕, Esc, a swipe down or a tap beside the picture closes it.
@@ -2496,7 +2674,7 @@ let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
   if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
-  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #praw, #pbody");
+  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #praw, #pbody, #asks");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();

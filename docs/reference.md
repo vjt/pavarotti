@@ -94,10 +94,12 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
 - A failed transcription keeps the WAV as `.bad-*` in the inbox.
 - Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
   claude-watchdog), `model` (types `/model <name>` into the pane) and `settings` (an admin's page edits the session's
-  `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)). Of these, only a
-  failed clear prints a line.
+  `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)) and `perm` (an admin's
+  page answers a permission request: `bin/voce-perm answer`, see [permission requests](permission-requests.md)). Of
+  these, only a failed clear prints a line.
 - The session's `.claude/settings.local.json` (`WATCHD_DIR`'s) goes to the server when it changes on disk, checked
-  every second, and once a minute: `bin/voce-settings show`, for an admin's page only.
+  every second, and once a minute: `bin/voce-settings show`, for an admin's page only. So do the session's pending
+  permission requests, from the agent's `perm` dir (`voce-agent perm`): `bin/voce-perm list`.
 - `<data>/<agent>/stt.log` gets each transcription's time, audio length and where it ran. Never the words.
 
 The session's state is collected from these places:
@@ -149,7 +151,12 @@ voce-say --show <id>                           one message of the history: `<id>
 voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
 voce-say --settings < json, --settings-done < json   (the watcher) the session's settings file, how a save went
+voce-say --perms < json, --perm-answer < json        (the watcher) the permission requests, how an answer went
 ```
+
+No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
+text shown and exits 0, because the reply did go out. Network errors and 5xx answers are retried for about
+20 seconds, and a 4xx answer is final. A reply without `--re` answers every pending message.
 
 ## `bin/voce-settings`
 
@@ -166,9 +173,17 @@ Only `<project>/.claude/settings.local.json`, never through a link; only if the 
 replaced one kept in `<agent data>/settings/` (the newest 20); a line in `<agent data>/settings.log` (counts and key
 names, never a rule). See [permissions](permissions.md).
 
-No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
-text shown and exits 0, because the reply did go out. Network errors and 5xx answers are retried for about
-20 seconds, and a 4xx answer is final. A reply without `--re` answers every pending message.
+## `bin/voce-perm`
+
+```
+voce-perm list --dir <consumer>                           the requests a hook waits on, and how the last ones ended
+voce-perm answer --dir <consumer> --data <agent data> --by <name> < {"id", "choice", "rules"?}
+                                                          writes <consumer>/perm/<id>.answer as the Telegram bridge
+                                                          does (plus via and rules): {ok} or {ok: false, error}
+```
+
+Only `<id>.answer`, only for a request still pending and not answered; edited rules checked with Claude Code's grammar;
+a line in `<agent data>/perms.log`. See [permission requests](permission-requests.md).
 
 ## The server
 
@@ -184,10 +199,13 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - Every page route under `/a/<id>/` (history, events, sending, files, voices, push, clear, model, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
-  - `api/settings` (the session's `.claude/settings.local.json`, read and saved) wants, on top of that, the user's role
-    to be `admin`: 403 for anyone else. Its events (`settings`, `settings-done`) go only to admins' event streams.
+  - `api/settings` (the session's `.claude/settings.local.json`, read and saved) and `api/perms`, `api/perm` (its
+    permission requests) want, on top of that, the user's role to be `admin`: 403 for anyone else. Their events
+    (`settings`, `settings-done`, `perms`, `perm-done`, `perm-answer`) go only to admins' event streams, a request's
+    push only to admins' devices, the requests' count in `peer` and `agents` only to admins' pages.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
-    `api/model-done`, `api/settings-file`, `api/settings-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
+    `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`) needs
+    `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
     from an address in `VOCE_REPLY_FROM`.
   - Logs never carry the query string, so the token never reaches them.
 - **Files.** Files and images from either side are kept for good. Each is stored under a name of the
@@ -219,5 +237,6 @@ icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-ag
   stt.log          voce-watch's log
   settings/        the versions of the session's settings.local.json replaced by saves from the page (the newest 20)
   settings.log     one line per such save: who, when, counts of rules added and removed, key names
+  perms.log        one line per permission request answered from the page: who, when, the tool, the choice, the rules
   avatar.jpg, icon-*.png   the Home-screen icon
 ```

@@ -405,11 +405,37 @@
   #pdiff.bad { color: var(--bad); }
   #perms #psave { background: var(--send); border-color: var(--send); color: #fff; }
   #pop button.perm { margin-top: .1rem; }
+  /* the permission requests (an admin's page): cards over the buttons; many of them scroll */
+  #plock { font-size: .8rem; cursor: pointer; }
+  #plock[hidden] { display: none; }
+  #pop .agent .lock { font-style: normal; font-size: .8rem; }
+  #asks { display: flex; flex-direction: column; gap: .4rem; max-height: calc(var(--app-h, 100dvh) * .45); overflow-y: auto;
+          overscroll-behavior: contain; }
+  #asks[hidden] { display: none; }
+  .ask { border: 1px solid #d9a400; border-radius: .7rem; background: var(--it); padding: .45rem .6rem; font-size: .9rem; }
+  .ask p { margin: .15rem 0; overflow-wrap: anywhere; }
+  .ask .ah span { color: var(--dim); font-size: .8rem; }
+  .ask pre { margin: .25rem 0; padding: .35rem .5rem; border-radius: .45rem; background: var(--line); white-space: pre-wrap;
+             overflow-wrap: anywhere; max-height: 8.5rem; overflow-y: auto; font: .82rem/1.35 ui-monospace, Menlo, monospace; }
+  .ask .ad { color: var(--dim); font-size: .82rem; }
+  .ask label.ar { display: flex; align-items: center; gap: .4rem; margin: .3rem 0; font-size: .8rem; color: var(--dim); white-space: nowrap; }
+  .ask label.ar input { flex: 1; min-width: 0; font: 16px ui-monospace, Menlo, monospace; color: var(--fg); background: var(--bg);
+                        border: 1px solid var(--line); border-radius: .45rem; padding: .3rem .45rem; }
+  .ask .an { font-size: .78rem; }
+  .ask .an.err { color: var(--bad); }
+  .ask .an.wrn { color: #d9a400; }
+  .ask .ab { display: flex; gap: .4rem; margin-top: .3rem; }
+  .ask .ab button { flex: 1; min-height: 2.6rem; font: inherit; font-size: .95rem; border: 1px solid var(--line); border-radius: .55rem;
+                    background: var(--bg); color: var(--fg); touch-action: manipulation; }
+  .ask .ab button:disabled { opacity: .45; }
+  .ask .as { font-size: .8rem; color: var(--dim); }
+  .ask .as.err { color: var(--bad); }
+  .ask .as:empty { display: none; }
 </style>
 </head>
 <body>
 <header>{{avatar}}<div id="who"><div id="name"><h1 id="title">{{title}}</h1><span id="unread" hidden
-    aria-label="risposte nuove"></span></div></div><div id="line2"><span id="busy" class="busy" hidden role="img"></span><span
+    aria-label="risposte nuove"></span><span id="plock" hidden aria-label="richieste di permesso">🔐</span></div></div><div id="line2"><span id="busy" class="busy" hidden role="img"></span><span
     id="status">…</span><button id="wd" class="bare" type="button" hidden></button><button id="model" class="bare" type="button"
     hidden></button></div>
   <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
@@ -426,6 +452,8 @@
 <main id="log" aria-live="polite"></main>
 <div id="level"><div id="meter"></div></div>
 <footer>
+  <!-- the session's permission requests, an admin's page only (app.js, «permission requests») -->
+  <div id="asks" hidden></div>
   <button id="down" type="button" hidden aria-label="alla fine"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
       stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
   <div id="player" hidden><button id="pplay" type="button" aria-label="riproduci"><svg viewBox="0 0 24 24" aria-hidden="true"

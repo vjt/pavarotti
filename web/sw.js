@@ -5,12 +5,16 @@ self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (ev) => ev.waitUntil(self.clients.claim()));
 
 // A reply that came while no page had its agent in front: {title, body, agent} from the server. Every push shows a
-// notification, even a malformed one: iOS takes the subscription away from a page whose pushes show nothing.
+// notification, even a malformed one: iOS takes the subscription away from a page whose pushes show nothing. A push
+// with a tag (a permission request, perm-<id>: an admin's) replaces the notification with that tag, quietly (how the
+// request ended), and is no reply: the badge stays.
 self.addEventListener("push", (ev) => {
   let m = {};
   try { m = ev.data.json() || {}; } catch { /* the default text */ }
-  ev.waitUntil(Promise.all([self.registration.showNotification(m.title || "voce", { body: m.body || "risposta", data: { agent: m.agent } }),
-                            badge(m.agent || "voce").catch(() => {})]));
+  const tag = typeof m.tag === "string" ? m.tag : null;
+  const opts = { body: m.body || "risposta", data: { agent: m.agent }, ...(tag ? { tag, renotify: false } : {}) };
+  ev.waitUntil(Promise.all([self.registration.showNotification(m.title || "voce", opts),
+                            tag ? null : badge(m.agent || "voce").catch(() => {})]));
 });
 
 // The badge on the app's icon (Badging API; iOS 16.4+, a Home-screen app with notifications allowed): the replies pushed

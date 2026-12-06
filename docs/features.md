@@ -18,6 +18,9 @@
 - **The session's permissions**, for admins: its `.claude/settings.local.json` read and edited from the page (the
   rules by list, a builder that checks them with Claude Code's own grammar, the whole file as JSON), saved by the host
   only over the version read, the replaced one kept and one tap away. [More](permissions.md).
+- **Permission requests**, for admins: what a session asks through claude-tgbot's hooks, as a card on the page (the
+  command, path or address; the rule «always» would store, editable and checked) with yes / always / no, a second
+  answerer beside Telegram, pushed when no page is open, and how each ended. [More](permission-requests.md).
 - **Web Push** of a reply to the phones of each person who has no page open, on any agent, and a bell per agent
   to silence its notifications; the count of unread replies as the app icon's badge.
 - **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
