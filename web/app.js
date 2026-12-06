@@ -1381,22 +1381,39 @@ function para(text, dim) {
 // #pop, under the header: the session's state (a tap on the bar), or the models to switch it to (a tap on the
 // model's name, when its agent has a list). A tap anywhere else closes it. Open on the state, it follows the
 // clock and every new state.
-let pop = null, popTick = null, popHeld = false;
+// It is never taller than the room it has (sizePop): longer, it scrolls in itself.
+let pop = null, popTick = null, popHeld = false, popTouch = false;
 function openPop(kind) {
-  // the watches' panel has things to tap: drawn again under a finger, the tap would land on what is gone
-  if (kind === pop && kind === "watchd" && popHeld) return;
+  // the watches' panel has things to tap: drawn again under a finger, the tap would land on what is gone. No panel is
+  // drawn again under a finger that touches it: a drag scrolling it would lose its node (the touch's target, gone from the
+  // page, is in no panel for the drag guard, which then stops the scroll)
+  if (kind === pop && ((kind === "watchd" && popHeld) || popTouch)) return;
   pop = kind;
   $("pop").replaceChildren(...(kind === "state" ? stateLines() : kind === "agents" ? agentChoice()
     : kind === "watchd" ? watchdLines() : modelChoice()));
   $("pop").className = kind;
   $("pop").hidden = false;
+  sizePop();
   clearInterval(popTick);
   if (kind === "state" || kind === "watchd") popTick = setInterval(() => openPop(kind), 1000);
 }
+// The panel's room: from its top, under the header, down to the bottom of the body's content, the app's bottom less its
+// bottom padding (the app ends at the keyboard's top when it is up: fit). Measured again at each drawing and each fit.
+function sizePop() {
+  const p = $("pop");
+  if (p.hidden) return;
+  const body = document.body, bottom = body.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(body).paddingBottom) || 0);
+  p.style.maxHeight = `${Math.max(0, Math.floor(bottom - p.getBoundingClientRect().top))}px`;
+}
+window.addEventListener("resize", sizePop);
 $("pop").addEventListener("pointerdown", () => { popHeld = true; });
 // let go after the click that follows (or wherever the finger or the mouse went)
 document.addEventListener("pointerup", () => setTimeout(() => { popHeld = false; }, 0));
 document.addEventListener("pointercancel", () => { popHeld = false; });
+// a finger on the panel, from its touchstart to its end: iOS cancels the pointer once the drag becomes a scroll, so
+// popHeld is gone by then, and the touch is what lasts
+$("pop").addEventListener("touchstart", () => { popTouch = true; }, { passive: true });
+for (const t of ["touchend", "touchcancel"]) document.addEventListener(t, (ev) => { if (!ev.touches.length) popTouch = false; }, { passive: true });
 const redraw = () => { popHeld = false; openPop(pop); };  // a tap's own change, drawn at once
 function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
 const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
@@ -1838,6 +1855,7 @@ function fit() {
   s.setProperty("--app-top", `${top}px`);
   s.setProperty("--app-h", `${h}px`);
   s.setProperty("--kbd", `${kbd}px`);
+  sizePop();
   kbdTrace("fit");
 }
 // for the phone's trace: the layout viewport (innerHeight, the root's height), the visual one, and the box's bottom

@@ -97,9 +97,11 @@
   #wd .bad { color: var(--bad); }
   /* the bar and the model look as before, as text; a tap on them opens #pop */
   header button.bare { border: 0; padding: 0; background: none; }
+  /* no taller than the room under the header down to the app's bottom, the keyboard's top when it is up (app.js, sizePop,
+     sets its max-height): a longer panel (many subagents, the budget's chart, many watches) scrolls in itself */
   #pop { position: absolute; z-index: 2; top: 100%; right: .5rem; width: max-content; max-width: min(24rem, calc(100% - 1rem));
          padding: .4rem .7rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--it); font-size: .85rem;
-         box-shadow: 0 .3rem 1rem #0004; }
+         box-shadow: 0 .3rem 1rem #0004; overflow-y: auto; overscroll-behavior: contain; }
   #pop p { margin: .2rem 0; overflow-wrap: anywhere; }
   #pop p.dim { color: var(--dim); margin-top: 0; }
   /* the state panel's blocks: the subagents, the budget, each under a rule */
@@ -115,8 +117,8 @@
   #pop .k.ceil { border-top-style: dashed; border-top-color: var(--dim); }
   /* the state panel keeps its width while its lines change every second; the chart takes all of it */
   #pop.state { width: min(24rem, calc(100% - 1rem)); }
-  /* the watches' panel: two tabs, one block per watch or task; it scrolls when taller than its room */
-  #pop.watchd { width: min(24rem, calc(100% - 1rem)); max-height: 65dvh; overflow-y: auto; overscroll-behavior: contain; }
+  /* the watches' panel: two tabs, one block per watch or task */
+  #pop.watchd { width: min(24rem, calc(100% - 1rem)); }
   #pop .tabs { display: flex; gap: .4rem; margin: .1rem 0 .2rem; }
   #pop .tabs button { flex: 1; margin: 0; min-height: 2.2rem; }
   #pop .tabs button[aria-selected="true"] { border-color: var(--send); color: var(--send); }

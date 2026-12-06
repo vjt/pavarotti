@@ -105,8 +105,10 @@ plays. The audio context is suspended in the background whether on air or not: o
 after a reply) stops rendering on iOS and, back in front, still says `running` while it plays nothing. A reply
 playing in «pausa» when the page is hidden goes back to the queue, and plays again on the return (`play hidden`).
 
-**Scrolling.** The app never moves as a whole: only the conversation scrolls, and the box once it has
-more than four lines. A drag anywhere else does nothing, and so does one that pushes either past its end.
+**Scrolling.** The app never moves as a whole: only the conversation scrolls, the box once it has
+more than four lines, and a panel under the header (the state, the watches, the agents) once it is taller than
+the room down to the bottom of the app, the keyboard's top when it is up. A drag anywhere else does nothing, and
+so does one that pushes any of them past its end. A panel is not drawn again while a finger is on it.
 With the keyboard up, iOS would otherwise pan the whole app, header and all. Scrolled up, a round ↓ over the
 log's corner goes back to the end, with a dot when something came meanwhile; a reply that comes then leaves
 the log where it is, a message of yours brings it to the end.
