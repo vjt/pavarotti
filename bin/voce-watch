@@ -50,6 +50,7 @@
 # - the work it and each subagent wait on in the background (bg_tasks below): Bash commands run or moved there,
 #   Monitors, background agents; the session's count as `bg`, each subagent's as its `bg`, and `wait` on a subagent
 #   that is not working (its turn ended: waiting, or idle without any);
+# - its watches and scheduled tasks (watchd_state below), from claude-watchd's state file, when it runs this as a watch;
 # - the subscription's budget, when the agent has `budget` in agents.json (voce-agent budget) and VOCE_BUDGET
 #   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines, week?, today?, chart?}: claude-tgbot's
 #   `python3 <claude-tgbot>/usage.py <its consumer dir>`, run every BUDGET_EVERY s. It reads that bridge's own
@@ -79,6 +80,7 @@ SESSION_DIR=$( [[ -n ${WATCHD_DIR:-} ]] && readlink -f "$WATCHD_DIR")
 if [[ -n ${VOCE_TRANSCRIPTS:-} ]]; then PROJ=$VOCE_TRANSCRIPTS
 elif [[ -n ${WATCHD_DIR:-} ]]; then PROJ="$HOME/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$WATCHD_DIR")"
 else PROJ=; fi
+WSTATE=${WATCHD_STATE:-}  # claude-watchd's state file of this session: its watches and its schedule
 LAST_CLEAR=0
 LAST_MODEL=0
 MODEL_EVERY=10
@@ -324,6 +326,31 @@ read_state() {
       end' 2>/dev/null
 }
 
+# The session's watches and schedule from claude-watchd's state file (WATCHD_STATE, which it gives its watches; it
+# renames a new one into place at each change), as the page shows them: each watch's name, state (up, restarting,
+# dead), since when, lines handed on, restarts and when the last line came; each task, soonest first, with its id,
+# label, kind (at, cron), cron, zone, next time and the first line of its prompt cut at 200 characters. Times in epoch
+# seconds. Fitted to the server's MAX_WATCHD, 8192 bytes of compact JSON: the tasks that come last are left out
+# (`more` counts them), and with the watches alone over it, nothing. The file has none of what the watches print.
+watchd_state() {
+  jq -c '. as $s
+    | def sec: if type == "number" and . >= 0 then . / 1000 | floor else null end;
+      def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
+      def fit: if (tojson | utf8bytelength) <= 8192 then .
+               elif (.tasks | length) > 0 then .more += 1 | .tasks |= .[:-1] | fit else empty end;
+    {watches: [.watches[]? | objects | select((.name | type) == "string" and .name != "" and (.state | IN("up", "restarting", "dead")))
+               | {name: .name[:64], state, since: (.since | sec // 0), lines: (.lines | numbers | floor),
+                  restarts: (.restarts | numbers | floor)} + (.last | sec | if . then {last: .} else {} end)],
+     tasks: [.tasks[]? | objects | select((.id | type) == "string" and .id != "" and (.id | length) <= 16
+                                         and (.kind | IN("at", "cron")) and (.prompt | type) == "string")
+             | {id} + ((.label | strings | select(. != "") | {label: cut(80)}) // {}) + {kind}
+               + ((.cron | strings | select(. != "" and length <= 64) | {cron: .}) // {})
+               + {tz: (first((.tz, $s.tz) | strings | select(. != "" and length <= 64)) // "UTC")}
+               + (.next | sec | if . then {next: .} else {} end)
+               + {prompt: (.prompt | split("\n")[0] | cut(200))}],
+     more: 0} | fit' "$WSTATE" 2>/dev/null
+}
+
 # The budget as VOCE_BUDGET prints it, checked; nothing when the agent has it off or there is no command.
 budget() {
   [[ -n $BUDGET ]] && jq -e --arg a "$AGENT" 'any(.agents[]?; .id == $a and .budget == true)' "$AGENTS" >/dev/null 2>&1 || return
@@ -338,6 +365,7 @@ budget() {
 
 state_loop() {
   local f key last="" st="" sb=0 list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
+  local wk="" wd="" wkey  # claude-watchd's state file: read again only when a new one was renamed into place
   local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
@@ -365,16 +393,20 @@ state_loop() {
                | sort_by(.start),
          done: map(select(.finished and .bg == 0) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
     fi
+    if [[ -n $WSTATE ]]; then
+      wkey=$(stat -c '%i %.9Y %s' "$WSTATE" 2>/dev/null)
+      [[ $wkey != "$wk" ]] && { wk=$wkey; wd=$(watchd_state); }
+    fi
     ps=$(pane_state)
     (( EPOCHSECONDS - bat >= BUDGET_EVERY )) && { bat=$EPOCHSECONDS; bu=$(budget); }
     (( EPOCHSECONDS - at >= 60 )) && posted="" seen=""  # once a minute anyway: a restarted server knows nothing
     # the same inputs make the same state (the spinner's seconds aside): composed only when one changed
-    in="$st $sb $sa ${ps%,\"took\":*} $bu"
+    in="$st $sb $sa ${ps%,\"took\":*} $bu $wd"
     [[ $in == "$seen" ]] && { sleep 3; continue; }
     seen=$in
     # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
     # a subagent last wrote change on their own, so the latter counts by 15 s
-    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --argjson sb "${sb:-0}" \
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --argjson sb "${sb:-0}" \
         --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" '
       ($ps | fromjson? // null) as $p
       | ($st | fromjson) + ($sa | fromjson? // {}) + (if $sb > 0 then {bg: $sb} else {} end)
@@ -383,6 +415,7 @@ state_loop() {
       + {models: [$ag | fromjson? | .agents[]? | select(.id == $a) | .models // [] | .[]
                   | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,55}\\z"))][:8]}
       + ($bu | fromjson? // null | if . then {budget: .} else {} end)
+      + ($wd | fromjson? // null | if . then {watchd: .} else {} end)
       | ., (del(.work.since) | .used = (.used / 1000 | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
            | tojson)' 2>/dev/null)
     if [[ -n $full && $short != "$posted" ]]; then

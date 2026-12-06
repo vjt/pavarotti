@@ -269,6 +269,7 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 | `VOCE_ENV` | `voce-watch` | the `--env` it passes to `voce-say` |
 | `WATCHD_DIR` | `voce-watch` | the session's working directory (claude-watchd sets it). It is used to find the session's transcripts and its tmux pane |
 | `VOCE_TRANSCRIPTS` | `voce-watch` | the transcript directory, instead of the Claude Code project directory of `WATCHD_DIR` |
+| `WATCHD_STATE` | `voce-watch` | claude-watchd's state file of the session (claude-watchd 0.6 sets it): its watches and scheduled tasks for the page |
 | `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window posted with the state, `1000000` (the page shows tokens) |
 | `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?, chart?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
 
@@ -633,7 +634,7 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
   a line.
 - `<data>/<agent>/stt.log` gets each transcription's time, audio length and where it ran. Never the words.
 
-The session's state is collected from three places:
+The session's state is collected from these places:
 
 - **The transcript**: the newest `*.jsonl` in the Claude Code project directory of `WATCHD_DIR`, or in
   `VOCE_TRANSCRIPTS` (only its end is read). It gives the context fill, the model, and whether the session
@@ -653,6 +654,11 @@ The session's state is collected from three places:
   The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
   reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage
   endpoint. It has the week, not the 5-hour window.
+- **The watches and the schedule**: claude-watchd's state file, `WATCHD_STATE`, read again whenever claude-watchd
+  renames a new one into place. Each watch's name, state (up, restarting, dead) and since when, the lines it handed on
+  and when the last came; each scheduled task, soonest first, with its id, label, at or cron, zone, next time and the
+  first line of its prompt cut at 200 characters. That part of the state stays under 8 KB: the tasks that come last
+  are left out (`more` counts them). Nothing of what the watches print is in the file.
 
 The state is posted when it changes, and once a minute anyway. Nothing else of the transcript leaves the
 host. Without a transcript directory there is no status. The pane is found only through `WATCHD_DIR`, and
