@@ -1428,18 +1428,17 @@ const redraw = () => { popHeld = false; openPop(pop); };  // a tap's own change,
 function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
 const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 
-// The state, in blocks: what the session does (the verb of Claude Code's spinner, read from its pane), its context
-// (a dot in the bar's colour), its subagents (one block each, running then finished), the subscription's budget.
+// The state, in blocks: what the session does (the verb of Claude Code's spinner, read from its pane, and its activity
+// as each subagent's), its context (a dot in the bar's colour), its subagents (one block each, running then finished),
+// the subscription's budget.
 function stateLines() {
   const s = sess, out = [];
-  // the session alone here, as the header's glyph; each subagent has its own below
-  // the session's own state only: its subagents are in their block below
-  const busy = Boolean(s.work || s.busy), bg = s.bg || 0, jobs = plural(bg, "job", "job");
-  const first = para([busy ? " lavorando" : bg ? ` in attesa di ${jobs} in background` : " in attesa",
-                      busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`, busy && bg && `${jobs} in background`]
+  // the session's own state only, its glyph the header's: its subagents are in their block below
+  const busy = Boolean(s.work || s.busy);
+  const first = para([busy ? " lavorando" : " in attesa", busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`]
     .filter(Boolean).join(" · "));
-  first.prepend(glyphs(document.createElement("span"), { busy, bg }));
-  out.push(first);
+  first.prepend(glyphs(document.createElement("span"), { busy, bg: s.bg || 0 }));
+  out.push(first, ...actLines(s, busy).map((l) => para(l, true)));
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
   out.push(para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
   const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
@@ -1448,7 +1447,10 @@ function stateLines() {
     box.append(para(`subagenti: ${[c.subs && `${c.subs} al lavoro`, c.wait && `${c.wait} in attesa del background`,
                                    idle && `${idle} ${idle === 1 ? "fermo" : "fermi"}`,
                                    done.length && `${done.length} ${done.length === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
-    for (const a of subs) box.append(subBlock(a.desc, subLines(a), false, glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
+    for (const a of subs) {
+      box.append(subBlock(a.desc, [`${a.model} · da ${ago(a.start)}`, ...actLines(a, !a.wait)], false,
+                          glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
+    }
     for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
     out.push(box);
   }
@@ -1460,17 +1462,16 @@ function stateLines() {
   }
   return out;
 }
-// A running subagent's lines under its description, each its own: model and since when; its last tool call, a past one
-// with the time it was made, unless it still runs (no result yet: then the current one, since when); what it waits on
-// in the background, by name (the watcher's oldest three, `bg` counting them all), or what runs there while it works.
-// An older watcher sends no `tat`, `run`, `waits`: the tool's name alone, the count of the jobs.
-function subLines(a) {
-  const out = [`${a.model} · da ${ago(a.start)}`];
-  if (a.tool) out.push(a.run ? `in corso: ${a.tool} da ${ago(a.tat)}` : `ultimo: ${a.tool}${a.tat ? ` ${hhmm(a.tat)}` : ""}`);
-  if (a.bg) {
-    const named = a.waits || [], more = a.bg - named.length;
-    out.push(`${a.wait ? "in attesa" : "in background"}: ${named.length
-      ? named.join(" · ") + (more > 0 ? ` · e ${plural(more, "altro", "altri")}` : "") : plural(a.bg, "job", "job")}`);
+// What an agent does, the session and each subagent alike (the watcher's activity), a line each: its last tool call, a
+// past one with the time it was made, unless it still runs (no result for it yet: the current one, since when); the
+// background work it waits on (`working`: what runs there while it works), by name: the watcher names the oldest
+// three, `bg` counts them all.
+function actLines(x, working) {
+  const out = [];
+  if (x.tool) out.push(x.run ? `in corso: ${x.tool}${x.tat ? ` da ${ago(x.tat)}` : ""}` : `ultimo: ${x.tool}${x.tat ? ` ${hhmm(x.tat)}` : ""}`);
+  if (x.bg) {
+    const named = x.waits || [], more = x.bg - named.length;
+    out.push(`${working ? "in background" : "in attesa"}: ${[...named, more > 0 && plural(more, "altro", "altri")].filter(Boolean).join(" · ")}`);
   }
   return out;
 }

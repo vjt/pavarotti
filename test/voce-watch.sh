@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# voce-watch's subagents in the session's state: run it on the fixture transcripts in voce-watch/project (fake
-# content, the layout of a Claude Code project dir) with a fake voce-say that keeps the state it is given, and check
-# which subagents show as working, waiting or done. No network, no tmux, no watchd; needs jq and inotifywait.
+# What the session and its subagents do, in the session's state: run voce-watch on the fixture transcripts in
+# voce-watch/project (fake content, the layout of a Claude Code project dir) with a fake voce-say that keeps the state
+# it is given, and check which subagents show as working, waiting or done, and that the session and each subagent
+# give their last call and what they wait on alike; and that the server takes that state (web/server.py's state_ok).
+# No network, no tmux, no watchd; needs jq, inotifywait and python3.
 # usage: test/voce-watch.sh [<voce-watch to test>]   (default bin/voce-watch next to this dir)
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -31,7 +33,7 @@ fi
 pass=0 fail=0
 check() {  # <name> <jq filter over the state, true when it holds>
   if jq -e "$2" "$T/state.json" >/dev/null; then pass=$((pass + 1)); echo "ok   $1"
-  else fail=$((fail + 1)); echo "FAIL $1"; jq -c '{subs, done}' "$T/state.json"; fi
+  else fail=$((fail + 1)); echo "FAIL $1"; jq -c '{tool, tat, run, bg, waits, busy, subs, done}' "$T/state.json"; fi
 }
 sub() { printf '(.subs // [] | map(select(.desc == "%s")) | first)' "$1"; }
 check "handed back with a Monitor left open: done, not working" \
@@ -54,6 +56,16 @@ check "a message that resumes its parent is no background work, one that resumes
 check "its last tool still running (no result yet): running, since when it was called" \
   "$(sub "messaged its parent and its child, a command running") | .tool == \"Bash\" and .run == true and .tat == 1767262160
    and .wait == null"
-check "the session itself waits on nothing" '.bg == null'
+check "the session: its last call a past one, with when it was made; waiting on its command, by its description" \
+  '.tool == "Read" and .tat == 1767261603 and .run == null and .busy == false and .bg == 1 and .waits == ["Build the image"]'
+check "the session and a subagent: the same fields of what they do" \
+  "([.tool, .tat, .run, .bg, .waits] | map(type)) == ($(sub "waiting, its last call a message to main") | [.tool, .tat, .run, .bg, .waits] | map(type))"
+if python3 -I -B -c 'import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("server", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+st = json.load(open(sys.argv[2]))
+sys.exit(0 if m.state_ok({k: st[k] for k in m.STATE_KEYS if k in st}) and set(st) <= set(m.STATE_KEYS) else 1)' \
+    "$HERE/../web/server.py" "$T/state.json"; then pass=$((pass + 1)); echo "ok   the server takes it whole: every key kept, checked"
+else fail=$((fail + 1)); echo "FAIL the server takes it whole: every key kept, checked"; fi
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

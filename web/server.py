@@ -42,10 +42,12 @@ Under /a/<id>/:
                                  for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify}]: those
                                  its user opens, this one included (the page's switcher; notify: this person's
                                  choice, api/notify), and `me` {name, role, speak}
-    POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?, bg?, watchd?}   reply side:
+    POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, models?,
+                     budget?, watchd?}   reply side:
                                  the session's context fill, model, whether it is working (and since when, at
-                                 what), the background work it waits on (bg), its running (with their own bg
-                                 and wait) and just finished subagents, the models it may be
+                                 what), what it does (activity_ok: its last tool call, the background work it
+                                 waits on), its running subagents (each with its own, and wait) and just
+                                 finished ones, the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
                                  its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
                                  the pages (event `agent`, and on connect)
@@ -220,7 +222,8 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 # FROM=<name>: no space, quote or =.
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
-STATE_KEYS = ("used", "window", "model", "busy", "work", "subs", "done", "models", "budget", "bg", "watchd")
+STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "models",
+              "budget", "watchd")
 # Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
 # push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
 MAX_STATE = 16384
@@ -419,6 +422,17 @@ def perms_ok(m):
         return False
 
 
+def activity_ok(a):
+    """What an agent does, the session's and each subagent's alike: its last tool call (tool, when it was made tat,
+    run while it runs) and the background work it waits on (bg counting it, waits naming the oldest three)."""
+    return ((a.get("tool") is None or isinstance(a["tool"], str) and len(a["tool"]) <= 40)
+            and (a.get("tat") is None or type(a["tat"]) is int and a["tat"] >= 0)
+            and a.get("run") in (True, None)
+            and (a.get("bg") is None or type(a["bg"]) is int and 0 <= a["bg"] <= 999)
+            and (a.get("waits") is None or isinstance(a["waits"], list) and len(a["waits"]) <= 3
+                 and all(isinstance(w, str) and len(w) <= 80 for w in a["waits"])))
+
+
 def state_ok(st):
     """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
     used, window, model, busy."""
@@ -426,10 +440,8 @@ def state_ok(st):
         return (isinstance(st["used"], int) and isinstance(st["window"], int) and st["window"] > 0
                 and 0 <= st["used"] <= 10 * st["window"] and isinstance(st["model"], str) and len(st["model"]) <= 40
                 and st.get("busy") in (True, False, None)
-                # background work waited on: the session's count; a subagent's count, and `wait` when it is not working
-                and (st.get("bg") is None or type(st["bg"]) is int and 0 <= st["bg"] <= 999)
-                and all((s.get("bg") is None or type(s["bg"]) is int and 0 <= s["bg"] <= 999) and s.get("wait") in (True, None)
-                        for s in st.get("subs", []))
+                # what it does, the session and each subagent alike; a subagent's `wait` when it is not working
+                and activity_ok(st) and all(activity_ok(s) and s.get("wait") in (True, None) for s in st.get("subs", []))
                 and (st.get("work") is None or isinstance(st["work"]["since"], int) and isinstance(st["work"]["what"], str))
                 and all(isinstance(s[k], t) for s in st.get("subs", []) for k, t in
                         (("desc", str), ("model", str), ("start", int), ("tool", str), ("last", int)))
