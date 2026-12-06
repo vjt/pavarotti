@@ -266,7 +266,6 @@ const closeActs = () => { if (acts) acts.remove(); acts = null; };
 function act(label, fn) {
   const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
   b.onclick = (ev) => { ev.stopPropagation(); fn(b); };
-  keepKeyboard(b);
   return b;
 }
 function openActs(el) {
@@ -694,7 +693,6 @@ function attachFile(f) {
   else el.append(Object.assign(document.createElement("span"), { textContent: `📄 ${f.name} · ${bytes(f.size)}` }));
   Object.assign(x, { type: "button", textContent: "✕" });
   x.setAttribute("aria-label", "togli l'allegato");
-  keepKeyboard(x);
   const it = { f, el };
   x.onclick = () => unattach(it);
   el.append(x);
@@ -1855,6 +1853,22 @@ if (vv) {
   fit();
 }
 document.addEventListener("focusin", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusin"); });
+document.addEventListener("focusout", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusout"); });
+// A tap on a control while you type leaves the keyboard up, whatever the control, made now or later (the clip, ✕, ⤴,
+// a bubble's row, the player, the header): it never takes the focus from the box (the default of its pointerdown moves
+// it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets it back in the same tap.
+// Words, pictures and links are no controls: a tap there lets the keyboard go, as Telegram's. Under the clip's menu and
+// pickers the keyboard is iOS's: WebKit takes it away while they show, and gives it back to the box that kept the focus.
+const CONTROL = "button, [role=slider]";
+let keep = false;  // this tap began on a control while the box had the focus
+document.addEventListener("pointerdown", (ev) => {
+  keep = document.activeElement === $("text") && Boolean(ev.target.closest(CONTROL));
+  if (keep) ev.preventDefault();
+}, true);
+document.addEventListener("click", (ev) => {
+  if (keep && document.activeElement !== $("text") && ev.target.closest(CONTROL)) $("text").focus({ preventScroll: true });
+  keep = false;
+}, true);
 
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
 // page; fit() would bring the app back, a step behind the finger). Only the log scrolls, the box once its lines
@@ -1946,23 +1960,17 @@ $("speak").onclick = async () => {
   else conv("voce: non cambiata, errore", true);
 };
 showSpeak();
-$("pick").onclick = () => $("file").click();
-// A tap on a control by the box, while you type, leaves the keyboard up: the button never takes the focus (the default
-// of its pointerdown moves it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets
-// it back in the same tap. The clip is left out: its picker takes the screen.
-function keepKeyboard(b) {
-  let had = false;
-  b.addEventListener("pointerdown", (ev) => {
-    had = document.activeElement === $("text");
-    if (had) ev.preventDefault();
-  });
-  b.addEventListener("click", () => {
-    if (had && document.activeElement !== $("text")) $("text").focus({ preventScroll: true });
-    had = false;
-  }, true);
-}
-for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #down, #nr, #pplay, #pseek, #pclose")) keepKeyboard(b);
-$("file").onchange = () => { for (const f of $("file").files) take(f, "pick"); $("file").value = ""; };
+// the clip: the phone's own picker. box=1: the box kept the focus, and iOS gives it the keyboard back after the picker
+$("pick").onclick = () => {
+  trace(`pick box=${document.activeElement === $("text") ? 1 : 0}`);
+  $("file").click();
+};
+$("file").addEventListener("cancel", () => trace("pick cancel"));
+$("file").onchange = () => {
+  trace(`pick files=${$("file").files.length}`);
+  for (const f of $("file").files) take(f, "pick");
+  $("file").value = "";
+};
 // files pasted (into the box, on iOS) are attached, not pasted as text
 document.addEventListener("paste", (ev) => {
   const files = [...(ev.clipboardData ? ev.clipboardData.items : [])].filter((i) => i.kind === "file").map((i) => i.getAsFile());

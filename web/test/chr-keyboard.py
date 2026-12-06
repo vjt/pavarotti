@@ -2,7 +2,8 @@
 # visual viewport faked as an iPhone's (Chromium on a desktop has no on-screen keyboard to raise): the box focused by a
 # tap, by «rispondi», by the swipe, then the visual viewport shrunk by the keyboard and panned as iOS may (all of it, or
 # not at all). Measured: the box's bottom against the visual viewport's bottom, the header's top against its top, the
-# last message against the log's bottom. Writes <out>/out.json and a screenshot of the visible part of each case.
+# last message against the log's bottom. Then, while typing, a tap on the clip and on ✕ of the reply bar: the box keeps
+# the focus. Writes <out>/out.json and a screenshot of the visible part of each case.
 # usage: python3 chr-keyboard.py <web dir> <out dir>   (Playwright for Python, with its Chromium)
 import hashlib, json, os, socket, subprocess, sys, tempfile, time, urllib.request
 from playwright.sync_api import sync_playwright
@@ -100,14 +101,28 @@ with sync_playwright() as pw:
     case("rispondi-pan-none", rispondi, 0)
     case("rispondi-pan-half", rispondi, K // 2)
     case("swipe-pan-none", swipe, 0)
+    # while typing, a tap on the clip (its picker opens, Chromium's here) and on ✕ of the reply bar: the box keeps the focus
+    swipe()
+    pg.evaluate(f"() => window.__kb({K}, 0)")
+    pg.wait_for_timeout(150)
+    with pg.expect_file_chooser(timeout=3000) as fc:
+        pg.tap("#pick")
+    clip = {"chooser": bool(fc.value), "focus": pg.evaluate("() => document.activeElement.id")}
+    pg.tap("#unreply")
+    pg.wait_for_timeout(300)
+    clip["unreply"] = pg.evaluate("() => [document.activeElement.id, document.getElementById('reply').hidden]")
+    clip["up"] = pg.evaluate(GEOM)
+    clip["inside"] = clip["focus"] == "text" and clip["unreply"] == ["text", True] and inside(clip["up"])
+    ok = ok and clip["inside"]
+    res["clip"] = clip
     pg.evaluate("() => { document.activeElement.blur(); window.__kb(0, 0); }")
     pg.wait_for_timeout(150)
     res["down"] = pg.evaluate(GEOM)
-    res["errors"], res["traces"] = errs, [t for t in traces if t.startswith("kbd")]
+    res["errors"], res["traces"] = errs, [t for t in traces if t.startswith(("kbd", "pick"))]
     b.close()
 srv.terminate()
 res["ok"] = ok
 json.dump(res, open(os.path.join(OUT, "out.json"), "w"), indent=1)
-print(json.dumps({k: (v["up"] | {"focused": v["focused"]} if isinstance(v, dict) and "up" in v else v) for k, v in res.items() if k != "traces"}, indent=1))
+print(json.dumps({k: (v["up"] | {"focused": v["focused"]} if isinstance(v, dict) and "focused" in v else v) for k, v in res.items() if k != "traces"}, indent=1))
 print("traces:", *res["traces"], sep="\n  ")
 print("ALL INSIDE" if ok else "NOT ALL INSIDE")
