@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""voce-settings — a session's .claude/settings.local.json, read and written for its voce page: bin/voce-watch runs it,
+on the host, as the session's user. That one file only: never .claude/settings.json, never ~/.claude/settings.json.
+
+    voce-settings show --dir <project> --data <agent data dir>
+        one JSON line, the file as the page shows it: {path, exists, hash, size, mtime_ns, text, backups, problem}.
+        hash: SHA-256 of its bytes (null when there is no file); backups: the kept previous versions, newest first,
+        [{name, time, size, hash}]; problem: why it cannot be edited (a link, too large, unreadable, not UTF-8), else null
+    voce-settings apply --dir <project> --data <agent data dir> --by <name>
+        stdin: {"base": <hash>|"none", "text": <the new file>} or {"base": ..., "restore": <a backup's name>}. One JSON
+        line: {ok: true, hash, backup, unchanged} or {ok: false, error, problems?, hash?}. Written only when the file on
+        disk is still the one the page loaded (its hash is `base`; "none": there was none), else error "conflict" and
+        the hash it has now: no blind overwrite. The new text is checked first (check below); the file it replaces is
+        kept in <data>/settings/ (the newest BACKUPS), then the new one goes in atomically (a temporary file in the same
+        folder, renamed over it). Every write is logged in <data>/settings.log: who, when, the hashes, how many rules
+        each list gained and lost, the top-level keys added, removed or changed; never a rule or a value.
+    voce-settings check < text
+        the problems of a settings text, one per line; exit status 1 if any
+
+What check refuses: more than MAX_TEXT bytes; not JSON (NaN and Infinity included); a key twice in one object (one of
+the two would be lost); not an object; `permissions` not an object; allow, deny, ask not lists of strings, or a rule in
+them that Claude Code rejects (rule_error); additionalDirectories not a list of strings; defaultMode not one of MODES;
+disableBypassPermissionsMode or disableAutoMode not "disable"; the block* and denyInsteadOfPrompting switches not true
+or false. Other keys (hooks, env, enabledPlugins, ...) are Claude Code's to judge: kept as they are.
+
+Claude Code (2.1.333, measured) reloads this file while the session runs: a rule added or removed takes effect at the
+next tool call, within seconds, no restart.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import time
+
+MAX_TEXT = 128 * 1024
+BACKUPS = 20
+BACKUP_NAME = re.compile(r"\d{8}T\d{6}-[0-9a-f]{12}\.json")
+HASH = re.compile(r"[0-9a-f]{64}")
+LISTS = ("allow", "ask", "deny")
+MODES = ("acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan", "manual")  # manual: default's alias
+SWITCHES = ("blockReadsOutsideWorkingDirectories", "blockWritesOutsideWorkingDirectories", "denyInsteadOfPrompting")
+# Claude Code's own grammar of a permission rule, ported from its validator (2.1.333): Tool, or Tool(content), the
+# content ending at the last unescaped ")" which ends the rule. Only the errors (the rule is skipped); its warnings
+# (a rule that never matches, or matches more than it seems) are the page's (app.js, ruleCheck).
+FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "NotebookRead", "NotebookEdit", "Cd")
+
+
+def _escaped(s, i):
+    n = 0
+    while i - 1 - n >= 0 and s[i - 1 - n] == "\\":
+        n += 1
+    return n % 2 == 1
+
+
+def _unescaped(s, c, last=False):
+    for i in (range(len(s) - 1, -1, -1) if last else range(len(s))):
+        if s[i] == c and not _escaped(s, i):
+            return i
+    return -1
+
+
+def _parse(rule):
+    """("bare",), ("malformed",) or ("call", tool, raw content)."""
+    if "(" not in rule and ")" not in rule:
+        return ("bare",)
+    t, n = _unescaped(rule, "("), _unescaped(rule, ")", last=True)
+    if t == -1 and n == -1:
+        return ("bare",)
+    if t == -1 or n <= t or n != len(rule) - 1 or re.search(r"[()]", rule[:t]):
+        return ("malformed",)
+    return ("call", rule[:t], rule[t + 1:n])
+
+
+def _count(s, c):
+    return sum(1 for i, x in enumerate(s) if x == c and not _escaped(s, i))
+
+
+def rule_error(rule, kind):
+    """Why Claude Code would skip this rule of list `kind` (allow, ask, deny), or None."""
+    if not isinstance(rule, str) or not rule.strip():
+        return "empty rule"
+    p = _parse(rule)
+    if p[0] == "malformed":
+        return 'malformed: Tool or Tool(content), ending at its closing ")"'
+    if p[0] == "call" and p[2] == "":
+        return "empty parentheses" if p[1] else "empty parentheses with no tool name"
+    if p[0] != "call" or not p[1]:
+        tool, content = rule, None
+    elif p[2] == "*":
+        tool, content = p[1], None
+    else:
+        tool, content = p[1], p[2].replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+    mcp = None
+    if tool.startswith("mcp__"):
+        n = tool.find("__", 5)
+        mcp = (tool[5:] or None) if n == -1 else None if n == 5 else tool[5:n]
+    if mcp:
+        if p[0] == "call":
+            return "MCP rules take no pattern in parentheses: mcp__server, mcp__server__tool or mcp__server__*"
+        if kind == "allow" and "*" in tool and "*" in mcp:
+            return "a wildcard in the server name is not allowed in allow rules"
+        return None
+    if not tool:
+        return "empty tool name"
+    if kind == "allow" and "*" in tool:
+        return "a wildcard in the tool name is not allowed in allow rules (only after mcp__<server>__)"
+    if "_" not in tool and tool[0] != tool[0].upper():
+        return "tool names start with an uppercase letter"
+    if p[0] == "call" and re.search(r"(?:^|[^\\])\\[()]", p[2]) and _count(p[2], "(") != _count(p[2], ")"):
+        return 'ambiguous "\\(" or "\\)" beside an unescaped parenthesis'
+    if content is not None:
+        if tool == "WebSearch" and ("*" in content or "?" in content):
+            return "WebSearch takes no wildcards"
+        if tool == "WebFetch":
+            if "://" in content or content.startswith("http"):
+                return "WebFetch takes domain:<host>, not a URL"
+            if not content.startswith("domain:"):
+                return 'WebFetch takes "domain:<host>"'
+        if tool == "Bash" and content == ":*":
+            return "empty prefix before :*"
+        if tool in FILE_TOOLS and ":*" in content:
+            return '":*" is only for Bash prefixes: use * and ** for paths'
+    return None
+
+
+def problems(text):
+    """What is wrong with a settings text, for Claude Code or for this editor; [] when nothing."""
+    if len(text.encode()) > MAX_TEXT:
+        return [f"larger than {MAX_TEXT // 1024} KB"]
+
+    def pairs(kv):
+        keys = [k for k, _ in kv]
+        dup = sorted({k for k in keys if keys.count(k) > 1})
+        if dup:
+            raise ValueError(f"key given twice: {', '.join(dup)}")
+        return dict(kv)
+
+    def const(name):
+        raise ValueError(f"not JSON: {name}")
+    try:
+        cfg = json.loads(text, object_pairs_hook=pairs, parse_constant=const)
+    except ValueError as e:
+        return [str(e)]
+    if not isinstance(cfg, dict):
+        return ["not a JSON object"]
+    perm = cfg.get("permissions")
+    if perm is None:
+        return []
+    if not isinstance(perm, dict):
+        return ["permissions: not an object"]
+    out = []
+    for kind in LISTS + ("additionalDirectories",):
+        v = perm.get(kind)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            out.append(f"permissions.{kind}: not a list of strings")
+        elif v is not None and kind in LISTS:
+            out += [f"permissions.{kind}: {json.dumps(r, ensure_ascii=False)}: {e}" for r in v for e in [rule_error(r, kind)] if e]
+    if "defaultMode" in perm and perm["defaultMode"] not in MODES:
+        out.append(f"permissions.defaultMode: one of {', '.join(MODES)}")
+    for k in ("disableBypassPermissionsMode", "disableAutoMode"):
+        if k in perm and perm[k] != "disable":
+            out.append(f'permissions.{k}: only "disable"')
+    for k in SWITCHES:
+        if k in perm and not isinstance(perm[k], bool):
+            out.append(f"permissions.{k}: true or false")
+    return out
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def target(project):
+    """The file, and why it cannot be touched (None when it can): .claude and the file are a real folder and a
+    plain file, never links, so nothing outside the project is ever written."""
+    d = os.path.join(os.path.abspath(project), ".claude")
+    path = os.path.join(d, "settings.local.json")
+    if not os.path.isdir(project) or os.path.islink(d) or os.path.exists(d) and not os.path.isdir(d):
+        return path, "no project folder, or .claude is a link"
+    if os.path.islink(path):
+        return path, "settings.local.json is a link"
+    if os.path.exists(path) and not os.path.isfile(path):
+        return path, "settings.local.json is not a file"
+    return path, None
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def backups(folder):
+    try:
+        names = sorted((n for n in os.listdir(folder) if BACKUP_NAME.fullmatch(n)), reverse=True)
+    except FileNotFoundError:
+        return []
+    out = []
+    for n in names:
+        b = read(os.path.join(folder, n))
+        if b is not None:
+            t = f"{n[:4]}-{n[4:6]}-{n[6:8]}T{n[9:11]}:{n[11:13]}:{n[13:15]}Z"
+            out.append({"name": n, "time": t, "size": len(b), "hash": sha(b)})
+    return out
+
+
+def show(project, data):
+    path, why = target(project)
+    st = None if why else (os.stat(path) if os.path.exists(path) else None)
+    b = read(path) if st else None
+    text = ""
+    if b is not None and len(b) > MAX_TEXT:
+        why = f"larger than {MAX_TEXT // 1024} KB"
+    elif b is not None:
+        try:
+            text = b.decode()
+        except UnicodeDecodeError:
+            why = "not UTF-8"
+    return {"path": path, "exists": b is not None, "hash": sha(b) if b is not None else None, "size": len(b) if b is not None else 0,
+            "mtime_ns": st.st_mtime_ns if st else 0, "text": "" if why else text,
+            "backups": backups(os.path.join(data, "settings")), "problem": why}
+
+
+def write_atomic(path, data, mode):
+    """`data` in place of `path`: a temporary file beside it, synced, renamed over it, the folder synced."""
+    d = os.path.dirname(path)
+    tmp = os.path.join(d, f".{os.path.basename(path)}.voce-{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def summary(old, new):
+    """What changed, counted: per list how many rules came and went, the top-level keys added, removed, changed. Never a
+    rule or a value: they can hold paths, hosts, commands with their arguments."""
+    def cfg(b):
+        try:
+            c = json.loads(b) if b else {}
+            return c if isinstance(c, dict) else {}
+        except ValueError:
+            return {}
+    a, b = cfg(old), cfg(new)
+    out = []
+    pa, pb = a.get("permissions") if isinstance(a.get("permissions"), dict) else {}, b.get("permissions") if isinstance(b.get("permissions"), dict) else {}
+    for k in LISTS + ("additionalDirectories",):
+        x = [r for r in pa.get(k) or [] if isinstance(r, str)]
+        y = [r for r in pb.get(k) or [] if isinstance(r, str)]
+        plus, minus = len([r for r in y if r not in x]), len([r for r in x if r not in y])
+        if plus or minus:
+            out.append(f"{k} +{plus} -{minus}")
+    if pa.get("defaultMode") != pb.get("defaultMode"):
+        out.append("defaultMode changed")
+    keys = [f"+{k}" for k in b if k not in a] + [f"-{k}" for k in a if k not in b] + [f"~{k}" for k in a if k in b and k != "permissions" and a[k] != b[k]]
+    keys += [f"~permissions.{k}" for k in sorted(set(pa) | set(pb)) if k not in LISTS + ("additionalDirectories", "defaultMode") and pa.get(k) != pb.get(k)]
+    if keys:
+        out.append("keys " + " ".join(keys))
+    return ", ".join(out) or "no change in the rules"
+
+
+def apply(project, data, by, req):
+    path, why = target(project)
+    if why:
+        return {"ok": False, "error": why}
+    base = req.get("base")
+    if not (base == "none" or isinstance(base, str) and HASH.fullmatch(base)):
+        return {"ok": False, "error": "base: a hash, or none"}
+    folder = os.path.join(data, "settings")
+    if "restore" in req:
+        name = req["restore"]
+        if not (isinstance(name, str) and BACKUP_NAME.fullmatch(name)) or read(os.path.join(folder, name)) is None:
+            return {"ok": False, "error": "no such backup"}
+        new = read(os.path.join(folder, name))
+        op = f"restore {name}"
+    elif isinstance(req.get("text"), str):
+        new, op = req["text"].encode(), "write"
+    else:
+        return {"ok": False, "error": "text or restore"}
+    try:
+        text = new.decode()
+    except UnicodeDecodeError:
+        return {"ok": False, "error": "invalid", "problems": ["not UTF-8"]}
+    bad = problems(text)
+    if bad:
+        return {"ok": False, "error": "invalid", "problems": bad[:50]}
+    old = read(path)
+    now_hash = sha(old) if old is not None else None
+    if (now_hash or "none") != base:
+        return {"ok": False, "error": "conflict", "hash": now_hash}
+    if old == new:
+        return {"ok": True, "hash": now_hash, "backup": None, "unchanged": True}
+    os.makedirs(folder, exist_ok=True)
+    kept = None
+    if old is not None:
+        kept = f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{now_hash[:12]}.json"
+        write_atomic(os.path.join(folder, kept), old, 0o600)
+        for n in [x["name"] for x in backups(folder)][BACKUPS:]:
+            os.unlink(os.path.join(folder, n))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    mode = os.stat(path).st_mode & 0o777 if old is not None else 0o644
+    write_atomic(path, new, mode)
+    h = sha(new)
+    with open(os.path.join(data, "settings.log"), "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} by={by} {op} {(now_hash or 'none')[:12]}→{h[:12]}"
+                f" backup={kept or '-'}: {summary(old, new)}\n")
+    return {"ok": True, "hash": h, "backup": kept, "unchanged": False}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("op", choices=("show", "apply", "check"))
+    ap.add_argument("--dir", help="the session's project folder")
+    ap.add_argument("--data", help="the agent's voce data folder (backups, log)")
+    ap.add_argument("--by", default="?", help="who asked (the page's person)")
+    a = ap.parse_args()
+    if a.op == "check":
+        out = problems(sys.stdin.read())
+        print("\n".join(out)) if out else None
+        sys.exit(1 if out else 0)
+    if not a.dir or not a.data:
+        sys.exit("voce-settings: --dir and --data")
+    if a.op == "show":
+        print(json.dumps(show(a.dir, a.data), ensure_ascii=False))
+        return
+    try:
+        req = json.loads(sys.stdin.read())
+        res = apply(a.dir, a.data, re.sub(r"[^\w.-]", "_", a.by)[:32], req) if isinstance(req, dict) else {"ok": False, "error": "bad request"}
+    except ValueError:
+        res = {"ok": False, "error": "bad request"}
+    except OSError as e:
+        res = {"ok": False, "error": f"write failed: {e.strerror or e}"}
+    print(json.dumps(res, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

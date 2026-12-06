@@ -26,6 +26,9 @@
     voce-say --state < json          the watcher: the session's state (context, model, busy, subagents, the
                                      models it may be switched to) → the page
     voce-say --model-done < json     the watcher: {name, result, line}, how a switch of model went → the page
+    voce-say --settings < json       the watcher: the session's .claude/settings.local.json as bin/voce-settings shows
+                                     it → the server, for the page of an admin only
+    voce-say --settings-done < json  the watcher: {req, ok, ...}, how a write the page asked for went → the admins' pages
     --agent <id>                     the agent (session) whose page this is: default $VOCE_AGENT, else
                                      claude
 
@@ -143,6 +146,8 @@ def main():
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
     ap.add_argument("--state", action="store_true", help="the session's state, JSON on stdin")
     ap.add_argument("--model-done", action="store_true", help="how a switch of model went, JSON on stdin")
+    ap.add_argument("--settings", action="store_true", help="the session's settings.local.json, JSON on stdin")
+    ap.add_argument("--settings-done", action="store_true", help="how a settings write went, JSON on stdin")
     a = ap.parse_args()
     env = load_env(a.env)
     env["agent"] = a.agent
@@ -180,9 +185,11 @@ def main():
 
     # a file's caption may be empty: run from a terminal, there is none to wait for
     text = "" if a.file and sys.stdin.isatty() else sys.stdin.read().strip()
-    if a.state or a.model_done:
-        r = call(env, "POST", "state" if a.state else "model-done", json.loads(text))
-        print(f"{'state' if a.state else 'model-done'} pages={r['pages']}")
+    posts = {"state": a.state, "model-done": a.model_done, "settings-file": a.settings, "settings-done": a.settings_done}
+    what = next((k for k, on in posts.items() if on), None)
+    if what:
+        r = call(env, "POST", what, json.loads(text))
+        print(f"{what} pages={r['pages']}")
         return
     if a.heard:
         r = call(env, "POST", "heard", {"id": a.heard, "text": text})

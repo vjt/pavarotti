@@ -39,6 +39,13 @@
 #   {model:"<name>", time}           the page's choice of model: `/model <name>` typed into the session's tmux
 #                                    pane (model_switch), <name> one of the agent's `models` in agents.json
 #                                    (voce-agent models); the outcome goes to the page, never to stdout.
+#   {settings: {base, text|restore}, req, from, role, time}   an admin's page edits the session's
+#                                    .claude/settings.local.json ($WATCHD_DIR's): bin/voce-settings apply writes it (only
+#                                    that file, checked, only if still the version the page loaded, the old one kept),
+#                                    and the outcome goes to the page (voce-say --settings-done), never to stdout. Not
+#                                    from an admin, or older than 2 min: dropped.
+# The session's .claude/settings.local.json, as bin/voce-settings shows it, goes to the server (voce-say --settings) when
+# it changes on disk, checked every SETTINGS_EVERY s, and once a minute anyway (settings_loop): an admin's page shows it.
 # The session's state, every 3 s, posted with `voce-say --state` when it changes:
 # - from its transcript (the newest *.jsonl in VOCE_TRANSCRIPTS, default the Claude Code project dir of
 #   $WATCHD_DIR), only the end of the file read: context fill = input + cache read + cache creation tokens of
@@ -82,6 +89,7 @@ elif [[ -n ${WATCHD_DIR:-} ]]; then PROJ="$HOME/.claude/projects/$(sed 's/[^A-Za
 else PROJ=; fi
 WSTATE=${WATCHD_STATE:-}  # claude-watchd's state file of this session: its watches and its schedule
 LAST_CLEAR=0
+SETTINGS_EVERY=1
 LAST_MODEL=0
 MODEL_EVERY=10
 MODEL_RE='^[A-Za-z0-9][]A-Za-z0-9._[-]{0,55}$'  # claude-tgbot's MODEL_NAME: it is typed into a terminal
@@ -436,6 +444,44 @@ state_loop() {
   done
 }
 
+# The settings file to the server, as it is now (bin/voce-settings show: content, hash, backups); quiet.
+settings_post() {
+  "$PAV/bin/voce-settings" show --dir "$SESSION_DIR" --data "$DATA" 2>/dev/null | "${SAY[@]}" --settings >/dev/null 2>&1
+}
+
+# Posted when the file, or the folder of its kept versions, changed (inode, mtime, size), and once a minute: a restarted
+# server knows nothing.
+settings_loop() {
+  local key last="" at=0
+  while [[ -d /proc/$WATCHER ]]; do
+    key=$(stat -c '%i %.9Y %s' "$SESSION_DIR/.claude/settings.local.json" "$DATA/settings" 2>/dev/null)
+    if [[ $key != "$last" ]] || (( EPOCHSECONDS - at >= 60 )); then
+      settings_post && { last=$key; at=$EPOCHSECONDS; }
+    fi
+    sleep "$SETTINGS_EVERY"
+  done
+}
+
+# An admin's page edits the settings file: bin/voce-settings apply, its outcome to the page, then the file as it is now.
+settings_msg() {
+  local f=$1 req fresh role by r
+  req=$(jq -r '.req // ""' "$f" 2>/dev/null)
+  fresh=$(jq -r '(.time | fromdateiso8601) > (now - 120)' "$f" 2>/dev/null)
+  role=$(jq -r '.role // ""' "$f" 2>/dev/null)
+  by=$(jq -r '.from // "?"' "$f" 2>/dev/null)
+  if [[ ! $req =~ ^[0-9a-f]{8}$ ]]; then rm -f -- "$f"; log "settings: no request id, dropped"; return; fi
+  if [[ $fresh != true ]]; then r='{"ok":false,"error":"the request is older than 2 minutes"}'
+  elif [[ $role != admin ]]; then r='{"ok":false,"error":"admins only"}'
+  elif [[ -z $SESSION_DIR ]]; then r='{"ok":false,"error":"the watcher does not know the session'\''s folder (WATCHD_DIR)"}'
+  else r=$(jq -c '.settings' "$f" | "$PAV/bin/voce-settings" apply --dir "$SESSION_DIR" --data "$DATA" --by "$by" 2>/dev/null)
+  fi
+  rm -f -- "$f"
+  [[ -n $r ]] || r='{"ok":false,"error":"voce-settings failed"}'
+  log "settings: $req $(jq -r 'if .ok then "ok \(.hash[:12] // "-")\(if .unchanged then " unchanged" else "" end)" else "refused: \(.error)" end' <<<"$r" 2>/dev/null) by=$by"
+  jq -c --arg req "$req" '. + {req: $req}' <<<"$r" | "${SAY[@]}" --settings-done >/dev/null 2>&1 || log "settings: the page was not told"
+  [[ -n $SESSION_DIR ]] && settings_post
+}
+
 model() {
   local f=$1 name fresh
   name=$(jq -r '.model' "$f" 2>/dev/null)
@@ -503,12 +549,14 @@ emit() {
   name=${f##*/}
   [[ $name == *.json && $name != .* && -f $f ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
+                 elif (.settings | type) == "object" then "settings"
                  elif .audio == true then "audio" elif (.image | type) == "string" then "image"
                  elif (.file | type) == "string" then "file" else "text" end' "$f" 2>/dev/null)
   case $kind in
     wake) wake "$f" ;;
     clear) clear_session "$f" ;;
     model) model "$f" ;;
+    settings) settings_msg "$f" ;;
     audio) audio_msg "$f" ;;
     image|file) kept_msg "$f" "$kind" ;;
     text) text_msg "$f" ;;
@@ -517,15 +565,19 @@ emit() {
 }
 
 WATCHER=$$
-STATE_PID= INW_CHILD=
+STATE_PID= SETTINGS_PID= INW_CHILD=
 # Children die with the watcher: an orphaned inotifywait lingers until the next inbox event.
-trap 'kill $STATE_PID $INW_CHILD 2>/dev/null' EXIT
+trap 'kill $STATE_PID $SETTINGS_PID $INW_CHILD 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
 if [[ -n $PROJ && -d $PROJ ]]; then
   state_loop </dev/null >/dev/null 2>&1 &
   STATE_PID=$!
 else
   log "state: no transcript dir (WATCHD_DIR or VOCE_TRANSCRIPTS), no context bar"
+fi
+if [[ -n $SESSION_DIR ]]; then
+  settings_loop </dev/null >/dev/null 2>&1 &
+  SETTINGS_PID=$!
 fi
 
 # The watch first, then the files already there: one arriving in between is seen twice, and the
