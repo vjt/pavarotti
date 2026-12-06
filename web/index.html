@@ -20,24 +20,26 @@
      the log cannot pull the whole page, header included, under the status bar. The status bar is
      translucent over the page: the body's top padding is the room it takes. iOS reads the style when the
      app is added to the Home screen. */
-  html { position: fixed; inset: 0; overflow: hidden; overscroll-behavior: none; }
+  /* The app is the part of the screen the keyboard leaves: app.js (fit) puts it on the visual viewport at every
+     change of it, whoever focused the box. Without a visual viewport, the whole layout viewport. */
+  html { position: fixed; left: 0; right: 0; top: var(--app-top, 0px); height: var(--app-h, 100%);
+         overflow: hidden; overscroll-behavior: none; }
   /* With the keyboard up iOS still pans the whole app under a drag: app.js stops every drag that is not the
      log's or the box's own scrolling (touchmove). */
-  html, body { height: 100%; margin: 0; }
-  body { overflow: hidden; overscroll-behavior: none; }
+  html, body { margin: 0; }
+  body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body {
     background: var(--bg); color: var(--fg); font: 17px/1.4 system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; max-width: 42rem; margin: 0 auto;
-    /* the status bar's room plus a margin on top; the home indicator's room already is one below */
-    padding: calc(env(safe-area-inset-top) + .5rem) 0 max(.5rem, calc(env(safe-area-inset-bottom) - .5rem));
+    /* the status bar's room plus a margin on top; the home indicator's room already is one below. That inset is
+       measured from the bottom of the screen: --kbd is the screen under the app (the keyboard, from app.js), and
+       only what is left of the inset above it is the app's */
+    padding: calc(env(safe-area-inset-top) + .5rem) 0 max(.5rem, calc(env(safe-area-inset-bottom) - var(--kbd, 0px) - .5rem));
   }
   /* An installed app on recent iOS gets a blur along the top edge of the screen, drawn by the system over the
      page whatever it shows: it fades out about 100 CSS px down, 38 under a 62 px status bar, and the header
      text sat in it. The header starts under it, where cicchetto's header sits (a Safari tab has no band). */
   @media (display-mode: standalone) { body { padding-top: calc(env(safe-area-inset-top) + 2rem); } }
-  /* with the keyboard up iOS keeps the home indicator's inset, measured on the device, not over the
-     keyboard: there it is only an empty strip between the box and the keyboard */
-  body:has(#text:focus) { padding-bottom: .5rem; }
   /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps its room on a 375 px phone next to ⚠, the
      bars and the two buttons */
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }

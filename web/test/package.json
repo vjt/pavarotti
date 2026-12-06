@@ -1,0 +1,7 @@
+{
+  "name": "jt",
+  "private": true,
+  "dependencies": {
+    "jsdom": "24"
+  }
+}

@@ -1726,9 +1726,45 @@ viewer.addEventListener("touchend", (ev) => {
   else if (dy > 80 && dy > 1.5 * Math.abs(dx)) viewer.close();
 });
 
+// ---- the keyboard. iOS lays the page out on the whole screen whatever its keyboard covers (it ignores
+// interactive-widget=resizes-content): only the visual viewport shrinks. A tap on the box got it shown because iOS
+// then pans the visual viewport over the page to it; a focus() from the page («rispondi», the swipe) left it under the
+// keyboard. So the app (<html>, fixed) is put on the visual viewport at every change of it, whoever focused what: the
+// box sits on the keyboard, the header at the top, and the log, shorter, stays at its end. This is the one place that
+// follows the keyboard. A pinch magnifies the page and leaves it the same room: the height is the visual viewport's
+// times its scale, the top where that room starts. --kbd, the screen under the app, takes the home indicator's inset
+// off the bottom over the keyboard. Whole pixels, so a pinch's float noise never lays the page out again.
+const vv = window.visualViewport;
+let fitted = "";
+function fit() {
+  const h = Math.round(vv.height * vv.scale), top = Math.max(0, Math.round(vv.offsetTop + vv.height - h));
+  const kbd = Math.max(0, document.documentElement.clientHeight - h);  // the root's: the layout viewport
+  if (`${top} ${h} ${kbd}` === fitted) return;
+  fitted = `${top} ${h} ${kbd}`;
+  const s = document.documentElement.style;
+  s.setProperty("--app-top", `${top}px`);
+  s.setProperty("--app-h", `${h}px`);
+  s.setProperty("--kbd", `${kbd}px`);
+  kbdTrace("fit");
+}
+// for the phone's trace: the layout viewport (innerHeight, the root's height), the visual one, and the box's bottom
+// against the visual viewport's bottom (box <= vvb: the box is over the keyboard)
+function kbdTrace(why) {
+  const n = (x) => (Math.round(x * 10) / 10).toString();
+  const v = vv ? `vvh=${n(vv.height)} off=${n(vv.offsetTop)} scale=${n(vv.scale)} vvb=${n(vv.offsetTop + vv.height)}` : "vv=-";
+  trace(`kbd ${why} ih=${innerHeight} ch=${document.documentElement.clientHeight} ${v} box=${n($("type").getBoundingClientRect().bottom)}`);
+}
+if (vv) {
+  vv.addEventListener("resize", fit);
+  vv.addEventListener("scroll", fit);
+  fit();
+}
+document.addEventListener("focusin", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusin"); });
+
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
-// page). Only the log scrolls, and the box once its lines overflow: a drag anywhere else is no scroll, and
-// neither is one that pushes either of them past its end, which iOS would hand on to the app.
+// page; fit() would bring the app back, a step behind the finger). Only the log scrolls, and the box once its
+// lines overflow: a drag anywhere else is no scroll, and neither is one that pushes either of them past its end,
+// which iOS would hand on to the app.
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
