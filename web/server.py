@@ -76,6 +76,18 @@ Under /a/<id>/:
                                  pages, event `settings` {hash, exists, mtime_ns} (no content: the page asks for it)
     POST api/settings-done  {req, ok, error?, problems?, hash?, backup?, unchanged?}   reply side: how a write went →
                                  the admins' pages, event `settings-done`
+    POST api/perms  {pending, done}   reply side (the watcher, bin/voce-perm list): the session's permission requests a
+                                 claude-tgbot hook waits on, and how the last ones ended → the admins' pages, event
+                                 `perms` {pending} when it changes, `perm-done` {id, tool, choice, by, where, rules} for
+                                 one that was pending here and ended (on Telegram, in the pane, here, or nobody); a new
+                                 one is pushed to its admins (none with a page open; the bell), tag perm-<id>, and the
+                                 notification replaced when it ends. The count is in `peer` and api/history's `agents`
+                                 (`perms`), for an admin's page only
+    GET  api/perms               an admin's page only: {pending, done}
+    POST api/perm  {id, choice: y|a|n, rules?}   an admin's page answers a pending request (rules: the «always» rules,
+                                 edited) → a {perm: {id, choice, rules}, req} file in the inbox: the watcher writes the
+                                 hook's answer (bin/voce-perm answer, on the host) → 202 {req}; 409 when it is not pending
+    POST api/perm-answer  {req, ok, error?}   reply side: how writing that answer went → the admins' pages
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
                                  kept in push.json with its owner, the person of the request. A reply is
@@ -232,6 +244,11 @@ BACKUP_NAME = re.compile(r"\d{8}T\d{6}-[0-9a-f]{12}\.json")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 REQ_ID = re.compile(r"[0-9a-f]{8}")
 SETTINGS_DONE = 20  # outcomes kept, for a page that missed their event
+# The session's permission requests (claude-tgbot's perm/): an admin's page only
+PERM_ID = re.compile(r"[0-9a-f]{16}")
+PERM_CHOICES = ("y", "a", "n")
+PERM_KEEP = 50  # requests remembered after they ended (to say how), and outcomes kept for a page
+MAX_PERMS_BODY = 256 * 1024
 
 
 def now():
@@ -383,6 +400,25 @@ def settings_done_ok(r):
         return False
 
 
+def perms_ok(m):
+    """The requests as the watcher posts them (bin/voce-perm list), checked."""
+    def text(x, n, empty=True):
+        return isinstance(x, str) and (empty or x) and len(x) <= n
+
+    def rules(x):
+        return isinstance(x, list) and len(x) <= 10 and all(text(r, 1000, False) for r in x)
+    try:
+        return (isinstance(m["pending"], list) and len(m["pending"]) <= 20 and isinstance(m["done"], list) and len(m["done"]) <= 30
+                and all(PERM_ID.fullmatch(p["id"]) and text(p["tool"], 100) and text(p["agent"], 100) and text(p["what"], 1500)
+                        and text(p["desc"], 300) and rules(p["rules"]) and p["kind"] in ("dialog", "gate")
+                        and type(p["at"]) is int and type(p["until"]) is int for p in m["pending"])
+                and all(PERM_ID.fullmatch(d["id"]) and d["choice"] in (*PERM_CHOICES, None) and (d["by"] is None or text(d["by"], 64))
+                        and text(d["where"], 32) and (d["rules"] is None or rules(d["rules"])) and type(d["at"]) is int
+                        for d in m["done"]))
+    except (KeyError, TypeError):
+        return False
+
+
 def state_ok(st):
     """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
     used, window, model, busy."""
@@ -468,6 +504,13 @@ class Hub:
         self.settings = None
         self.settings_done = []
         self.admins = set()
+        # its permission requests (claude-tgbot's perm/), from the watcher: pending now (None before it posted), the ones
+        # seen pending (id → the request: to say how one ended), how they ended (for a page), the ones pushed
+        self.perms = None
+        self.perm_seen = {}
+        self.perm_done = []
+        self.perm_pushed = set()
+        self.admin_peeks = set()  # the peeks of admins' pages: they get `perms` in `peer`
         self.push_file = os.path.join(data, "push.json")
         self.subs = json.loads(read_file(self.push_file) or b"[]")
         try:
@@ -507,6 +550,45 @@ class Hub:
             self._broadcast("settings-done", r, admins=True)
             return len(self.admins)
 
+    def set_perms(self, m):
+        """The requests as they are now. Returns (the new ones, the ones that ended with their outcome) for the pushes.
+        One that left the pending list without an outcome yet is told when the outcome comes (a later post)."""
+        with self.lock:
+            before = {p["id"] for p in self.perms or []}
+            now = {p["id"]: p for p in m["pending"]}
+            new = [p for i, p in now.items() if i not in before and i not in self.perm_seen]
+            self.perm_seen.update(now)
+            ended = []
+            for d in m["done"]:
+                if d["id"] in self.perm_seen and d["id"] not in now:
+                    p = self.perm_seen.pop(d["id"])
+                    ended.append({**d, "tool": p["tool"]})
+            while len(self.perm_seen) > PERM_KEEP + len(now):  # forgotten, oldest first: never ended where it was seen
+                self.perm_seen.pop(next(i for i in self.perm_seen if i not in now))
+            changed = self.perms is None or [p["id"] for p in self.perms] != list(now)
+            self.perms = m["pending"]
+            if changed:
+                self._broadcast("perms", {"pending": self.perms}, admins=True)
+                self._tell_peeks()
+            for e in ended:
+                self.perm_done = (self.perm_done + [e])[-PERM_KEEP:]
+                self._broadcast("perm-done", e, admins=True)
+            return new, ended
+
+    def perm_ask(self, sender, body):
+        """An answer from an admin's page, for the watcher: {perm: {id, choice, rules?}, req, from, role, time}."""
+        req = secrets.token_hex(4)
+        with self.lock:
+            write_atomic(self._name(f"{req}-perm.json"),
+                         json.dumps({"perm": body, "req": req, "from": sender["from"], "role": sender["role"], "time": now()},
+                                    ensure_ascii=False))
+        return req
+
+    def perm_answered(self, r):
+        with self.lock:
+            self._broadcast("perm-answer", r, admins=True)
+            return len(self.admins)
+
     def settings_ask(self, sender, body):
         """A write of the settings file, for the watcher: {settings: {base, text|restore}, req, from, role, time}."""
         req = secrets.token_hex(4)
@@ -525,21 +607,29 @@ class Hub:
                 "subs": sum(not s.get("wait") for s in subs), "wait": sum(bool(s.get("wait") and s.get("bg")) for s in subs),
                 "last": self.last}
 
+    def _peer_for(self, q, p):
+        """`peer` for one peeking stream: an admin's also gets how many permission requests wait."""
+        return {**p, "perms": len(self.perms or [])} if q in self.admin_peeks else p
+
     def _tell_peeks(self, reply=False):
         p = self.peer()
-        if reply or p != self.told:  # the watcher posts its state every minute: told only when it changes
-            self.told = p
+        told = (p, len(self.perms or []))
+        if reply or told != self.told:  # the watcher posts its state every minute: told only when it changes
+            self.told = told
             for q in self.peeks:
-                q.put(f"event: peer\ndata: {json.dumps(p)}\n\n".encode())
+                q.put(f"event: peer\ndata: {json.dumps(self._peer_for(q, p))}\n\n".encode())
 
-    def peek(self, q):
+    def peek(self, q, admin=False):
         with self.lock:
             self.peeks.add(q)
-            q.put(f"event: peer\ndata: {json.dumps(self.peer())}\n\n".encode())
+            if admin:
+                self.admin_peeks.add(q)
+            q.put(f"event: peer\ndata: {json.dumps(self._peer_for(q, self.peer()))}\n\n".encode())
 
     def unpeek(self, q):
         with self.lock:
             self.peeks.discard(q)
+            self.admin_peeks.discard(q)
 
     def _save(self):
         self.history = self.history[-self.keep:]
@@ -702,6 +792,8 @@ class Hub:
                 self.admins.add(q)
                 if self.settings:
                     q.put(f"event: settings\ndata: {json.dumps(self.settings_meta(self.settings))}\n\n".encode())
+                if self.perms is not None:
+                    q.put(f"event: perms\ndata: {json.dumps({'pending': self.perms}, ensure_ascii=False)}\n\n".encode())
             return q
 
     def leave(self, q):
@@ -833,17 +925,18 @@ class Push:
         self.key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
         self.sub = sub
 
-    def send(self, hub, title, text, here):
+    def send(self, hub, title, text, here, owners=None, tag=None):
         """A reply of the hub's agent to the devices Hub.push_to says (here: the people with a voce page open). Each
-        device's verdict goes to the log, by its owner (? for none)."""
-        subs = hub.push_to(here)
+        device's verdict goes to the log, by its owner (? for none). owners: only these people's devices (a permission
+        request: the admins); tag: the notification's, which a later push with the same one replaces."""
+        subs = [(s, v) for s, v in hub.push_to(here) if owners is None or s.get("owner") in owners]
         if not subs:
             return
-        log(f"push {hub.id}: " + ", ".join(f"{s.get('owner') or '?'} {v}" for s, v in subs))
+        log(f"push {hub.id}{f' {tag}' if tag else ''}: " + ", ".join(f"{s.get('owner') or '?'} {v}" for s, v in subs))
         go = [s for s, v in subs if v == "send"]
         if go:
             body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…",
-                    "agent": hub.id}  # a tap opens that agent, also in a page whose own agent is another
+                    "agent": hub.id, **({"tag": tag} if tag else {})}  # a tap opens that agent, also in a page whose own agent is another
             threading.Thread(target=self._send, args=(hub, go, json.dumps(body, ensure_ascii=False).encode()),
                              daemon=True).start()
 
@@ -981,6 +1074,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def cookie_ok(self, agent):
         return bool(self.users(agent))
+
+    def admin_names(self, agent):
+        """The names of the people who are admins of this agent: who gets its permission requests pushed."""
+        return {u["name"] for u in self.server.agents.users if agent["id"] in u["agents"] and u["role"] == "admin"}
 
     def admin_ok(self, agent):
         """An admin's page: the user of the page's own cookie (else of voce), as sender() takes it, is an admin."""
@@ -1191,7 +1288,8 @@ class Handler(BaseHTTPRequestHandler):
             hubs = [(a, self.server.agents.hub(a["id"])) for a in self.opens(agent)]  # none for the reply side
             me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
             agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer(),
-                       "notify": h.chose("notify", me["from"])} for a, h in hubs]
+                       "notify": h.chose("notify", me["from"]),
+                       **({"perms": len(h.perms or [])} if me["role"] == "admin" else {})} for a, h in hubs]
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
                                    "state": hub.state, "entries": hub.snapshot(), "agents": agents,
                                    "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
@@ -1201,6 +1299,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self.admin_ok(agent):
                 return self.fail(403, "admins only")
             return self.send(200, {"settings": hub.settings, "done": hub.settings_done})
+        if rest == "api/perms":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            return self.send(200, {"pending": hub.perms, "done": hub.perm_done})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -1333,6 +1437,25 @@ class Handler(BaseHTTPRequestHandler):
             req = hub.settings_ask(self.sender(agent), ask)
             log(f"{self.client_address[0]} {agent['id']} settings {'restore' if 'restore' in ask else 'write'} asked {req} by {self.sender(agent)['from']}")
             return self.send(202, {"req": req})
+        if path == "api/perm":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            obj, err = self.body()
+            if obj is None:
+                return self.fail(400, err)
+            pid, choice, rules = obj.get("id"), obj.get("choice"), obj.get("rules")
+            if choice not in PERM_CHOICES:
+                return self.fail(400, "choice: y, a or n")
+            if rules is not None and not (choice == "a" and isinstance(rules, list) and 0 < len(rules) <= 10
+                                          and all(isinstance(r, str) and r.strip() and len(r) <= 1000 and "\n" not in r for r in rules)):
+                return self.fail(400, "rules: only with a, 1 to 10 rules of one line")
+            if not (isinstance(pid, str) and PERM_ID.fullmatch(pid) and any(p["id"] == pid for p in hub.perms or [])):
+                return self.fail(409, "not pending: decided elsewhere, or expired")
+            req = hub.perm_ask(self.sender(agent), {"id": pid, "choice": choice, **({"rules": rules} if rules else {})})
+            log(f"{self.client_address[0]} {agent['id']} perm {pid} {choice}{' edited' if rules else ''} asked {req} by {self.sender(agent)['from']}")
+            return self.send(202, {"req": req})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -1346,7 +1469,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(204)
         m = VOICE_PATH.fullmatch(path)
         if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done", "api/settings-file",
-                              "api/settings-done")):
+                              "api/settings-done", "api/perms", "api/perm-answer")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -1379,7 +1502,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, err or "path, exists, hash, size, mtime_ns, text, backups, problem")
             pages = hub.set_settings({k: obj.get(k) for k in ("path", "exists", "hash", "size", "mtime_ns", "text", "backups", "problem")})
             return self.send(200, {"pages": pages if pages is not None else len(hub.admins), "stale": pages is None})
+        if path == "api/perms":
+            obj, err = self.body(MAX_PERMS_BODY)
+            if not (obj and perms_ok(obj)):
+                return self.fail(400, err or "pending, done")
+            new, ended = hub.set_perms({"pending": obj["pending"], "done": obj["done"]})
+            if self.server.push:
+                owners, here = self.admin_names(agent), self.server.agents.here()
+                for p in new:
+                    what = " ".join(p["what"].split())
+                    self.server.push.send(hub, agent["title"], f"🔐 {p['tool']}: {what}" if what else f"🔐 {p['tool']}", here, owners,
+                                          f"perm-{p['id']}")
+                    hub.perm_pushed.add(p["id"])
+                for e in ended:  # its notification, if one was pushed, says how it ended (the same tag replaces it)
+                    if e["id"] in hub.perm_pushed:
+                        hub.perm_pushed.discard(e["id"])
+                        who = ", ".join(x for x in (e.get("by"), e["where"]) if x)
+                        verdict = {"y": "sì", "a": "sempre", "n": "no"}.get(e["choice"], "nessuna risposta" if e["where"] == "timeout"
+                                                                                       else "deciso nel pane")
+                        self.server.push.send(hub, agent["title"], f"🔐 {e['tool']}: {verdict}{f' ({who})' if who else ''}", here,
+                                              owners, f"perm-{e['id']}")
+            for e in ended:
+                log(f"{self.client_address[0]} {agent['id']} perm {e['id']} ended: {e['choice'] or '-'} {e['where']}")
+            return self.send(200, {"pages": len(hub.admins), "new": len(new), "ended": len(ended)})
         obj, err = self.body()
+        if path == "api/perm-answer":
+            if not (obj and isinstance(obj.get("req"), str) and REQ_ID.fullmatch(obj["req"]) and type(obj.get("ok")) is bool
+                    and (obj.get("error") is None or isinstance(obj["error"], str) and len(obj["error"]) <= 300)):
+                return self.fail(400, err or "req, ok, error")
+            res = {k: obj[k] for k in ("req", "ok", "error") if obj.get(k) is not None}
+            log(f"{self.client_address[0]} {agent['id']} perm answer {res['req']} {'ok' if res['ok'] else 'refused'}")
+            return self.send(200, {"pages": hub.perm_answered(res)})
         if path == "api/settings-done":
             if not (obj and settings_done_ok(obj)):
                 return self.fail(400, err or "req, ok, error, problems, hash, backup, unchanged")
@@ -1463,8 +1616,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(503, "too many pages")
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
         others = [self.server.agents.hub(a["id"]) for a in self.opens(agent) if a["id"] != agent["id"]]
-        for h in others:
-            h.peek(q)
+        admin = self.admin_ok(agent)
+        for h in others:  # an admin of this agent: of the others, peeks with the permission count where it is an admin too
+            h.peek(q, admin and any(u["role"] == "admin" and h.id in u["agents"] for u in self.users(agent)))
         hub.mark("wake", WAKE_EVERY)
         self.close_connection = True
         t0 = time.monotonic()
