@@ -1,0 +1,15 @@
+[
+  ["Bash", "allow", "ok"], ["Bash(git status:*)", "allow", "ok"], ["Bash(git log *)", "allow", "ok"], ["Bash(*)", "allow", "ok"],
+  ["Read(//srv/**)", "allow", "ok"], ["Edit(~/x/**)", "allow", "ok"], ["WebFetch(domain:example.org)", "allow", "ok"],
+  ["WebFetch(domain:*.example.org)", "allow", "ok"], ["WebSearch", "allow", "ok"], ["mcp__srv", "allow", "ok"],
+  ["mcp__srv__tool", "allow", "ok"], ["mcp__srv__*", "allow", "ok"], ["Agent(Explore)", "allow", "ok"], ["Skill(x)", "allow", "ok"],
+  ["Foo Bar", "allow", "ok"], ["Bash(a\\(b)", "allow", "ok"], ["Bash(python3 -c 'print(6*7)')", "allow", "ok"], ["Ba*sh", "deny", "ok"],
+  ["mcp__*", "deny", "ok"], ["Bash(git * status)", "allow", "warning"], ["Bash(X=a* cmd)", "allow", "warning"],
+  ["Bash(npm:* run)", "allow", "warning"], ["Bash(np*m:*)", "deny", "warning"], ["Write(src/**)", "allow", "warning"],
+  ["Glob(src/**)", "allow", "warning"],
+  ["", "allow", "error"], ["   ", "allow", "error"], ["Bash(foo", "allow", "error"], ["Bash)foo(", "allow", "error"], ["Bash()", "allow", "error"],
+  ["()", "allow", "error"], ["bash(ls)", "allow", "error"], ["WebFetch(example.org)", "allow", "error"],
+  ["WebFetch(https://example.org)", "allow", "error"], ["WebSearch(a*)", "allow", "error"], ["Bash(:*)", "allow", "error"],
+  ["Read(a:*)", "allow", "error"], ["mcp__x(y)", "allow", "error"], ["mcp__*", "allow", "error"], ["Ba*sh", "allow", "error"],
+  ["Bash(a\\(b))", "allow", "error"]
+]

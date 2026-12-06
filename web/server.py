@@ -63,6 +63,19 @@ Under /a/<id>/:
     POST api/notify  {on}        page: its person wants the replies of this agent as notifications, or not (kept, per
                                  person and agent, notify.json; on by default); api/history's `agents` carry it
     POST api/trace  {ev}         the page's microphone and playback events, to the log
+    GET  api/settings            an admin's page only (403 for anyone else): the session's .claude/settings.local.json as
+                                 its watcher last posted it {path, exists, hash, size, mtime_ns, text, backups, problem}
+                                 (null before it did), and the outcomes of the latest writes asked for, `done`
+    POST api/settings  {base, text} | {base, restore}   an admin's page: the file is to become `text` (checked here:
+                                 JSON, an object, no key twice, at most MAX_SETTINGS bytes), or the kept version `restore`
+                                 (one of the backups) → a {settings: {base, text|restore}, req} file in the inbox, which the
+                                 watcher writes (bin/voce-settings, on the host: this server never touches the session's
+                                 files) only if the file on disk is still `base` (its hash; "none": no file) → 202 {req};
+                                 409 when the file posted is not `base` already. The outcome comes back by api/settings-done
+    POST api/settings-file  {path, exists, hash, ...}   reply side (the watcher): the file, as it is now → the admins'
+                                 pages, event `settings` {hash, exists, mtime_ns} (no content: the page asks for it)
+    POST api/settings-done  {req, ok, error?, problems?, hash?, backup?, unchanged?}   reply side: how a write went →
+                                 the admins' pages, event `settings-done`
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
                                  kept in push.json with its owner, the person of the request. A reply is
@@ -211,6 +224,14 @@ PUSH_TEXT = 500  # a reply's characters in its notification
 # speaker), the replies pushed (the bell)
 CHOICES = ("speak", "notify")
 QUOTE_TEXT = 140  # a quoted message's characters, in the reply that quotes it
+# The session's .claude/settings.local.json: shown to and edited by an admin's page only. Its bytes at most (bin/voce-settings'
+# MAX_TEXT), and a body that carries it as a JSON string (escapes) and its backups' list
+MAX_SETTINGS = 128 * 1024
+MAX_SETTINGS_BODY = 4 * MAX_SETTINGS
+BACKUP_NAME = re.compile(r"\d{8}T\d{6}-[0-9a-f]{12}\.json")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+REQ_ID = re.compile(r"[0-9a-f]{8}")
+SETTINGS_DONE = 20  # outcomes kept, for a page that missed their event
 
 
 def now():
@@ -312,6 +333,56 @@ def watchd_ok(w):
             and (w.get("more") is None or num(w["more"])) and wire(w) <= MAX_WATCHD)
 
 
+def settings_text_error(text):
+    """Why `text` cannot be a settings file, here (bin/voce-settings checks it again, with the rules): None if it can."""
+    if not isinstance(text, str) or len(text.encode()) > MAX_SETTINGS:
+        return f"text: a string of at most {MAX_SETTINGS // 1024} KB"
+
+    def pairs(kv):
+        keys = [k for k, _ in kv]
+        if len(set(keys)) != len(keys):
+            raise ValueError("a key given twice")
+        return dict(kv)
+
+    def const(name):
+        raise ValueError(f"not JSON: {name}")
+    try:
+        obj = json.loads(text, object_pairs_hook=pairs, parse_constant=const)
+    except ValueError as e:
+        return f"not valid JSON: {e}"
+    return None if isinstance(obj, dict) else "not a JSON object"
+
+
+def settings_ok(m):
+    """The file as the watcher posts it (bin/voce-settings show), checked."""
+    try:
+        return (isinstance(m["path"], str) and len(m["path"]) <= 4096 and type(m["exists"]) is bool
+                and (m["hash"] is None and not m["exists"] or isinstance(m["hash"], str) and HEX64.fullmatch(m["hash"]))
+                and type(m["size"]) is int and m["size"] >= 0 and type(m["mtime_ns"]) is int and m["mtime_ns"] >= 0
+                and isinstance(m["text"], str) and len(m["text"].encode()) <= MAX_SETTINGS
+                and (m.get("problem") is None or isinstance(m["problem"], str) and len(m["problem"]) <= 200)
+                and isinstance(m["backups"], list) and len(m["backups"]) <= 50
+                and all(isinstance(b["name"], str) and BACKUP_NAME.fullmatch(b["name"]) and isinstance(b["time"], str)
+                        and len(b["time"]) <= 32 and type(b["size"]) is int and isinstance(b["hash"], str) and HEX64.fullmatch(b["hash"])
+                        for b in m["backups"]))
+    except (KeyError, TypeError):
+        return False
+
+
+def settings_done_ok(r):
+    """How a write went, as the watcher posts it."""
+    try:
+        return (isinstance(r["req"], str) and REQ_ID.fullmatch(r["req"]) and type(r["ok"]) is bool
+                and (r.get("error") is None or isinstance(r["error"], str) and len(r["error"]) <= 300)
+                and (r.get("problems") is None or isinstance(r["problems"], list) and len(r["problems"]) <= 50
+                     and all(isinstance(x, str) and len(x) <= 500 for x in r["problems"]))
+                and (r.get("hash") is None or isinstance(r["hash"], str) and HEX64.fullmatch(r["hash"]))
+                and (r.get("backup") is None or isinstance(r["backup"], str) and BACKUP_NAME.fullmatch(r["backup"]))
+                and r.get("unchanged") in (True, False, None))
+    except (KeyError, TypeError):
+        return False
+
+
 def state_ok(st):
     """The watcher's state, checked: the page shows it as it comes (as text). An older watcher sends only
     used, window, model, busy."""
@@ -392,6 +463,11 @@ class Hub:
         self.waiting = {}  # inbox path → message id
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
+        # the session's .claude/settings.local.json, as the watcher last posted it, and the outcomes of the latest writes:
+        # for the admins' pages only, the event streams in `admins`
+        self.settings = None
+        self.settings_done = []
+        self.admins = set()
         self.push_file = os.path.join(data, "push.json")
         self.subs = json.loads(read_file(self.push_file) or b"[]")
         try:
@@ -402,10 +478,43 @@ class Hub:
         self.last = next((e["time"] for e in reversed(self.history) if e["who"] == "claude"), None)  # newest reply
         threading.Thread(target=self._watch_inbox, daemon=True).start()
 
-    def _broadcast(self, event, obj):
+    def _broadcast(self, event, obj, admins=False):
+        """An event to the agent's open pages; `admins`: to the pages of its admins only."""
         data = f"event: {event}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
-        for q in self.pages:
+        for q in self.admins if admins else self.pages:
             q.put(data)
+
+    @staticmethod
+    def settings_meta(m):
+        return {"hash": m["hash"], "exists": m["exists"], "mtime_ns": m["mtime_ns"], "problem": m.get("problem")}
+
+    def set_settings(self, m):
+        """The file as it is now, from the watcher; one older than the one held (both there: its mtime) is dropped, since
+        the watcher posts it from two places. The admins' pages are told its hash, never its content."""
+        with self.lock:
+            cur = self.settings
+            if cur and cur["exists"] and m["exists"] and m["mtime_ns"] < cur["mtime_ns"]:
+                return None
+            changed = cur is None or self.settings_meta(cur) != self.settings_meta(m) or cur["backups"] != m["backups"]
+            self.settings = m
+            if changed:
+                self._broadcast("settings", self.settings_meta(m), admins=True)
+            return len(self.admins)
+
+    def set_settings_done(self, r):
+        with self.lock:
+            self.settings_done = (self.settings_done + [r])[-SETTINGS_DONE:]
+            self._broadcast("settings-done", r, admins=True)
+            return len(self.admins)
+
+    def settings_ask(self, sender, body):
+        """A write of the settings file, for the watcher: {settings: {base, text|restore}, req, from, role, time}."""
+        req = secrets.token_hex(4)
+        with self.lock:
+            write_atomic(self._name(f"{req}-settings.json"),
+                         json.dumps({"settings": body, "req": req, "from": sender["from"], "role": sender["role"], "time": now()},
+                                    ensure_ascii=False))
+        return req
 
     def peer(self):
         """What a page showing another agent knows of this one: whether it works, the background work it waits on,
@@ -580,7 +689,7 @@ class Hub:
         with self.lock:
             return list(self.history)
 
-    def join(self, name):
+    def join(self, name, admin=False):
         with self.lock:
             if len(self.pages) >= MAX_PAGES:
                 return None
@@ -589,11 +698,16 @@ class Hub:
             self.present[q] = name
             if self.state:
                 q.put(f"event: agent\ndata: {json.dumps(self.state)}\n\n".encode())
+            if admin:
+                self.admins.add(q)
+                if self.settings:
+                    q.put(f"event: settings\ndata: {json.dumps(self.settings_meta(self.settings))}\n\n".encode())
             return q
 
     def leave(self, q):
         with self.lock:
             self.pages.discard(q)
+            self.admins.discard(q)
             self.present.pop(q, None)
 
     def choose(self, kind, name, on):
@@ -868,6 +982,11 @@ class Handler(BaseHTTPRequestHandler):
     def cookie_ok(self, agent):
         return bool(self.users(agent))
 
+    def admin_ok(self, agent):
+        """An admin's page: the user of the page's own cookie (else of voce), as sender() takes it, is an admin."""
+        u = self.users(agent)
+        return bool(u) and u[0]["role"] == "admin"
+
     def sender(self, agent):
         """Who sends this page request: the user of the page's own cookie, else of voce. Never from the request's
         body: a page cannot say it is someone else."""
@@ -902,14 +1021,14 @@ class Handler(BaseHTTPRequestHandler):
         return (self.peer() in self.server.reply_from and auth.startswith("Bearer ")
                 and hmac.compare_digest(auth[7:].encode(), self.server.reply_token.encode()))
 
-    def body(self):
+    def body(self, cap=MAX_BODY):
         if not self.headers.get("Content-Type", "").startswith("application/json"):
             return None, "json only"
         try:
             n = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return None, "length required"
-        if not 0 < n <= MAX_BODY:
+        if not 0 < n <= cap:
             return None, "body too large"
         try:
             obj = json.loads(self.rfile.read(n))
@@ -1076,6 +1195,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
                                    "state": hub.state, "entries": hub.snapshot(), "agents": agents,
                                    "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
+        if rest == "api/settings":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            return self.send(200, {"settings": hub.settings, "done": hub.settings_done})
         if rest == "api/events":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -1178,6 +1303,36 @@ class Handler(BaseHTTPRequestHandler):
             hub.choose(kind, who, on)
             log(f"{self.client_address[0]} {agent['id']} {kind} {who} {int(on)}")
             return self.send(200, {kind: on})
+        if path == "api/settings":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            obj, err = self.body(MAX_SETTINGS_BODY)
+            if obj is None:
+                return self.fail(413 if err == "body too large" else 400, err)
+            base, cur = obj.get("base"), hub.settings
+            if not (base == "none" or isinstance(base, str) and HEX64.fullmatch(base)):
+                return self.fail(400, "base: the file's hash, or none")
+            if "restore" in obj:
+                if not (cur and isinstance(obj["restore"], str) and any(b["name"] == obj["restore"] for b in cur["backups"])):
+                    return self.fail(400, "restore: not one of the backups")
+                ask = {"base": base, "restore": obj["restore"]}
+            else:
+                why = settings_text_error(obj.get("text"))
+                if why:
+                    return self.fail(413 if why.startswith("text:") and isinstance(obj.get("text"), str) else 400, why)
+                ask = {"base": base, "text": obj["text"]}
+            if cur is None:  # no watcher posted it: none that would write it (an older one would hand it to the session)
+                return self.fail(503, "the session's watcher has not sent the file: is voce-watch running, and up to date?")
+            if cur.get("problem"):
+                return self.fail(409, cur["problem"])
+            if base != (cur["hash"] or "none"):
+                self.close_connection = True
+                return self.send(409, {"error": "conflict", "hash": cur["hash"]}, headers=[("Connection", "close")])
+            req = hub.settings_ask(self.sender(agent), ask)
+            log(f"{self.client_address[0]} {agent['id']} settings {'restore' if 'restore' in ask else 'write'} asked {req} by {self.sender(agent)['from']}")
+            return self.send(202, {"req": req})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -1190,7 +1345,8 @@ class Handler(BaseHTTPRequestHandler):
             log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
         m = VOICE_PATH.fullmatch(path)
-        if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done")):
+        if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done", "api/settings-file",
+                              "api/settings-done")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -1217,7 +1373,19 @@ class Handler(BaseHTTPRequestHandler):
             entry, pages = hub.reply(text.strip(), re_, (tmp, file_ext(name, head), file_label(name)))
             self.notify(agent, hub, f"📎 {entry['filename']}\n{entry['text']}".strip())
             return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"], "speak": self.wanted(agent, hub)})
+        if path == "api/settings-file":
+            obj, err = self.body(MAX_SETTINGS_BODY)
+            if not (obj and settings_ok(obj)):
+                return self.fail(400, err or "path, exists, hash, size, mtime_ns, text, backups, problem")
+            pages = hub.set_settings({k: obj.get(k) for k in ("path", "exists", "hash", "size", "mtime_ns", "text", "backups", "problem")})
+            return self.send(200, {"pages": pages if pages is not None else len(hub.admins), "stale": pages is None})
         obj, err = self.body()
+        if path == "api/settings-done":
+            if not (obj and settings_done_ok(obj)):
+                return self.fail(400, err or "req, ok, error, problems, hash, backup, unchanged")
+            res = {k: obj[k] for k in ("req", "ok", "error", "problems", "hash", "backup", "unchanged") if obj.get(k) is not None}
+            log(f"{self.client_address[0]} {agent['id']} settings {res['req']} {'ok' if res['ok'] else res.get('error', 'failed')}")
+            return self.send(200, {"pages": hub.set_settings_done(res)})
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
             if not state_ok(st):
@@ -1290,7 +1458,7 @@ class Handler(BaseHTTPRequestHandler):
                         **({"icons": icons} if icons else {})}, "application/manifest+json")
 
     def events(self, agent, hub):
-        q = hub.join(self.sender(agent)["from"])
+        q = hub.join(self.sender(agent)["from"], admin=self.admin_ok(agent))
         if q is None:
             return self.fail(503, "too many pages")
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
