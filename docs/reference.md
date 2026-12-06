@@ -1,0 +1,196 @@
+# Reference
+
+## `bin/stt` and `bin/tts`
+
+```
+bin/stt note.oga                    # the text on stdout; `-` reads the audio from stdin
+bin/tts reply.ogg < text.txt        # OGG/Opus at 32 kbit/s, the Telegram voice-note format; `-` = stdout
+```
+
+Both print where they ran on stderr: `stt: remote`, `tts: local`, and so on. `stt` converts any input to
+16 kHz mono with ffmpeg inside the container. For the wake below it measures the audio with the host's
+`ffprobe`; without one it says so and transcribes locally. `tts -` always runs locally, because it is the form the
+remote is called with.
+
+## A faster machine, when it is on
+
+With `VOICE_REMOTE` set, `bin/stt` and `bin/tts` first run `$VOICE_REMOTE_DIR/bin/stt -` (or `tts -`) on
+the remote over ssh, with the audio or text on stdin and the result on stdout. `STT_LANG`, `STT_MODEL` and
+`TTS_VOICE` are passed along. They do the job locally when the remote does not take a TCP connection on
+port 22 within 0.2 s (meant for a LAN), or when the remote run fails. The remote result is held until the
+run succeeds, so a failure halfway never leaves half a result behind.
+
+Wake-on-LAN, with `VOICE_WAKE` set:
+
+- `bin/stt` runs it for audio of `VOICE_WAKE_AFTER` seconds or more when the remote is down, then keeps
+  trying the remote for `VOICE_WAKE_WAIT` seconds before transcribing locally.
+- `bin/wake` runs it only if the remote does not answer, and prints `up`, `woken`, `off` (no
+  `VOICE_REMOTE` or `VOICE_WAKE`) or `wake failed`. The output of `VOICE_WAKE` is discarded. A voce page
+  that opens its event stream makes `voce-watch` run `bin/wake` in the background, at most every 10
+  minutes, so the remote is up by the time you speak.
+
+## GPU (Vulkan)
+
+The whisper image is CPU only by default. The build args `WHISPER_GPU=vulkan` and
+`BASE=debian:trixie-slim` add whisper.cpp's Vulkan backend (Mesa RADV at runtime). The base must be trixie
+because bookworm's Vulkan headers are too old. `setup.sh` builds that image when `voice.env` has
+`WHISPER_GPU=vulkan`, and `remote-setup.sh ... vulkan` sets that up on the remote. By hand:
+
+```
+docker build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debian:trixie-slim \
+  -t voice-whisper-vulkan docker-whisper
+```
+
+`bin/stt` then needs `STT_IMAGE=voice-whisper-vulkan` and `STT_DOCKER_ARGS="--device /dev/dri"` in that
+machine's `voice.env`.
+
+## Telegram: `bin/tg-voice` and the skill
+
+```
+bin/tg-voice get <file_id>          # download a voice note over the Bot API and transcribe it
+bin/tg-voice send <chat_id> r.ogg   # send an OGG/Opus as a voice note; prints `sent id=N`
+```
+
+The token comes from `TG_TOKEN_FILE`. With a local Bot API server (`TG_API`, run with `--local`),
+`getFile` answers with a path on that server's disk, and the file is copied from there instead of
+downloaded.
+
+`skill/SKILL.md` is a Claude Code skill for bots that get voice notes. It covers transcribing every voice
+note, and answering by voice only the people who want it, always with the text too. Link it into the
+bot's project as `.claude/skills/voice/`.
+
+
+## `bin/voce-watch <agent>`
+
+`voce-watch` watches `<data>/<agent>/inbox` with inotify. It handles the files already there first, oldest
+first. Its stdout is the session's prompt, and it prints only these lines:
+
+```
+MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text>"   typed, or spoken and transcribed (a JSON string: never a raw
+                                        newline)
+IMG <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   an image, kept in <data>/<agent>/images/ (a HEIC
+                                        as its JPEG)
+FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/
+                                        under the server's name
+VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
+```
+
+`FROM` and `ROLE` are the sender's, from its token (`voce-agent user`), `SPEAK` whether the sender wants the replies
+spoken (the speaker button: with 0 nothing is synthesized for that person), `RE=<id>` (only on a reply) the message it
+answers: `voce-say --show <id>` prints that one. A name has no space, quote or `=`, so a
+line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users had
+names has none of these fields, as the lines were before. IMG and FILE carry them too, before the path. For example:
+
+```
+MSG 3f2a91c0 FROM=alice ROLE=admin SPEAK=1 "che tempo fa domani?"
+IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/images/20261205T210144243-8b7e0d12.png "guarda"
+```
+
+- A spoken message whose transcript is empty, or only whisper's stock phrases for noise and silence,
+  produces no line. The page shows «non capito». The English ones and the subtitle credits («Thank you.»,
+  «Bye-bye.», «Sottotitoli … Amara.org») go always. The Italian ones that are also real answers («Grazie.»,
+  «Ciao.», «Ok.») go through only when the page heard a short clear phrase: 150 to 1500 ms voiced (300 to
+  1500 over the gate without the filter). `stt.log` says `noise=true|kept|false speech= voiced=`.
+- A failed transcription keeps the WAV as `.bad-*` in the inbox.
+- Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
+  claude-watchdog) and `model` (types `/model <name>` into the pane). Of these, only a failed clear prints
+  a line.
+- `<data>/<agent>/stt.log` gets each transcription's time, audio length and where it ran. Never the words.
+
+The session's state is collected from these places:
+
+- **The transcript**: the newest `*.jsonl` in the Claude Code project directory of `WATCHD_DIR`, or in
+  `VOCE_TRANSCRIPTS` (only its end is read). It gives the context fill, the model, and whether the session
+  is busy.
+- **The tmux pane**: the pane running `claude` whose working directory is `WATCHD_DIR`. It gives busy,
+  which wins over the transcript's, plus since when and the spinner's text.
+- **The subagents**: Claude Code's `subagents/agent-*.jsonl` of the last 4 hours with their `.meta.json`: shown while
+  written in the last 15 minutes, or while they wait on background work; finished ones for 10 minutes. Whether each
+  works comes from the end of its transcript (its turn ended: `wait`).
+- **Background work**, the session's (`bg`) and each subagent's: read from the whole transcript, through grep (~50 ms
+  for 11 MB). A start is a tool result that begins with the harness's own words (a command run in or moved to the
+  background, a Monitor started, a background agent launched or resumed); an end is that task's
+  `<task-notification>` (completed, failed, killed or stopped) or a TaskStop. Not known: a finished subagent's (no
+  notice reaches its transcript), work started before a `/clear` (another transcript), anything started with `&` or
+  `nohup`.
+- **The budget**, for an agent with `voce-agent budget <id> on`: `VOCE_BUDGET`'s output, every 5 minutes.
+  The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
+  reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage
+  endpoint. It has the week, not the 5-hour window.
+- **The watches and the schedule**: claude-watchd's state file, `WATCHD_STATE`, read again whenever claude-watchd
+  renames a new one into place. Each watch's name, state (up, restarting, dead) and since when, the lines it handed on
+  and when the last came; each scheduled task, soonest first, with its id, label, at or cron, zone, next time and the
+  first line of its prompt cut at 200 characters. That part of the state stays under 8 KB: the tasks that come last
+  are left out (`more` counts them). Nothing of what the watches print is in the file.
+
+The state is posted when it changes, and once a minute anyway. Nothing else of the transcript leaves the
+host. Without a transcript directory there is no status. The pane is found only through `WATCHD_DIR`, and
+without it there is no model switch.
+
+## `bin/voce-say`
+
+```
+voce-say [--agent <id>] [--re <id>] < text     a reply: `sent id=<id> pages=<n>` as soon as the text is on the
+                                               pages, then `voiced id=… where=remote|local ms=… bytes=… pages=…`
+                                               or `voice: none (<why>)`
+voce-say --file <path> [--re <id>] < caption   a file as the reply (the caption may be empty), 500 MB at most;
+                                               a HEIC is sent as a JPEG
+voce-say --no-voice < text                     the text only; without it, `voice: skipped (speech off)` when nobody
+                                               wants the reply spoken (the speaker button): nothing is synthesized
+voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
+voce-say --show <id>                           one message of the history: `<id> <who> <time> "<text>"` (a RE= target)
+voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
+voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
+```
+
+No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
+text shown and exits 0, because the reply did go out. Network errors and 5xx answers are retried for about
+20 seconds, and a 4xx answer is final. A reply without `--re` answers every pending message.
+
+## The server
+
+`web/server.py` uses only the Python standard library, except for Web Push (`http_ece`, `cryptography`,
+`py_vapid`, all in the image). It moves files and text and never touches audio. Its header lists every
+endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redirects to the first agent.
+
+- **Auth.** Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade NAT,
+  which some VPNs hand out; not routed on the Internet either).
+  - The page's link `/a/<id>/?t=<token>` carries a user's token. If that user opens agent `<id>`, the server
+    sets a cookie `voce_<id>` with `Path=/a/<id>/`, and for a user of several agents a cookie `voce` with
+    `Path=/a/`, which the page's requests to its other agents carry.
+  - Every page route under `/a/<id>/` (history, events, sending, files, voices, push, clear, model, trace)
+    wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
+    does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
+  - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
+    `api/model-done`) needs `Authorization: Bearer <VOCE_REPLY_TOKEN>`, from an address in
+    `VOCE_REPLY_FROM`.
+  - Logs never carry the query string, so the token never reaches them.
+- **Files.** Files and images from either side are kept for good. Each is stored under a name of the
+  server's (`<time>-<id>.<ext>`), with the extension taken from the bytes for images and PDFs, else from the
+  original name, sanitized. The original name is shown, and never used as a path. Files go back only with
+  the agent's cookie or the reply token. Only images and PDFs, and audio and video files by their extension, are
+  served inline, as their own type, with byte ranges (`Range`, 206: Safari plays media only from a server that
+  answers them). Anything else is `application/octet-stream` with `Content-Disposition: attachment`. Everything is served with
+  `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
+- **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
+  32 MB for a reply's voice, 500 MB for a file. A file goes to disk as it arrives, and back out as it is read,
+  1 MB at a time: never whole in memory. At most 16 open pages and 8 push subscriptions per agent.
+
+The data directory:
+
+```
+agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents, name,
+                   role, icon?}]}, written by voce-agent
+vapid.pem          the Web Push key
+icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-agent user icon), kept
+<agent>/
+  history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them
+  inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
+  voice/           each reply's WAV, removed when the reply leaves the history
+  images/ files/   everything sent either way, kept
+  push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)
+  speak.json       each person's choice: this agent's replies spoken or not
+  notify.json      each person's choice: this agent's replies as notifications or not (the bell)
+  stt.log          voce-watch's log
+  avatar.jpg, icon-*.png   the Home-screen icon
+```

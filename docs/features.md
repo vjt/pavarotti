@@ -1,0 +1,27 @@
+# Features
+
+- **voce**, a spoken conversation from a phone: «parla» (talk) opens the microphone once and keeps it
+  open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host
+  and handed to the session, and the reply is shown, synthesized on the host and played by the page.
+- **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
+- **One page per agent** (a Claude Code session), each with its own history, inbox and icon; **users** whose
+  link opens a set of agents, switched in place with a tap on the name (one Home-screen app for all of them),
+  with an unread dot for the others. The server enforces each user's list on every request. A user is a person,
+  with a name and a role: the session knows who said what, and the others' messages show their name.
+- **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
+  library, camera, files, paste), and files from the session back to the phone. Links in any message; audio files
+  and links play in a player bar over the buttons, videos in native players; pictures full screen, zoomable, browsable.
+- **The session's status** in the header: context size in tokens, model, ✨ while it or its subagents work (💤 when
+  idle), and a panel
+  with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
+  its context.
+- **Web Push** of a reply to the phones of each person who has no page open, on any agent, and a bell per agent
+  to silence its notifications; the count of unread replies as the app icon's badge.
+- **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
+- **Speech recognition** with whisper.cpp: one language, `auto`, or a list such as `it,en`, with a
+  fallback to the first when whisper detects another one. Whisper's stock phrases for noise and silence are
+  dropped, not handed to the session.
+- **A faster machine**, such as a box with a Vulkan GPU, is used over ssh when it is up, and powered on
+  with Wake-on-LAN when it is needed. Otherwise everything runs locally (a Raspberry Pi 5 is enough).
+- **Telegram**: transcribe a voice note by its `file_id`, send an OGG/Opus as a voice note, and a Claude
+  Code skill for bots.
