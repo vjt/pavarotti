@@ -7,6 +7,8 @@ the host transcribes, the session answers, and the answer is spoken back. It als
 voice notes, which is how it started. Speech recognition (whisper.cpp) and synthesis (piper) run in
 docker on your own machines.
 
+<p align="center"><a href="https://sindro.me/t/pavarotti/demo.mp4"><img src="assets/demo.jpg" width="270" alt="Demo video, 39 seconds: a spoken conversation with a session on an iPhone, the answer read back aloud. Tap to play"></a><br>Demo, 39 s: tap to play</p>
+
 <table>
 <tr>
 <td align="center" valign="top" width="33%"><img src="assets/conversation.jpg" width="240" alt="The voce page on an iPhone, on air: the header with the context and budget bars and the session's state, the conversation, the level bar, the lit ON AIR button between the speaker and the microphone, and the text box"><br>On air</td>
