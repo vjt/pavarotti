@@ -28,8 +28,8 @@ labels.
   idle), and a panel
   with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
   its context.
-- **Web Push** of a reply when no page has its agent in front, and the count of unread replies as the app
-  icon's badge.
+- **Web Push** of a reply to the phones of each person who has no page open, on any agent, and a bell per agent
+  to silence its notifications; the count of unread replies as the app icon's badge.
 - **Noise suppression** (RNNoise, in the page) before the detector, which a button turns off.
 - **Speech recognition** with whisper.cpp: one language, `auto`, or a list such as `it,en`, with a
   fallback to the first when whisper detects another one. Whisper's stock phrases for noise and silence are
@@ -399,6 +399,7 @@ The page's labels are Italian:
 | «azzera» (↺) | clear the session's context |
 | «filtro» (sound bars) | the noise filter: lit on, dim and struck through off, yellow wanted but not running |
 | «notifiche» | notifications |
+| the bell (in the agents list: lit on, dim and struck through when silenced) | that agent's notifications to you |
 | «ascolto», «sento…», «risposta», «muto» | listening, hearing speech, a reply playing, muted |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
 | «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
@@ -507,8 +508,11 @@ the server writes the name and role into the message and its history entry, neve
 agent that several people talk to, the bubbles of the others carry their name on top, live and in the history.
 The agent's replies go to everybody's page.
 
-**Agents.** A tap on the name (dotted when the link opens more than one agent) lists the others the link opens,
-with their avatar, their state (✨ or 💤, as the header's), and a dot for a reply not seen yet; the same dot shows by the name. A tap on one
+**Agents.** A tap on the name (dotted when the link opens more than one agent) lists the agents the link opens,
+with their avatar, their state (✨ or 💤, as the header's), and a dot for a reply not seen yet; the same dot shows by the name.
+The one in front is framed. Each row ends with a bell: lit while that agent's replies come to this person's phones as
+notifications, struck through when silenced (kept by the server, per person and agent, `notify.json`); a silenced agent
+still gets its dot. A tap on another agent
 puts it in front, in place: its history, status bar, panel, models and budget replace the others'. Only the agent
 in front gets what the microphone hears and speaks its replies; a sentence being said at the switch goes to the
 agent it was said to, a reply playing stops. The page opens on the agent that was in front last time (kept by the
@@ -554,9 +558,13 @@ user only.
 
 **Push.** «notifiche» shows where the page can subscribe and has not yet: on iOS, a Home-screen app on
 16.4+, not a Safari tab. It subscribes with the server's VAPID key, made on the server's first start
-(`vapid.pem`, 600: losing it means subscribing again), for every agent its link opens. A reply that comes while
-no page has its agent in front with the event stream open (a page showing another agent does not count) is
-pushed to every subscription of the agent:
+(`vapid.pem`, 600: losing it means subscribing again), for every agent its link opens, and the server keeps each
+device's subscription with its owner, the person whose link posted it. The page posts it again at every start. A reply
+is pushed to a device unless its owner has a voce page open, showing any agent, on any device (a page has its event
+stream open only while it is in front), or has silenced that agent with its bell. People are independent: one person
+with the app open, or with an agent silenced, changes nothing for another. A subscription stored before owners existed
+has none, and is pushed to as before (while no page shows its agent) until its page starts again and posts it. The log
+has one line per reply, `push <agent>: <owner> <send|here|off|front>, …` (`?` for no owner), then one per device tried.
 - The title is the agent's title, and the body is the reply's first 500 characters (`📎 <name>` for a
   file).
 - It is encrypted for the device (RFC 8291) and signed with VAPID (RFC 8292), with a TTL of a day.
@@ -698,8 +706,9 @@ icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-ag
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
   voice/           each reply's WAV, removed when the reply leaves the history
   images/ files/   everything sent either way, kept
-  push.json        push subscriptions, one per device
+  push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)
   speak.json       each person's choice: this agent's replies spoken or not
+  notify.json      each person's choice: this agent's replies as notifications or not (the bell)
   stt.log          voce-watch's log
   avatar.jpg, icon-*.png   the Home-screen icon
 ```

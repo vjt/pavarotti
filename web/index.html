@@ -118,10 +118,18 @@
   #pop .chart .dot.spent { fill: var(--send); stroke: none; }
   #pop .chart .dot.ceil { fill: var(--it); stroke: var(--dim); stroke-width: 1.5; }
   #pop button { margin: .25rem .4rem .25rem 0; font-size: .9rem; padding: .25rem .7rem; }
-  /* the other agents, under the name: one row each, avatar, name, ✨ (as the header's) or 💤, a dot for a reply not seen */
+  /* the agents, under the name: one row each, avatar, name, ✨ (as the header's) or 💤, a dot for a reply not seen; the one
+     in front framed in the accent. At the right of each its bell, a thumb wide: lit while the agent's replies come to this
+     person as notifications, dim and struck through when not (the rule of the lit controls, below) */
   #pop.agents { left: .5rem; right: auto; min-width: 12rem; }
-  #pop button.agent { display: flex; align-items: center; gap: .55rem; width: 100%; margin: .3rem 0; padding: .35rem .6rem;
-                      font-size: 1rem; text-align: left; }
+  #pop .row { display: flex; align-items: center; gap: .4rem; margin: .3rem 0; }
+  #pop .agent { flex: 1; min-width: 0; min-height: 2.75rem; display: flex; align-items: center; gap: .55rem; margin: 0;
+                padding: .35rem .6rem; font-size: 1rem; text-align: left; }
+  #pop .agent.here { border: 1px solid var(--send); border-radius: .5rem; }
+  #pop button.bell { flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin: 0; padding: 0;
+                     border-radius: .6rem; color: var(--dim); }
+  #pop .bell svg { width: 1.35rem; height: 1.35rem; }
+  #pop .bell:not([aria-pressed="true"]) .slash { display: none; }
   #pop .agent img { width: 2rem; height: 2rem; border-radius: 50%; }
   #pop .agent span { flex: 1; }
   #pop .agent .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); }
@@ -153,7 +161,8 @@
   header button.icon svg { width: 1.3rem; height: 1.3rem; }
   /* A control is lit while its feature is on (the microphone heard, the replies spoken, the noise filter): tinted, its
      icon and border in the accent. Off it is plain and dim, its icon struck through: never red. */
-  #mute:not([aria-pressed="true"]):not(:disabled), #speak:not([aria-pressed="true"]), #nr:not(.off):not(.na) {
+  #mute:not([aria-pressed="true"]):not(:disabled), #speak:not([aria-pressed="true"]), #nr:not(.off):not(.na),
+  #pop .bell:not([aria-pressed="true"]) {
     background: var(--it); background: color-mix(in srgb, var(--on) 22%, var(--it)); border-color: var(--on); color: var(--on); }
   /* «filtro»: on (lit), off (dim, struck through), wanted but not running here (yellow) */
   #nr.off { color: var(--dim); }

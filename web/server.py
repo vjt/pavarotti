@@ -39,8 +39,9 @@ Under /a/<id>/:
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
-                                 for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last}]: those its user
-                                 opens, this one included (the page's switcher), and `me` {name, role}
+                                 for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify}]: those
+                                 its user opens, this one included (the page's switcher; notify: this person's
+                                 choice, api/notify), and `me` {name, role, speak}
     POST api/state  {used, window, model, busy, work?, subs?, done?, models?, budget?, bg?}   reply side: the
                                  session's context fill, model, whether it is working (and since when, at
                                  what), the background work it waits on (bg), its running (with their own bg
@@ -58,13 +59,18 @@ Under /a/<id>/:
                                  `speak`: whether anybody wants this reply spoken, the people with the agent in
                                  front when there are some, else anybody who opens it: voce-say skips the
                                  synthesis when not. A message from the page carries its sender's `speak`
+    POST api/notify  {on}        page: its person wants the replies of this agent as notifications, or not (kept, per
+                                 person and agent, notify.json; on by default); api/history's `agents` carry it
     POST api/trace  {ev}         the page's microphone and playback events, to the log
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
-                                 kept in push.json. A reply that comes while no page shows the agent with
-                                 its event stream open (a page closes it when hidden; one showing another
-                                 agent only peeks) is pushed to each one, {title, body, agent}, and the
-                                 service worker shows it. 404/410 drops it
+                                 kept in push.json with its owner, the person of the request. A reply is
+                                 pushed, {title, body, agent}, to each device of a person who has no voce
+                                 page open, on any agent and any device (an event stream: a page closes its
+                                 own when hidden), and wants this agent's notifications (api/notify); the
+                                 service worker shows it. A device posted before owners existed has none, and
+                                 is pushed to as before them, while no page shows this agent, until the
+                                 page posts it again (it does at every start). 404/410 drops it
     icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
                                  (bin/voce-agent icon): index.html and the manifest name them only then
     icons/<hash>-180.png -192 -512   a user's own Home-screen icon, $VOCE_DATA/icons/ (bin/voce-agent user icon),
@@ -196,6 +202,9 @@ MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams: each holds a thread
 MAX_SUBS = 8    # push subscriptions per agent: one per device, the oldest goes
 PUSH_TEXT = 500  # a reply's characters in its notification
+# a person's choices, per agent, each kept in <agent>/<choice>.json {name: bool}, on by default: the replies spoken (the
+# speaker), the replies pushed (the bell)
+CHOICES = ("speak", "notify")
 QUOTE_TEXT = 140  # a quoted message's characters, in the reply that quotes it
 
 
@@ -347,8 +356,7 @@ class Hub:
         self.peeks = set()
         self.told = None  # the last `peer` sent to them
         self.present = {}  # event stream → the name of the person whose page shows this agent
-        self.speak_file = os.path.join(data, "speak.json")  # person → their replies spoken (absent: yes)
-        self.speak = json.loads(read_file(self.speak_file) or b"{}")
+        self.choices = {k: json.loads(read_file(os.path.join(data, f"{k}.json")) or b"{}") for k in CHOICES}
         self.waiting = {}  # inbox path → message id
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
@@ -522,11 +530,19 @@ class Hub:
             return entry, len(self.pages)
 
     def subscribe(self, sub, keep=True):
-        """A device's push subscription, kept (replacing its older one) or dropped."""
+        """A device's push subscription, kept (replacing its older one, whoever posted that) or dropped."""
         with self.lock:
             self.subs = [s for s in self.subs if s["endpoint"] != sub["endpoint"]] + ([sub] if keep else [])
             self.subs = self.subs[-MAX_SUBS:]
             write_atomic(self.push_file, json.dumps(self.subs))
+
+    def push_to(self, here):
+        """Each push subscription and whether a reply goes to it now: "send"; "here", its person has a voce page open (on
+        any agent: `here`, their names); "off", its person turned this agent's notifications off; "front", for one with no
+        owner (posted before owners), a page shows this agent, as the rule was then."""
+        with self.lock:
+            return [(s, ("here" if s["owner"] in here else "send" if self.choices["notify"].get(s["owner"], True) else "off")
+                     if s.get("owner") else "front" if self.pages else "send") for s in self.subs]
 
     def snapshot(self):
         with self.lock:
@@ -548,20 +564,23 @@ class Hub:
             self.pages.discard(q)
             self.present.pop(q, None)
 
-    def set_speak(self, name, on):
+    def choose(self, kind, name, on):
         with self.lock:
-            self.speak[name] = on
-            write_atomic(self.speak_file, json.dumps(self.speak, ensure_ascii=False))
+            self.choices[kind][name] = on
+            write_atomic(os.path.join(self.data, f"{kind}.json"), json.dumps(self.choices[kind], ensure_ascii=False))
 
-    def speaks(self, name):
-        return self.speak.get(name, True)
+    def chose(self, kind, name):
+        return self.choices[kind].get(name, True)
+
+    def names(self):
+        """The people with this agent in front: their pages' event streams."""
+        with self.lock:
+            return set(self.present.values())
 
     def wanted(self, names):
         """Whether a reply is to be spoken: by a person with this agent in front if there is one (several, on a shared
         agent: any of them), else by any of `names`, the people who open it (they hear it when they come back)."""
-        with self.lock:
-            here = set(self.present.values())
-        return any(self.speaks(n) for n in (here or names))
+        return any(self.chose("speak", n) for n in (self.names() or names))
 
     def _watch_inbox(self):
         """A file gone from the inbox has been handed to the session: tell the pages."""
@@ -641,6 +660,13 @@ class Agents:
                 self.hubs[aid] = Hub(os.path.join(self.data, aid), self.keep)
             return self.hubs[aid]
 
+    def here(self):
+        """The people with a voce page open, on any agent, on any device. Each open page has one event stream, on the
+        agent it shows (it only peeks at the others): the people of every agent's streams."""
+        with self.lock:
+            hubs = list(self.hubs.values())
+        return {n for h in hubs for n in h.names()}
+
 
 class Push:
     """Web Push of a reply to the agent's subscribed devices: payload encrypted for each one (RFC 8291,
@@ -661,15 +687,22 @@ class Push:
         self.key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
         self.sub = sub
 
-    def send(self, hub, title, text):
-        if hub.subs:
+    def send(self, hub, title, text, here):
+        """A reply of the hub's agent to the devices Hub.push_to says (here: the people with a voce page open). Each
+        device's verdict goes to the log, by its owner (? for none)."""
+        subs = hub.push_to(here)
+        if not subs:
+            return
+        log(f"push {hub.id}: " + ", ".join(f"{s.get('owner') or '?'} {v}" for s, v in subs))
+        go = [s for s, v in subs if v == "send"]
+        if go:
             body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…",
                     "agent": hub.id}  # a tap opens that agent, also in a page whose own agent is another
-            threading.Thread(target=self._send, args=(hub, json.dumps(body, ensure_ascii=False).encode()),
+            threading.Thread(target=self._send, args=(hub, go, json.dumps(body, ensure_ascii=False).encode()),
                              daemon=True).start()
 
-    def _send(self, hub, body):
-        for s in hub.subs:
+    def _send(self, hub, subs, body):
+        for s in subs:
             url = urlsplit(s["endpoint"])
             try:
                 data = http_ece.encrypt(body, private_key=ec.generate_private_key(ec.SECP256R1()),
@@ -807,11 +840,16 @@ class Handler(BaseHTTPRequestHandler):
         """Who sends this page request: the user of the page's own cookie, else of voce. Never from the request's
         body: a page cannot say it is someone else."""
         u = self.users(agent)[0]
-        return {"from": u["name"], "role": u["role"], "speak": self.server.agents.hub(agent["id"]).speaks(u["name"])}
+        return {"from": u["name"], "role": u["role"], "speak": self.server.agents.hub(agent["id"]).chose("speak", u["name"])}
 
     def wanted(self, agent, hub):
         """Whether a reply of this agent is to be spoken (Hub.wanted), over the people whose list has it."""
         return hub.wanted({u["name"] for u in self.server.agents.users if agent["id"] in u["agents"]})
+
+    def notify(self, agent, hub, text):
+        """A reply as a notification, on the devices Push.send picks: never to a person with a voce page open."""
+        if self.server.push:
+            self.server.push.send(hub, agent["title"], text, self.server.agents.here())
 
     def opens(self, agent):
         """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
@@ -1000,8 +1038,9 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
             hubs = [(a, self.server.agents.hub(a["id"])) for a in self.opens(agent)]  # none for the reply side
-            agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer()} for a, h in hubs]
             me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
+            agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer(),
+                       "notify": h.chose("notify", me["from"])} for a, h in hubs]
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
                                    "state": hub.state, "entries": hub.snapshot(), "agents": agents,
                                    "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
@@ -1072,8 +1111,9 @@ class Handler(BaseHTTPRequestHandler):
             sub = subscription(obj)
             if not sub:
                 return self.fail(400, err or "endpoint, keys")
-            hub.subscribe(sub)
-            log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname}")
+            who = self.sender(agent)["from"]
+            hub.subscribe({**sub, "owner": who})
+            log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname} {who}")
             return self.send(200, {"push": True})
         if path in ("api/clear", "api/model") and self.cookie_ok(agent) and self.sender(agent)["role"] == "viewer":
             return self.fail(403, "a viewer")
@@ -1095,17 +1135,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(429, "model asked a moment ago")
             log(f"{self.client_address[0]} {agent['id']} model {name} asked")
             return self.send(202, {"model": name})
-        if path == "api/speak":
+        if path in ("api/speak", "api/notify"):
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
             obj, err = self.body()
             on = obj.get("on") if obj else None
             if not isinstance(on, bool):
                 return self.fail(400, err or "on")
-            who = self.sender(agent)["from"]
-            hub.set_speak(who, on)
-            log(f"{self.client_address[0]} {agent['id']} speak {who} {int(on)}")
-            return self.send(200, {"speak": on})
+            kind, who = path[4:], self.sender(agent)["from"]
+            hub.choose(kind, who, on)
+            log(f"{self.client_address[0]} {agent['id']} {kind} {who} {int(on)}")
+            return self.send(200, {kind: on})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -1143,8 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             tmp, head = up
             entry, pages = hub.reply(text.strip(), re_, (tmp, file_ext(name, head), file_label(name)))
-            if not pages and self.server.push:
-                self.server.push.send(hub, agent["title"], f"📎 {entry['filename']}\n{entry['text']}".strip())
+            self.notify(agent, hub, f"📎 {entry['filename']}\n{entry['text']}".strip())
             return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"], "speak": self.wanted(agent, hub)})
         obj, err = self.body()
         if path == "api/state":
@@ -1173,8 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
         if re_ is not None and not isinstance(re_, str):
             return self.fail(400, "re")
         entry, pages = hub.reply(text.strip(), re_)
-        if not pages and self.server.push:  # nobody is looking: a notification on the phone
-            self.server.push.send(hub, agent["title"], entry["text"])
+        self.notify(agent, hub, entry["text"])
         return self.send(200, {"id": entry["id"], "pages": pages, "speak": self.wanted(agent, hub)})
 
     def page(self, agent, hub, rest):

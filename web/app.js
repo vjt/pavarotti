@@ -22,9 +22,10 @@
 // «muto» leaves the microphone open and throws away what it hears: no utterance, no barge-in, nothing sent, and the
 // replies play as while listening. Closing it, as «pausa» does, lets iOS ask for it again from a minute later.
 //
-// One page, several agents: a tap on the name lists the other agents its link opens (the server's list: a link that
-// opens one agent gets no list), and a tap on one switches the page to it in place. Only the agent in front gets
-// what the microphone hears and speaks its replies; the others show a dot when they reply, and push as usual.
+// One page, several agents: a tap on the name lists the agents its link opens (the server's list: a link that
+// opens one agent gets no list), and a tap on another one switches the page to it in place. Only the agent in front gets
+// what the microphone hears and speaks its replies; the others show a dot when they reply. Each has a bell in the list:
+// its replies as notifications to this person, or not. The server pushes nothing to a person with a page open anywhere.
 
 // Voice activity detector: levels are RMS in dBFS, one per FRAME samples (~43 ms at 48 kHz). The noise
 // floor follows quiet frames, fast down and slow up, and stands still during an utterance and a reply.
@@ -1476,7 +1477,7 @@ function modelDone(m) {
   else conv(`modello ${m.name}: ${MODEL_SAYS[m.result] || m.result}`, true);
 }
 
-// ---- the agents: a tap on the name lists the others this page's link opens; a tap on one puts it in front
+// ---- the agents: a tap on the name lists those this page's link opens; a tap on another one puts it in front
 
 // seen: agent → the time of its newest reply shown on this page (kept by this browser); an agent whose newest reply
 // is later has a dot, in the list and by the name. An agent met for the first time starts as seen.
@@ -1507,18 +1508,46 @@ function peer(p) {
   const a = agents.find((x) => x.id === p.id);
   if (a) { Object.assign(a, p); renderAgents(); }
 }
+// A row per agent, in the server's order: the agent (a button that puts it in front; the one in front is framed, and is
+// no button) and its bell, lit while its replies come to this person's devices as notifications, struck through when
+// not. The server keeps that, per person and agent (api/notify); a silenced agent still has its dot here.
+const BELL = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+  + ' stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>'
+  + '<path class="slash" d="M3 3l18 18"/></svg>';
 function agentChoice() {
-  return others().map((a) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "agent";
+  return agents.map((a) => {
+    const row = document.createElement("div"), here = a.id === cur.id, off = a.notify === false;
+    row.className = "row";
+    const b = document.createElement(here ? "div" : "button");
+    b.className = here ? "agent here" : "agent";
+    if (!here) {
+      b.type = "button";
+      b.onclick = () => switchTo(a.id);
+    }
     if (a.icon) b.append(Object.assign(document.createElement("img"), { src: at("icon-180.png", a.id), alt: "" }));
     b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
              glyphs(document.createElement("span"), { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
-    b.onclick = () => switchTo(a.id);
-    return b;
+    const bell = Object.assign(document.createElement("button"), { type: "button", className: "bell", title: `notifiche: ${off ? "no" : "sì"}` });
+    bell.innerHTML = BELL;  // a constant of this file
+    bell.setAttribute("aria-label", `notifiche di ${a.title} silenziate`);
+    bell.setAttribute("aria-pressed", off);
+    bell.onclick = () => setNotify(a.id, off);
+    row.append(b, bell);
+    return row;
   });
+}
+async function setNotify(id, on) {
+  const r = await fetch(at("api/notify", id), { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({ on }) }).catch(() => null);
+  trace(`notify ${id} ${on ? 1 : 0} ${r ? r.status : "fail"}`);
+  const a = agents.find((x) => x.id === id);
+  if (r && r.ok) {
+    if (a) a.notify = on;
+    renderAgents();
+    conv(`notifiche di ${a ? a.title : id}: ${on ? "sì" : "no"}`);
+  } else if (r && r.status === 401) unauthorized();
+  else conv("notifiche: non cambiate, errore", true);
 }
 function pickAgent() { if (others().length) togglePop("agents"); }
 $("title").onclick = $("unread").onclick = pickAgent;
