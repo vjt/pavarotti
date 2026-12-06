@@ -283,8 +283,8 @@ async function shareKept(e) {
 // A bubble's words, as DOM nodes: http(s) addresses, in anyone's message, become links, never markup from the text.
 // Another site's link opens over the app (a browser sheet, from an iPhone's Home-screen app, with its way back). One of
 // this site's would be in the app's scope there, and replace the app with no way back: a plain tap hands it to Safari
-// (x-safari-https:, iOS 17+), as cicchetto does. Returns the https addresses of audio and video: a native player each,
-// under the words (an http one would be mixed content).
+// (x-safari-https:, iOS 17+), as cicchetto does. Returns the https addresses of audio and video, for under the words: a
+// track for the player each, or a native video player (an http one would be mixed content).
 const URL_RE = /https?:\/\/[^\s<>"«»]+/g;
 const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i, VIDEO = /\.(mp4|m4v|mov|webm|m3u8)$/i;
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 0);
@@ -325,24 +325,178 @@ function fill(span, text) {
   return media;
 }
 
-// A native player, never started by itself: a link's loads nothing before a tap, a kept file its first bytes. Playing it
-// pauses the others and the reply, and puts the microphone in «pausa»: what the phone plays must not become a message.
-function player(url, kind) {
-  const el = document.createElement(kind);
+// Whatever starts playing, the player's track or a video, pauses the others and the reply, and puts the microphone in
+// «pausa»: what the phone plays must not become a message. A reply that starts pauses them all (pump).
+function mediaPlays(el, kind) {
+  trace(`media play ${kind}`);
+  for (const o of document.querySelectorAll("audio, video")) if (o !== el) o.pause();
+  stopReply("media");
+  if (st.on) setOn(false, "media");
+}
+const pauseMedia = () => { for (const o of document.querySelectorAll("audio, video")) o.pause(); };
+// A native video player, never started by itself: a link's loads nothing before a tap, a kept file its first bytes.
+function video(url) {
+  const el = document.createElement("video");
   el.controls = true;
   el.preload = url.startsWith("/") ? "metadata" : "none";
   el.setAttribute("playsinline", "");
   el.src = url;
-  el.addEventListener("play", () => {
-    trace(`media play ${kind}`);
-    for (const o of log.querySelectorAll("audio, video")) if (o !== el) o.pause();
-    stopReply("media");
-    if (st.on) setOn(false, "media");
-  });
+  el.addEventListener("play", () => mediaPlays(el, "video"));
   return el;
 }
-const pauseMedia = () => { for (const o of log.querySelectorAll("audio, video")) o.pause(); };
-// the players of a bubble's links, under its words: made again only when its addresses change (a transcript)
+
+// The player: one audio track at a time, in a bar over the buttons (#player), outside the log, so it stays while the log
+// scrolls; the log is shorter by its height while it shows, and no message is ever under it. In a bubble an audio file or
+// link is a chip with its name; a tap on it loads it into the bar and starts it (inside the tap: iOS plays only from one),
+// a tap on the chip of the track loaded pauses or resumes it. The bar: ▶/⏸, the seek bar (a tap or a drag, which seeks
+// when the finger lifts) with the time either side, ✕ to stop it and close it. Nothing starts by itself. In the background
+// the page leaves it playing (whether iOS does is the phone's); the lock screen shows its name and drives it (Media
+// Session).
+const audio = $("paudio"), MS = navigator.mediaSession;
+const bar = { url: null, name: "", by: "", art: null, drag: null };  // drag: the seek bar's fraction under the finger
+// the last part of an address's path, as words: "brano%20uno.mp3?x=1" → "brano uno.mp3"
+function trackName(url) {
+  let s = url;
+  try { s = new URL(url, location.href).pathname.split("/").filter(Boolean).pop() || url; s = decodeURIComponent(s); } catch { /* as it is */ }
+  return s;
+}
+const PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path class="play" d="M8 5v14l11-7z"/>'
+  + '<path class="pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+function track(url, name) {
+  const b = Object.assign(document.createElement("button"), { type: "button", className: "track" });
+  b.dataset.url = url;
+  b.dataset.name = name;
+  const i = document.createElement("i");
+  i.innerHTML = PLAY_ICON;  // a constant of this file, never the message's words
+  b.append(i, Object.assign(document.createElement("span"), { textContent: name }));
+  b.onclick = () => playTrack(url, name);
+  showChip(b);
+  return b;
+}
+function showChip(b) {
+  const loaded = b.dataset.url === bar.url, playing = loaded && !audio.paused;
+  b.classList.toggle("cur", loaded);
+  b.classList.toggle("playing", playing);
+  b.setAttribute("aria-label", `${playing ? "metti in pausa" : "riproduci"}: ${b.dataset.name}`);
+}
+function playTrack(url, name) {
+  if (url === bar.url) return audio.paused ? resumeTrack() : audio.pause();
+  Object.assign(bar, { url, name, by: cur.title, art: cur.icon ? new URL(at("icon-180.png"), location.href).href : null, drag: null });
+  trace("media load audio");
+  audio.src = url;
+  $("pname").textContent = $("pname").title = name;
+  $("player").hidden = false;
+  if (MS) try {
+    MS.metadata = new MediaMetadata({ title: name, artist: bar.by, artwork: bar.art ? [{ src: bar.art, sizes: "180x180", type: "image/png" }] : [] });
+  } catch { /* no lock-screen title */ }
+  resumeTrack();
+  showBar();
+}
+// a refused start says so; one that never could (a bad address, a format the phone can't play) comes as `error`
+function resumeTrack() {
+  if (!bar.url) return;
+  audio.play().catch((err) => {
+    trace(`media play ${err.name}`);
+    if (err.name === "NotAllowedError") conv("audio: tocca ▶ per farlo partire", true);
+  });
+}
+function closeBar() {
+  if (!bar.url) return;
+  trace("media close");
+  bar.url = null;
+  bar.drag = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();  // what it was fetching stops too
+  $("player").hidden = true;
+  if (MS) try { MS.metadata = null; } catch { /* nothing shown */ }
+  showBar();
+}
+function seekTo(t) {
+  const d = audio.duration;
+  if (!bar.url || !Number.isFinite(d)) return;
+  audio.currentTime = Math.max(0, Math.min(d, t));
+  showBar();
+}
+// "3:07", "1:02:09"; "-:--" for a length not known (yet, or a stream)
+function clock(s) {
+  if (!Number.isFinite(s)) return "-:--";
+  s = Math.floor(s);
+  const m = Math.floor(s / 60) % 60, h = Math.floor(s / 3600), ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+function showBar() {
+  const d = audio.duration, known = Number.isFinite(d) && d > 0;
+  const t = known && bar.drag !== null ? bar.drag * d : audio.currentTime, f = known ? Math.min(1, t / d) : 0;
+  $("player").classList.toggle("playing", !audio.paused);
+  $("pplay").setAttribute("aria-label", audio.paused ? "riproduci" : "metti in pausa");
+  $("pfill").style.width = $("pknob").style.left = `${(f * 100).toFixed(2)}%`;
+  $("pnow").textContent = clock(t);
+  $("plen").textContent = clock(known ? d : NaN);
+  const s = $("pseek");
+  s.setAttribute("aria-disabled", !known);
+  s.setAttribute("aria-valuemax", known ? Math.round(d) : 0);
+  s.setAttribute("aria-valuenow", Math.round(t));
+  s.setAttribute("aria-valuetext", `${clock(t)} di ${clock(known ? d : NaN)}`);
+  for (const b of log.querySelectorAll("button.track")) showChip(b);
+}
+// the lock screen's state and position (it moves the time on by itself)
+function showSession() {
+  const d = audio.duration;
+  if (MS) try {
+    MS.playbackState = !bar.url ? "none" : audio.paused ? "paused" : "playing";
+    if (bar.url && Number.isFinite(d) && d > 0) MS.setPositionState({ duration: d, playbackRate: audio.playbackRate || 1, position: Math.min(audio.currentTime, d) });
+  } catch { /* the lock screen guesses */ }
+}
+audio.addEventListener("play", () => mediaPlays(audio, "audio"));
+audio.addEventListener("pause", () => trace(`media pause t=${audio.currentTime.toFixed(1)} hidden=${document.hidden ? 1 : 0}`));
+for (const ev of ["play", "pause", "ended", "seeked", "loadedmetadata", "durationchange", "emptied"]) {
+  audio.addEventListener(ev, () => { showBar(); showSession(); });
+}
+audio.addEventListener("timeupdate", () => { if (bar.drag === null) showBar(); });  // under the finger, the finger's time
+audio.addEventListener("error", () => {
+  if (!bar.url) return;  // closed: no address, no error
+  trace(`media error ${audio.error ? audio.error.code : "-"}`);
+  conv(`audio non riprodotto: ${bar.name}`, true);
+  showBar();
+});
+$("pplay").onclick = () => (audio.paused ? resumeTrack() : audio.pause());
+$("pclose").onclick = closeBar;
+// the seek bar: the finger's place on its line, kept while it moves (the time shows where it would go), sought on lifting
+const seekBar = $("pseek");
+function seekAt(ev) {
+  const r = $("ptrack").getBoundingClientRect();
+  return r.width ? Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) : 0;
+}
+seekBar.addEventListener("pointerdown", (ev) => {
+  if (!Number.isFinite(audio.duration)) return;
+  bar.drag = seekAt(ev);
+  try { seekBar.setPointerCapture(ev.pointerId); } catch { /* the moves outside it are lost */ }
+  showBar();
+});
+seekBar.addEventListener("pointermove", (ev) => { if (bar.drag !== null) { bar.drag = seekAt(ev); showBar(); } });
+seekBar.addEventListener("pointerup", (ev) => {
+  if (bar.drag === null) return;
+  const f = seekAt(ev);
+  bar.drag = null;
+  seekTo(f * audio.duration);
+});
+seekBar.addEventListener("pointercancel", () => { bar.drag = null; showBar(); });
+seekBar.addEventListener("keydown", (ev) => {
+  const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[ev.key];
+  if (step) seekTo(audio.currentTime + step);
+  else if (ev.key === "Home" || ev.key === "End") seekTo(ev.key === "Home" ? 0 : audio.duration);
+  else return;
+  ev.preventDefault();
+});
+if (MS) {
+  const on = { play: resumeTrack, pause: () => audio.pause(), stop: closeBar, seekto: (d) => seekTo(d.seekTime),
+               seekbackward: (d) => seekTo(audio.currentTime - (d.seekOffset || 10)),
+               seekforward: (d) => seekTo(audio.currentTime + (d.seekOffset || 10)) };
+  for (const [k, f] of Object.entries(on)) try { MS.setActionHandler(k, f); } catch { /* not this one, here */ }
+}
+
+// a bubble's tracks and videos, under its words: made again only when its addresses change (a transcript)
 function showMedia(m, list) {
   const key = list.map((x) => x.url).join(" ");
   if ((m.mediaKey || "") === key) return;
@@ -353,7 +507,7 @@ function showMedia(m, list) {
     box = Object.assign(document.createElement("div"), { className: "media" });
     m.el.querySelector("small").before(box);
   }
-  box.replaceChildren(...list.map((x) => player(x.url, x.kind)));
+  box.replaceChildren(...list.map((x) => (x.kind === "audio" ? track(x.url, trackName(x.url)) : video(x.url))));
 }
 
 // Shows a message once (it can come from the POST, the event stream and the history), or updates its
@@ -381,8 +535,8 @@ function upsert(e, state) {
       el.append(img);
     } else if (e.file) {
       el.append(fileCard(e));
-      const kind = mediaKind(e.file);  // the server's name keeps an audio or video file's extension
-      if (kind) el.append(player(at(`api/file/${e.file}`), kind));
+      const kind = mediaKind(e.file), url = at(`api/file/${e.file}`);  // the server's name keeps a media file's extension
+      if (kind) el.append(kind === "audio" ? track(url, e.filename || e.file) : video(url));
     }
     el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
@@ -391,7 +545,7 @@ function upsert(e, state) {
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
-  showMedia(m, fill(m.el.querySelector("span"), words(m.e)));
+  showMedia(m, fill(m.el.querySelector(":scope > span"), words(m.e)));  // the words' own, not a track's name
   m.el.classList.toggle("dim", Boolean(m.e.audio && !m.e.text));
   if (state && (RANK[state] ?? 0) > (RANK[m.state] ?? -1)) m.state = state;
   stamp(m);
@@ -1564,7 +1718,7 @@ function keepKeyboard(b) {
     had = false;
   }, true);
 }
-for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #down, #nr")) keepKeyboard(b);
+for (const b of document.querySelectorAll("#speak, #toggle, #mute, #send, #down, #nr, #pplay, #pseek, #pclose")) keepKeyboard(b);
 $("file").onchange = () => { for (const f of $("file").files) take(f, "pick"); $("file").value = ""; };
 // files pasted (into the box, on iOS) are attached, not pasted as text
 document.addEventListener("paste", (ev) => {
@@ -1659,9 +1813,11 @@ $("notify").onclick = async () => {
 };
 // In the background iOS leaves the microphone stuck: «pausa», and back in front a tap on «parla», which
 // iOS needs to open audio again anyway. The event stream closes too, so that the server pushes the replies;
-// back in front it opens again, its history brings what came meanwhile, and that plays, as in any «pausa».
+// back in front it opens again, its history brings what came meanwhile, and that plays, as in any «pausa». The player's
+// track is left playing: whether iOS lets it go on shows in the trace (its time at each change, a pause while hidden).
 document.addEventListener("visibilitychange", () => {
-  trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}`);
+  const tr = bar.url ? ` track=${audio.paused ? "paused" : "playing"} t=${audio.currentTime.toFixed(1)}` : "";
+  trace(`visible ${document.visibilityState} ctx=${st.ctx ? st.ctx.state : "-"} mic=${st.stream ? 1 : 0}${tr}`);
   if (document.visibilityState !== "visible") {
     if (st.on) setOn(false, "hidden");
     if (es) es.close();

@@ -170,10 +170,19 @@
   .msg b.from { display: block; color: var(--dim); font-size: .8rem; margin-bottom: .1rem; }
   .msg.dim { color: var(--dim); font-style: italic; }
   .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; cursor: zoom-in; }
-  /* a native player: an audio or video file, or the address of one in the words (the link stays) */
-  .msg audio, .msg video { display: block; max-width: 100%; margin: .3rem 0 .1rem; }
-  .msg audio { width: 17rem; }
-  .msg video { max-height: 40vh; border-radius: .6rem; background: #000; }
+  /* a native player for a video: a video file, or the address of one in the words (the link stays) */
+  .msg video { display: block; max-width: 100%; margin: .3rem 0 .1rem; max-height: 40vh; border-radius: .6rem; background: #000; }
+  /* an audio track (a file, or the address of one): a chip, its name by a round ▶; a tap plays it in the player over the
+     buttons. The one loaded there has the accent's border, and ⏸ while it plays */
+  .msg button.track { display: flex; align-items: center; gap: .5rem; width: fit-content; max-width: 100%; margin: .3rem 0 .1rem;
+                      padding: .25rem .9rem .25rem .25rem; border: 1px solid var(--line); border-radius: 1.4rem; background: #0000000d;
+                      color: inherit; font: inherit; font-size: .9rem; text-align: left; touch-action: manipulation; }
+  .msg button.track i { flex: none; width: 2rem; height: 2rem; border-radius: 50%; background: var(--send); color: #fff;
+                        display: grid; place-items: center; }
+  .msg button.track svg { width: 1rem; height: 1rem; }
+  .msg button.track span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg button.track.cur { border-color: var(--send); }
+  .track.playing .play, .track:not(.playing) .pause, #player.playing .play, #player:not(.playing) .pause { display: none; }
   /* a picture full screen, over everything: the browser's own pinch zoom (the viewport allows it while this is open);
      ‹ › through the conversation's pictures; ✕, Esc, a swipe down or a tap beside it closes it */
   #viewer { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0;
@@ -205,6 +214,29 @@
   #down.new::after { content: ""; position: absolute; top: .05rem; right: .05rem; width: .65rem; height: .65rem;
                      border-radius: 50%; background: var(--send); }
   #level.muted #meter { visibility: hidden; }  /* «muto»: flat, whatever the microphone hears */
+  /* the player, over the buttons while a track is loaded: a pill as the box, ▶/⏸ round as «invia», the name over the
+     seek bar with the time either side, ✕. In the footer's flow: the log is shorter by its height, never under it. The
+     seek bar's hit area is the whole 30 px of its row, its line 4 px */
+  #player { display: flex; align-items: center; gap: .5rem; padding: .25rem .35rem .25rem .3rem; border: 1px solid var(--line);
+            border-radius: 1.8rem; background: var(--it); }
+  #player[hidden] { display: none; }
+  #player button { flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+                   touch-action: manipulation; }
+  #pplay { font: inherit; width: calc(2.55em + 2px); height: calc(2.55em + 2px); background: var(--send); color: #fff; }
+  #pplay svg { width: 1.25em; height: 1.25em; }
+  #pclose { width: 2.4rem; height: 2.4rem; background: none; color: var(--dim); }
+  #pclose svg { width: 1.15rem; height: 1.15rem; }
+  #pmid { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #pname { font-size: .9rem; line-height: 1.3; padding-top: .1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #prow { display: flex; align-items: center; gap: .5rem; color: var(--dim); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  #pseek { flex: 1; display: flex; align-items: center; height: 1.875rem; cursor: pointer; touch-action: none; outline: none; }
+  #ptrack { position: relative; flex: 1; height: .25rem; border-radius: .125rem; background: var(--line); }
+  #pfill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: inherit; background: var(--send); }
+  #pknob { position: absolute; left: 0; top: 50%; width: .9rem; height: .9rem; margin: -.45rem 0 0 -.45rem; border-radius: 50%;
+           background: var(--send); box-shadow: 0 0 0 .15rem var(--it); }
+  #pseek:focus-visible #pknob { box-shadow: 0 0 0 .15rem var(--it), 0 0 0 .3rem var(--send); }
+  #pseek[aria-disabled="true"] { cursor: default; }
+  #pseek[aria-disabled="true"] #pknob { display: none; }
   #mic { display: flex; gap: .5rem; }
   /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); tapped, its red
      frame alone until the microphone's audio arrives (.wait, ~0.8 s on an iPhone); lit red, glowing, only once it
@@ -296,6 +328,13 @@
 <footer>
   <button id="down" type="button" hidden aria-label="alla fine"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
       stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+  <div id="player" hidden><button id="pplay" type="button" aria-label="riproduci"><svg viewBox="0 0 24 24" aria-hidden="true"
+      fill="currentColor"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button><div
+      id="pmid"><span id="pname"></span><div id="prow"><span id="pnow">0:00</span><div id="pseek" role="slider" tabindex="0"
+      aria-label="posizione" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true"><span id="ptrack"><span
+      id="pfill"></span><span id="pknob"></span></span></div><span id="plen">-:--</span></div></div><button id="pclose" type="button"
+      aria-label="chiudi il player"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4"
+      stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button><audio id="paudio" preload="none" playsinline></audio></div>
   <div id="mic"><button id="speak" type="button" aria-label="risposte senza voce" title="risposte a voce: sì" aria-pressed="false"><svg
       viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
       stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M16.5 9.5a3.5 3.5 0 0 1 0 5M19 7a7 7 0 0 1 0 10"/><path

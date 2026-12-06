@@ -22,8 +22,8 @@ labels.
   with an unread dot for the others. The server enforces each user's list on every request. A user is a person,
   with a name and a role: the session knows who said what, and the others' messages show their name.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
-  library, camera, files, paste), and files from the session back to the phone. Links in any message; native players
-  for audio and video files and links; pictures full screen, zoomable, browsable.
+  library, camera, files, paste), and files from the session back to the phone. Links in any message; audio files
+  and links play in a player bar over the buttons, videos in native players; pictures full screen, zoomable, browsable.
 - **The session's status** in the header: context size in tokens, model, ✨ while it or its subagents work (💤 when
   idle), and a panel
   with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
@@ -453,11 +453,15 @@ opens only with this app's key; with no sheet at all, the address copied.
 text never becomes markup). Another site's opens over the app (on an iPhone's Home-screen app, a browser sheet with
 its way back); one of this site's would be in the app's scope there and replace the app with no way back, so a plain
 tap hands it to Safari (`x-safari-https:`, iOS 17+), as cicchetto does. The https address of an audio file (mp3, m4a,
-aac, ogg, opus, wav, flac) gets a native `<audio controls>` under the words, a video (mp4, m4v, mov, webm; m3u8 where
-the browser plays it) a `<video controls playsinline>`; the link stays. Nothing loads before a tap and nothing plays by
-itself (CSP `media-src 'self' https:`). Audio and video **files**, either way (`voce-say --file song.mp3`, or picked on
-the phone), get the same player under their card. Starting a player pauses the others and the reply, and puts the
-microphone in «pausa»: what the phone plays must not become a message. A reply that starts pauses the players.
+aac, ogg, opus, wav, flac) gets a ▶ chip with its name under the words, a video (mp4, m4v, mov, webm; m3u8 where the
+browser plays it) a `<video controls playsinline>`; the link stays. Audio and video **files**, either way (`voce-say
+--file song.mp3`, or picked on the phone), get the same under their card. A tap on a chip plays its track in the
+**player bar**, over the buttons: ▶/⏸, a seek bar (tap or drag) with the time, the name, ✕ to stop it and close it; a
+tap on the chip of the track loaded pauses or resumes it. One track at a time; the bar stays while the log scrolls, and
+the log is shorter by its height, so it covers no message. The lock screen shows the track and drives it (Media
+Session); the page leaves it playing in the background. Nothing loads before a tap and nothing plays by itself (CSP
+`media-src 'self' https:`). Starting the track or a video pauses the others and the reply, and puts the microphone in
+«pausa»: what the phone plays must not become a message. A reply that starts pauses them.
 
 **Pictures.** A tap on a picture in the conversation opens it full screen (a `<dialog>`), with the browser's own
 pinch zoom: the page's viewport, which forbids zooming the app, allows it while the picture is open. ‹ ›, the arrow
