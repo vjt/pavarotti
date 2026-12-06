@@ -561,6 +561,14 @@ user only.
 - **A tap on the model** (dotted underline when the agent has a list) lists the models from `voce-agent
   models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
   input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
+- **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): left of the model, one above
+  the other, small, 👁 how many watches the session has and ⏰ how many tasks it has planned. A watch that is not up
+  turns the first into up/all, yellow while it restarts, red once claude-watchd has given up on it. A tap opens a
+  panel with two tabs: «osservati», each watch with its state and since when, the lines it handed on, when the last
+  came and its restarts; «pianificati», each task soonest first, 🔁 cron or ⏱ once, when it fires next on the phone's
+  clock and how long until then, its label and the start of its prompt on one line; a tap on a task shows those 200
+  characters whole, with its cron, zone and id. The full prompt stays on the host. It follows every new state, and
+  the clock.
 - **The filter** (sound bars): RNNoise on or off, above.
 - **«azzera»** (↺) asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
   `claude-watchdog@<instance>.service`, which clears the session at the end of its turn. At most one per

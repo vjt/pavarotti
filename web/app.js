@@ -1312,7 +1312,8 @@ function showState(s) {
   $("session").hidden = $("model").hidden = false;
   glyphs($("busy"), counts(s));
   showBudget(s.budget);
-  if (pop === "state") openPop("state");
+  showWatchd(s.watchd);
+  if (pop === "state" || (pop === "watchd" && s.watchd)) openPop(pop);
 }
 
 // The subscription's budget, for an agent that has it (claude-tgbot's usage.py, through the watcher): ⚠ left of the
@@ -1382,15 +1383,23 @@ function para(text, dim) {
 // #pop, under the header: the session's state (a tap on the bar), or the models to switch it to (a tap on the
 // model's name, when its agent has a list). A tap anywhere else closes it. Open on the state, it follows the
 // clock and every new state.
-let pop = null, popTick = null;
+let pop = null, popTick = null, popHeld = false;
 function openPop(kind) {
+  // the watches' panel has things to tap: drawn again under a finger, the tap would land on what is gone
+  if (kind === pop && kind === "watchd" && popHeld) return;
   pop = kind;
-  $("pop").replaceChildren(...(kind === "state" ? stateLines() : kind === "agents" ? agentChoice() : modelChoice()));
+  $("pop").replaceChildren(...(kind === "state" ? stateLines() : kind === "agents" ? agentChoice()
+    : kind === "watchd" ? watchdLines() : modelChoice()));
   $("pop").className = kind;
   $("pop").hidden = false;
   clearInterval(popTick);
-  if (kind === "state") popTick = setInterval(() => openPop("state"), 1000);
+  if (kind === "state" || kind === "watchd") popTick = setInterval(() => openPop(kind), 1000);
 }
+$("pop").addEventListener("pointerdown", () => { popHeld = true; });
+// let go after the click that follows (or wherever the finger or the mouse went)
+document.addEventListener("pointerup", () => setTimeout(() => { popHeld = false; }, 0));
+document.addEventListener("pointercancel", () => { popHeld = false; });
+const redraw = () => { popHeld = false; openPop(pop); };  // a tap's own change, drawn at once
 function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
 const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 
@@ -1455,11 +1464,16 @@ function budgetBlock(b) {
 
 const DAYS = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
 const two = (n) => String(n).padStart(2, "0");
+// "3g 22h", "5h07m", "12m": how long until an epoch in seconds
+function until(t) {
+  const left = Math.max(0, Math.floor(t - Date.now() / 1000));
+  const g = Math.floor(left / 86400), h = Math.floor((left % 86400) / 3600), m = Math.floor((left % 3600) / 60);
+  return g ? `${g}g ${h}h` : h ? `${h}h${two(m)}m` : `${m}m`;
+}
 // "mer 15:00, tra 3g 22h", on the phone's clock, as usage.py words it
 function resetWhen(t) {
-  const d = new Date(t * 1000), left = Math.max(0, Math.floor(t - Date.now() / 1000));
-  const g = Math.floor(left / 86400), h = Math.floor((left % 86400) / 3600), m = Math.floor((left % 3600) / 60);
-  return `${DAYS[d.getDay()]} ${two(d.getHours())}:${two(d.getMinutes())}, tra ${g ? `${g}g ${h}h` : h ? `${h}h${two(m)}m` : `${m}m`}`;
+  const d = new Date(t * 1000);
+  return `${DAYS[d.getDay()]} ${two(d.getHours())}:${two(d.getMinutes())}, tra ${until(t)}`;
 }
 
 // The week drawn, 0-100%: spent (solid, the newest sample of each hour, the last at `at`) against the budget line
@@ -1521,6 +1535,86 @@ function weekChart(c, at) {
     svgEl("circle", { cx: x(prev.h), cy: y(prev.p), r: 3, class: "dot spent" }, g);
   }
   return g;
+}
+
+// ---- the session's watches and scheduled tasks (claude-watchd's, through the watcher: the state's `watchd`)
+
+const WATCH_WORD = { up: "attivo", restarting: "riparte", dead: "fermo" };
+const WATCH_DOT = { up: "🟢", restarting: "🟡", dead: "🔴" };
+// On the header's second line, left of the model: 👁 the watches, ⏰ the scheduled tasks. A watch not up shows as
+// up/all, yellow while it restarts, red once given up. Hidden without them (an older watcher or claude-watchd).
+function showWatchd(w) {
+  const el = $("wd"), ws = (w && w.watches) || [], tasks = w ? w.tasks.length + (w.more || 0) : 0;
+  el.hidden = !ws.length && !tasks;
+  if (el.hidden) { if (pop === "watchd") closePop(); return; }
+  const up = ws.filter((x) => x.state === "up").length;
+  // one above the other, small: the status words on their left keep their room
+  const line = (text, cls) => Object.assign(document.createElement("span"), { textContent: text, className: cls });
+  el.replaceChildren(...[
+    ws.length && line(`👁\u202f${up < ws.length ? `${up}/${ws.length}` : ws.length}`,
+                      ws.some((x) => x.state === "dead") ? "bad" : up < ws.length ? "warn" : ""),
+    tasks && line(`⏰\u202f${tasks}`, "")].filter(Boolean));
+  const down = ws.filter((x) => x.state !== "up").map((x) => `${x.name} ${WATCH_WORD[x.state] || x.state}`);
+  el.title = [`${plural(ws.length, "osservato", "osservati")}${down.length ? `: ${down.join(", ")}` : ""}`,
+              plural(tasks, "pianificato", "pianificati")].join(", ");
+  el.setAttribute("aria-label", el.title);
+}
+
+// The panel, two tabs: what is watched (each watch: state and since when, lines handed on, the last one, restarts)
+// and what is planned (each task, soonest first: when, label; the start of its prompt, whole on a tap, with its cron).
+let wdTab = "watches", wdOpen = null;
+function watchdLines() {
+  const w = sess.watchd, tasks = w.tasks.length + (w.more || 0);
+  const tabs = document.createElement("div");
+  tabs.className = "tabs";
+  tabs.setAttribute("role", "tablist");
+  for (const [k, label] of [["watches", `osservati ${w.watches.length}`], ["tasks", `pianificati ${tasks}`]]) {
+    const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(wdTab === k));
+    b.onclick = () => { wdTab = k; redraw(); };
+    tabs.append(b);
+  }
+  const out = [tabs];
+  if (wdTab === "watches") {
+    for (const x of w.watches) {
+      out.push(item(`${WATCH_DOT[x.state] || "⚪"} ${x.name} · ${WATCH_WORD[x.state] || x.state} da ${ago(x.since)}`,
+                    [plural(x.lines, "riga", "righe"), x.last && `l'ultima ${ago(x.last)} fa`,
+                     x.restarts && plural(x.restarts, "riavvio", "riavvii")].filter(Boolean).join(" · ")));
+    }
+    if (!w.watches.length) out.push(para("nessuno", true));
+    return out;
+  }
+  for (const t of w.tasks) {
+    const open = wdOpen === t.id;
+    const d = item(`${t.kind === "cron" ? "🔁" : "⏱"} ${t.next ? nextWhen(t.next) : "mai"}${t.label ? ` · ${t.label}` : ""}`, t.prompt);
+    if (!open) d.lastChild.classList.add("clip");
+    else d.append(para(`${t.kind === "cron" ? `cron ${t.cron}` : "una volta"} (${t.tz}) · id ${t.id}`, true));
+    d.classList.add("task");
+    d.setAttribute("role", "button");
+    d.setAttribute("aria-expanded", String(open));
+    d.onclick = () => { wdOpen = open ? null : t.id; redraw(); };
+    out.push(d);
+  }
+  if (w.more) out.push(para(`e ${plural(w.more, "altro", "altri")} più avanti`, true));
+  if (!tasks) out.push(para("niente", true));
+  return out;
+}
+function item(head, what) {
+  const d = document.createElement("div");
+  d.className = "item";
+  d.append(para(head), para(what, true));
+  return d;
+}
+// "oggi 18:00", "domani 09:00", "lun 09:00", "25/12 09:00", "15/6/2027 09:00", then how long: on the phone's clock.
+// A one-shot past its time is being handed over (or waits for the session to start): «adesso».
+function nextWhen(t) {
+  if (t <= Date.now() / 1000) return "adesso";
+  const d = new Date(t * 1000), n = new Date(), hm = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+  const day = days === 0 ? "oggi" : days === 1 ? "domani" : days < 7 ? DAYS[d.getDay()]
+    : `${d.getDate()}/${d.getMonth() + 1}${d.getFullYear() === n.getFullYear() ? "" : `/${d.getFullYear()}`}`;
+  return `${day} ${hm}, tra ${until(t)}`;
 }
 
 function modelChoice() {
@@ -1673,7 +1767,8 @@ function switchTo(id) {
   atEnd = true;
   showDown();
   sess = null;
-  $("session").hidden = $("model").hidden = $("busy").hidden = true;
+  $("session").hidden = $("model").hidden = $("busy").hidden = $("wd").hidden = true;
+  if (pop === "watchd") closePop();
   if (viewer.open) viewer.close();
   showBudget(null);
   st.loaded = false;  // its history is shown, not played
@@ -1762,14 +1857,14 @@ if (vv) {
 document.addEventListener("focusin", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusin"); });
 
 // With the keyboard up iOS lets a drag pan the whole app, header and all (the visual viewport moves over the
-// page; fit() would bring the app back, a step behind the finger). Only the log scrolls, and the box once its
-// lines overflow: a drag anywhere else is no scroll, and neither is one that pushes either of them past its end,
-// which iOS would hand on to the app.
+// page; fit() would bring the app back, a step behind the finger). Only the log scrolls, the box once its lines
+// overflow and the panel once it is taller than its room: a drag anywhere else is no scroll, and neither is one that
+// pushes any of them past its end, which iOS would hand on to the app.
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
   if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
-  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text");
+  const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)
       || (dy < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1)) ev.preventDefault();
@@ -1778,9 +1873,10 @@ document.addEventListener("touchmove", (ev) => {
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
 $("busy").onclick = $("status").onclick = () => togglePop("state");  // and the second line: ✨/⏳/💤, «pausa»…
 $("model").onclick = () => { if (models().length && mayAct()) togglePop("models"); };
+$("wd").onclick = () => togglePop("watchd");
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
-  if (pop && !ev.target.closest("#pop, #session, #model, #day, #title, #avatar, #unread, #busy, #status")) closePop();
+  if (pop && !ev.target.closest("#pop, #session, #model, #wd, #day, #title, #avatar, #unread, #busy, #status")) closePop();
 });
 
 $("clear").onclick = async () => {
