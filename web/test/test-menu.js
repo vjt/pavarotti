@@ -122,21 +122,21 @@ let P;
   let n = P.traces.length;
   tap(words("r1"), 200, 400);
   let c = P.card();
-  check("tall bubble, a tap mid screen: open, under the finger, centred on it",
-        open() && labels() === "copia|condividi|rispondi" && c.top === 408 && c.left === 200 - MW / 2 && inside().ok, inside().why);
+  check("tall bubble (a reply), a tap mid screen: open, ascolta first, under the finger, centred on it",
+        open() && labels() === "ascolta|copia|condividi|rispondi" && c.top === 408 && c.left === 200 - MW / 2 && inside().ok, inside().why);
   check("traced: the point, the side, the card, the room, numbers only",
-        since(n).includes(`pop open x=200 y=400 flip=0 at=112,408 size=176x140 room=8,63,382,810 drop=0`), since(n).join(" / "));
+        since(n).includes(`pop open x=200 y=400 flip=0 at=112,408 size=176x184 room=8,63,382,810 drop=0`), since(n).join(" / "));
   check("the bubble it is about is outlined", bub("r1").classList.contains("picked"));
   // near the log's bottom: under it if it fits, else over the finger
   const lb = P.logBox().bottom;  // 668
-  fresh("r1", 200, lb - 8);
-  check("near the bottom, room under: still under", open() && P.card().top === lb && inside().ok, inside().why);
+  fresh("r1", 200, lb - 50);  // 618: 8 + 184 to the room's bottom, 810
+  check("near the bottom, room under: still under", open() && P.card().top === lb - 42 && inside().ok, inside().why);
   esc();
   n = P.traces.length;
   tap(words("r1"), 200, lb - 3);
   c = P.card();
   check("near the bottom, no room under: over the finger (flip=1), whole", open() && c.top + c.h === lb - 3 - 8 && inside().ok, inside().why);
-  check("traced flip=1", since(n).some((t) => /^pop open x=200 y=665 flip=1 at=112,517 /.test(t)), since(n).join(" / "));
+  check("traced flip=1", since(n).some((t) => /^pop open x=200 y=665 flip=1 at=112,473 /.test(t)), since(n).join(" / "));
   // near the top of the log, and at the edges
   fresh("r1", 200, P.logBox().top + 4);
   check("near the log's top: under the finger", open() && P.card().top === P.logBox().top + 12 && inside().ok, inside().why);
@@ -177,7 +177,7 @@ let P;
   const u1y = () => P.logBox().top - P.scroll + 120;
   const openU1 = () => tap(words("u1"), 300, u1y());
   openU1();
-  check("u1 open", open() && labels() === "copia|condividi|rispondi");
+  check("u1 open: a message of one's own, no ascolta", open() && labels() === "copia|condividi|rispondi");
   closes("a tap outside (the header)", () => tap(d.querySelector("header"), 5, 5), "outside");
   openU1();
   closes("a tap on the log beside the bubbles", () => tap($("log"), 20, u1y()), "outside");
@@ -276,7 +276,7 @@ let P;
 
   // every trace of the menu is numbers and names, never words
   const pops = P.traces.filter((t) => /^(pop|sel)\b/.test(t));
-  const bad = pops.filter((t) => !/^(pop (open|follow \w+|close \w+|sel|copia|condividi|rispondi)|sel)( [a-z]+=[-\d,x]+)*$/.test(t));
+  const bad = pops.filter((t) => !/^(pop (open|follow \w+|close \w+|sel|ascolta|copia|condividi|rispondi)|sel)( [a-z]+=[-\d,x]+)*$/.test(t));
   check(`the menu's traces: numbers only (${pops.length})`, bad.length === 0, bad.join(" / "));
 
   console.log(`${pass}/${pass + fail}`);

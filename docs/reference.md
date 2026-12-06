@@ -97,6 +97,9 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
   `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)) and `perm` (an admin's
   page answers a permission request: `bin/voce-perm answer`, see [permission requests](permission-requests.md)). Of
   these, only a failed clear prints a line.
+- A `<time>-<id>.replay` file is a page's «ascolta» on reply `<id>`, never spoken: `voce-say --voice <id>` makes its
+  voice in the background, one at a time, and posts it for that page, `stt.log` says how. Not a `.json`, which a watcher from before
+  would hand to the session as a message: that one skips it, and the page hears that no watcher took it.
 - The session's `.claude/settings.local.json` (`WATCHD_DIR`'s) goes to the server when it changes on disk, checked
   every second, and once a minute: `bin/voce-settings show`, for an admin's page only. So do the session's pending
   permission requests, from the agent's `perm` dir (`voce-agent perm`): `bin/voce-perm list`.
@@ -150,6 +153,8 @@ voce-say --no-voice < text                     the text only; without it, `voice
 voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
 voce-say --show <id>                           one message of the history: `<id> <who> <time> "<text>"` (a RE= target)
 voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
+voce-say --voice <id>                          (the watcher) «ascolta» on a reply never spoken: synthesized now, with the
+                                               voices it was sent with, for the page waiting only
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
 voce-say --settings < json, --settings-done < json   (the watcher) the session's settings file, how a save went
 voce-say --perms < json, --perm-answer < json        (the watcher) the permission requests, how an answer went
@@ -207,7 +212,7 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
     (`settings`, `settings-done`, `perms`, `perm-done`, `perm-answer`) go only to admins' event streams, a request's
     push only to admins' devices, the requests' count in `peer` and `agents` only to admins' pages.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
-    `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`) needs
+    `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`, `api/replay-failed`) needs
     `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
     from an address in `VOCE_REPLY_FROM`.
   - Logs never carry the query string, so the token never reaches them.
@@ -232,7 +237,7 @@ icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-ag
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
-  voice/           each reply's WAV, removed when the reply leaves the history
+  voice/           each reply's WAV, spoken live or made for «ascolta», removed when the reply leaves the history
   images/ files/   everything sent either way, kept
   push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)
   speak.json       each person's choice: this agent's replies spoken or not

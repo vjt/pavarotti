@@ -33,11 +33,24 @@ Under /a/<id>/:
                                  work and wait, the time of its newest reply (the page's unread dot).
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
-    POST api/reply  {text, re?}  reply side (bin/voce-say) → the pages
-    POST api/reply-file?name=<its name>&text=<caption>&re=<id>   reply side: a file as a reply, kept in
-                                 files/ as the page's → the pages (an image shown, anything else a card)
+    POST api/reply  {text, re?, tts?}  reply side (bin/voce-say) → the pages. tts {voice?, remote?}: the piper
+                                 voices voce-say had (TTS_VOICE, TTS_VOICE_REMOTE), kept in the entry: «ascolta»
+                                 speaks it with them
+    POST api/reply-file?name=<its name>&text=<caption>&re=<id>&tts_voice=&tts_remote=   reply side: a file as a
+                                 reply, kept in files/ as the page's → the pages (an image shown, anything else a card)
     POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
-                                 history → the pages get its URL, GET api/voice/<id>, and play it
+                                 history → the pages get its URL, GET api/voice/<id>, and play it.
+                                 ?replay=1: made for «ascolta» (below), kept the same way, for the pages that asked
+                                 only: no `voice` event, no `voice` in the entry (a page would play it as a live one)
+    POST api/replay/<id>         page: «ascolta», reply <id> (one with words) spoken again → 200 {id, url, cached,
+                                 bytes, ms}, the page fetches url and plays it. Its voice is the kept one (cached:
+                                 true); a reply never spoken (speech off) is asked of the watcher, once however many
+                                 pages ask, as a <time>-<id>.replay file in the inbox (bin/voce-say --voice: bin/tts,
+                                 the reply's `tts`), and waited for up to REPLAY_POLL s: 202 {id, taken} meanwhile (the
+                                 page asks again), 503 {error} when it could not be made, or no watcher took it within
+                                 REPLAY_TAKE s; 404 for no such reply. Nothing else: no event, no push, the speaker's
+                                 choice as it was
+    POST api/replay-failed  {id, error}   reply side (voce-say --voice): that voice could not be made → the page waiting
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
                                  for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify}]: those
                                  its user opens, this one included (the page's switcher; notify: this person's
@@ -200,6 +213,17 @@ MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
+REPLAY_PATH = re.compile(r"api/replay/([0-9a-f]{8})")
+# «ascolta» on a reply never spoken: a page's request waits this long for the voice, then hears 202 and asks again (well
+# under a minute: a phone's browser, or a proxy, may give up on an answer that long in coming)
+REPLAY_POLL = 25
+# a request still in the inbox after this long: no watcher takes it (none runs, or one from before «ascolta», which skips
+# .replay files). The watcher takes its files in order, and its slowest, a transcription, takes seconds
+REPLAY_TAKE = 60
+# taken and still not made: voce-say gives bin/tts 300 s, then tries its post for 20
+REPLAY_MAX = 360
+# a piper voice (it_IT-paola-medium): bin/tts puts it in a file name and in the remote's command line
+TTS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 MAX_FILE = 500 * 1024 * 1024  # an image or any other file, from either side (an iPhone video of 94.5 MB was refused at 50)
 CHUNK = 1024 * 1024  # a kept file goes to disk, and back out, this much at a time: never whole in memory
 SNIFF = 16  # the bytes image_kind and file_ext look at
@@ -307,6 +331,13 @@ def file_label(name):
 def tidy(text):
     """Spaces collapsed within each line, the lines kept: the page's box has several."""
     return "\n".join(" ".join(line.split()) for line in text.strip().splitlines())
+
+
+def tts_of(voice, remote):
+    """{voice?, remote?}: the piper voices voce-say spoke a reply with (or would have), for «ascolta»; None for none.
+    A name that is not a voice's is left out (the reply goes all the same): «ascolta» then speaks with bin/tts's own."""
+    t = {k: v for k, v in (("voice", voice), ("remote", remote)) if isinstance(v, str) and TTS_NAME.fullmatch(v)}
+    return t or None
 
 
 def b64url(s):
@@ -539,6 +570,9 @@ class Hub:
         self.choices = {k: json.loads(read_file(os.path.join(data, f"{k}.json")) or b"{}") for k in CHOICES}
         self.waiting = {}  # inbox path → message id
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
+        # «ascolta»: reply id → its voice asked of the watcher and not made yet, {done: an Event, t0: monotonic() of the
+        # request, file: its request in the inbox, error: why it could not be made}
+        self.replays = {}
         self.state = None  # the session's, from the watcher: context fill, model, busy, subagents, models
         # the session's .claude/settings.local.json, as the watcher last posted it, and the outcomes of the latest writes:
         # for the admins' pages only, the event streams in `admins`
@@ -675,21 +709,78 @@ class Hub:
     def _save(self):
         self.history = self.history[-self.keep:]
         write_atomic(self.history_file, json.dumps(self.history, ensure_ascii=False, indent=0))
-        kept = {e["id"] + ".wav" for e in self.history if e.get("voice")}
-        for name in os.listdir(self.voice_dir):  # a reply's audio goes with it
+        kept = {e["id"] + ".wav" for e in self.history if e["who"] == "claude"}
+        for name in os.listdir(self.voice_dir):  # a reply's audio goes with it (spoken live, or made for «ascolta»)
             if name not in kept and not name.startswith(".tmp-"):
                 os.unlink(os.path.join(self.voice_dir, name))
 
-    def voice(self, mid, wav):
+    def voice(self, mid, wav, replay=False):
+        """A reply's voice, kept in voice/. Live: the pages are told (event `voice`, the entry's `voice`) and play it. Made
+        for «ascolta» (replay): only the pages waiting on api/replay get it. Either one answers those."""
         with self.lock:
             for e in reversed(self.history):
                 if e["id"] == mid and e["who"] == "claude":
                     write_atomic(os.path.join(self.voice_dir, mid + ".wav"), wav)
-                    e["voice"] = f"api/voice/{mid}"  # relative: the page is at /a/<id>/
-                    self._save()
-                    self._broadcast("voice", {"id": mid, "url": e["voice"]})
+                    r = self.replays.pop(mid, None)
+                    if r:
+                        r["done"].set()
+                    if not replay:
+                        e["voice"] = f"api/voice/{mid}"  # relative: the page is at /a/<id>/
+                        self._save()
+                        self._broadcast("voice", {"id": mid, "url": e["voice"]})
                     return len(self.pages)
         return None
+
+    def replay(self, mid, wait):
+        """«ascolta»: reply `mid`'s voice for a page. Kept: at once. Never made (speech off): asked of the watcher, once
+        however many pages ask (a <time>-<id>.replay file in the inbox: never a .json, which a watcher from before would
+        hand to the session as a message), and waited for up to `wait` s. Returns (how, info): ("cached", bytes);
+        ("made", (bytes, ms since the request)); ("wait", taken: the watcher took the request); ("failed", why);
+        ("none", None) for no reply with words."""
+        path = os.path.join(self.voice_dir, mid + ".wav")
+        with self.lock:
+            e = next((e for e in reversed(self.history) if e["id"] == mid), None)
+            if not e or e["who"] != "claude" or not e.get("text"):
+                return "none", None
+            if os.path.exists(path):
+                return "cached", os.path.getsize(path)
+            r = self.replays.get(mid)
+            if r is None:
+                r = self.replays[mid] = {"done": threading.Event(), "t0": time.monotonic(), "file": self._name(f"{mid}.replay"),
+                                         "error": None}
+                write_atomic(r["file"], json.dumps({"replay": mid, "time": now()}))
+        r["done"].wait(wait)
+        with self.lock:
+            if os.path.exists(path):
+                return "made", (os.path.getsize(path), int((time.monotonic() - r["t0"]) * 1000))
+            if not r["error"]:
+                taken, age = not os.path.exists(r["file"]), time.monotonic() - r["t0"]
+                if not taken and age > REPLAY_TAKE:
+                    r["error"] = "no watcher took it"
+                elif age > REPLAY_MAX:
+                    r["error"] = "not made in time"
+                else:
+                    return "wait", taken
+                self._replay_end(mid, r)
+            return "failed", r["error"]
+
+    def _replay_end(self, mid, r):
+        """A request that ended without a voice: out of the inbox if still there, its other waiters told (under the lock)."""
+        if self.replays.get(mid) is r:
+            del self.replays[mid]
+        try:
+            os.unlink(r["file"])
+        except FileNotFoundError:
+            pass
+        r["done"].set()
+
+    def replay_failed(self, mid, why):
+        with self.lock:
+            r = self.replays.get(mid)
+            if r:
+                r["error"] = why
+                self._replay_end(mid, r)
+            return r is not None
 
     def voice_file(self, mid):
         return read_file(os.path.join(self.voice_dir, mid + ".wav"))
@@ -780,10 +871,12 @@ class Hub:
             self._tell_peeks()
             return len(self.pages)
 
-    def reply(self, text, re, kept=None):
+    def reply(self, text, re, kept=None, tts=None):
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
         if re:
             entry["re"] = re
+        if tts:  # the voices it is spoken with, if «ascolta» ever needs to make it
+            entry["tts"] = tts
         if kept is not None:  # a file (upload, ext, its name)
             entry.update(self.store(self._name(entry["id"]), *kept))
         with self.lock:
@@ -1530,9 +1623,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, err or "ev")
             log(f"{self.client_address[0]} {agent['id']} page: {ev.encode('unicode_escape').decode()}")
             return self.send(204)
+        m = REPLAY_PATH.fullmatch(path)
+        if m:  # «ascolta»: any role may listen; numbers only in the log, as the page's trace
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            how, info = hub.replay(m[1], REPLAY_POLL)
+            where = f"{self.client_address[0]} {agent['id']} replay id={m[1]}"
+            if how == "none":
+                return self.fail(404, "no such reply")
+            if how == "wait":
+                log(f"{where} wait taken={int(info)}")
+                return self.send(202, {"id": m[1], "taken": info})
+            if how == "failed":
+                log(f"{where} failed: {info}")
+                return self.send(503, {"error": info})
+            size, ms = (info, 0) if how == "cached" else info
+            log(f"{where} cached={int(how == 'cached')} ms={ms} bytes={size}")
+            return self.send(200, {"id": m[1], "url": f"api/voice/{m[1]}", "cached": how == "cached", "bytes": size, "ms": ms})
         m = VOICE_PATH.fullmatch(path)
         if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done", "api/settings-file",
-                              "api/settings-done", "api/perms", "api/perm-answer")):
+                              "api/settings-done", "api/perms", "api/perm-answer", "api/replay-failed")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -1543,20 +1653,20 @@ class Handler(BaseHTTPRequestHandler):
             wav = self.wav(MAX_VOICE)
             if wav is None:
                 return
-            pages = hub.voice(m[1], wav)
+            pages = hub.voice(m[1], wav, replay=parse_qs(urlsplit(self.path).query).get("replay") == ["1"])
             if pages is None:
                 return self.fail(404, "no such reply")
             return self.send(200, {"id": m[1], "pages": pages})
         if path == "api/reply-file":
             q = parse_qs(urlsplit(self.path).query)
-            text, re_, name = (q.get(k, [""])[0] for k in ("text", "re", "name"))
+            text, re_, name, voice, remote = (q.get(k, [""])[0] for k in ("text", "re", "name", "tts_voice", "tts_remote"))
             if len(text) > MAX_SAY:
                 return self.fail(400, "text")
             up = self.upload_file(lambda t: True, MAX_FILE, hub.file_dir)
             if up is None:
                 return
             tmp, head = up
-            entry, pages = hub.reply(text.strip(), re_, (tmp, file_ext(name, head), file_label(name)))
+            entry, pages = hub.reply(text.strip(), re_, (tmp, file_ext(name, head), file_label(name)), tts_of(voice, remote))
             self.notify(agent, hub, f"📎 {entry['filename']}\n{entry['text']}".strip())
             return self.send(200, {"id": entry["id"], "pages": pages, "file": entry["file"], "speak": self.wanted(agent, hub)})
         if path == "api/settings-file":
@@ -1596,6 +1706,13 @@ class Handler(BaseHTTPRequestHandler):
             res = {k: obj[k] for k in ("req", "ok", "error") if obj.get(k) is not None}
             log(f"{self.client_address[0]} {agent['id']} perm answer {res['req']} {'ok' if res['ok'] else 'refused'}")
             return self.send(200, {"pages": hub.perm_answered(res)})
+        if path == "api/replay-failed":
+            mid, why = (obj.get("id"), obj.get("error")) if obj else (None, None)
+            if not (isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{8}", mid) and isinstance(why, str) and 0 < len(why) <= 300):
+                return self.fail(400, err or "id, error")
+            waited = hub.replay_failed(mid, why)
+            log(f"{self.client_address[0]} {agent['id']} replay id={mid} not made{'' if waited else ' (nobody waits)'}: {why}")
+            return self.send(200, {"id": mid, "waited": waited})
         if path == "api/settings-done":
             if not (obj and settings_done_ok(obj)):
                 return self.fail(400, err or "req, ok, error, problems, hash, backup, unchanged")
@@ -1627,7 +1744,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(400, err or "text")
         if re_ is not None and not isinstance(re_, str):
             return self.fail(400, "re")
-        entry, pages = hub.reply(text.strip(), re_)
+        tts = obj.get("tts") if isinstance(obj.get("tts"), dict) else {}
+        entry, pages = hub.reply(text.strip(), re_, tts=tts_of(tts.get("voice"), tts.get("remote")))
         self.notify(agent, hub, entry["text"])
         return self.send(200, {"id": entry["id"], "pages": pages, "speak": self.wanted(agent, hub)})
 

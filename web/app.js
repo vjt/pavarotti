@@ -256,8 +256,9 @@ log.addEventListener("dblclick", (ev) => {
 });
 
 // ---- a message's words, whole, as Telegram's: a tap on a bubble (not on a link, a button, a picture or a video) opens a
-// menu where the finger was: «copia» puts its words on the clipboard, «condividi» gives them to the phone's share sheet
-// (where there is one), «rispondi» answers it. Both inside the tap, as the clipboard and the sheet want. The words are
+// menu where the finger was: «ascolta» (a reply with words) speaks it again, «copia» puts its words on the clipboard,
+// «condividi» gives them to the phone's share sheet (where there is one), «rispondi» answers it. All inside the tap, as
+// the context, the clipboard and the sheet want. The words are
 // the message's own (`e.text`, links as written), never the bubble's: no quote, name or time; a file or a picture gives
 // its caption. A long press stays the phone's (part of the words, a link's or a picture's menu): nothing here stands in
 // its way, and a tap while words are selected only ends the selection. The swipe and a double click still reply.
@@ -291,6 +292,7 @@ function openMenu(el, x, y) {
   const m = msgs.get(el.dataset.id);
   if (!m) return;
   const items = [];
+  if (m.e.who === "claude" && m.e.text) items.push(menuItem("ascolta", () => ascolta(m)));
   if (m.e.text && navigator.clipboard) items.push(menuItem("copia", (b) => copyText(m, b)));
   if (m.e.text && navigator.share) items.push(menuItem("condividi", () => shareText(m)));
   items.push(menuItem("rispondi", () => { closeMenu("done"); setReply(m.e.id); }));
@@ -952,7 +954,7 @@ function enqueue(id, url) {
   if (st.played.has(id)) return;
   st.played.add(id);
   if (!speakOn) return;  // only written, for this person
-  if (!st.ctx) return;  // before the first «parla» the replies are only shown; in pausa they play too:
+  if (!st.ctx) return;  // before the first «parla» (or «ascolta») the replies are only shown; in pausa they play too:
   st.queue.push({ id, url: at(url) });  // «pausa» stops what plays then, not the answer to what was just said
   pump();
 }
@@ -1016,6 +1018,8 @@ async function pump() {
     trace(`play start s=${buf.duration.toFixed(1)} fetch=${Math.round(performance.now() - t0)} ${audioState()}`);
     src.start();
     st.playAt = st.ctx.currentTime;
+    const pm = msgs.get(id);
+    if (pm && pm.cut) { pm.cut = false; stamp(pm); }  // «interrotta» before, heard again from the start («ascolta»)
   } catch (err) {
     trace(`play error ${err.name || ""} ${err.message || ""}`);
     conv(`voce non riprodotta: ${err.message || err.name}`, true);  // the text is there, listening goes on
@@ -1034,11 +1038,13 @@ function holdReply() {
 
 // A new message from the page stops the reply at once, playing or on its way, and the rest of the queue with it
 // (the talk moved on); a reply that played keeps its text, marked. why: barge (talked over it), typed, file,
-// utterance (one heard as words, barge-in or not), switch (another agent in front). Replies that come after it play
-// as usual.
-function stopReply(why) {
-  if (st.queue.length) trace(`queue dropped ${why} n=${st.queue.length}`);
-  st.queue = [];
+// utterance (one heard as words, barge-in or not), switch (another agent in front), replay («ascolta»: the queue is
+// kept, `keep`, its head the reply asked for). Replies that come after it play as usual.
+function stopReply(why, keep = false) {
+  if (!keep) {
+    if (st.queue.length) trace(`queue dropped ${why} n=${st.queue.length}`);
+    st.queue = [];
+  }
   if (!st.speaking) return;
   if (st.playing) {
     const m = msgs.get(st.playId);
@@ -1046,6 +1052,41 @@ function stopReply(why) {
   }
   st.barged = why;
   st.finish(why);
+}
+
+// «ascolta», in a reply's menu: its voice once more, on demand, whether it came with the speaker off or was heard already.
+// It plays as any reply plays (pump: in front only, never over a sentence being said, the music paused), at the head of
+// the queue: what plays now stops for it, the replies waiting behind stay and follow it. The context is made, or resumed,
+// inside the tap, as iOS wants. The voice is the server's, api/replay/<id>: the one kept, or one the host makes now (the
+// reply's own voices) and keeps, so that a second tap is instant; while it is being made the server answers 202 and the
+// page asks again. Nothing else changes: the speaker's choice (off, the next replies stay written only), the others.
+let replayN = 0;  // the latest «ascolta»: the voice of an earlier one, still on its way, is dropped
+async function ascolta(m) {
+  closeMenu("done");
+  const id = m.e.id, a = cur.id, n = ++replayN, t0 = performance.now();
+  if (!AC) return conv("questo browser non riproduce l'audio", true);
+  audioCtx();
+  // the microphone closed: the loudspeaker, as in «pausa»; open, the session records and plays already
+  if (!st.on) try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ }
+  resume();
+  st.played.add(id);  // its live voice, if still on its way, plays no second time
+  let made = false;  // the server made it while this tap waited (cached=0)
+  for (;;) {
+    const r = await fetch(at(`api/replay/${id}`, a), { method: "POST" }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    if (n !== replayN || a !== cur.id) return trace(`replay id=${id} drop`);
+    if (r && r.status === 202) { made = true; conv("preparo la voce…"); continue; }
+    if (!r || !r.ok) {
+      if (r && r.status === 401) return unauthorized();
+      trace(`replay id=${id} fail status=${r ? r.status : 0} ms=${Math.round(performance.now() - t0)}`);
+      return conv(`voce non pronta: ${j.error || (r ? `HTTP ${r.status}` : "rete")}`, true);
+    }
+    trace(`replay id=${id} cached=${j.cached && !made ? 1 : 0} ms=${Math.round(performance.now() - t0)} bytes=${j.bytes}`);
+    if (made) conv("");
+    st.queue = st.queue.filter((q) => q.id !== id);
+    st.queue.unshift({ id, url: at(j.url, a) });
+    return st.speaking ? stopReply("replay", true) : pump();
+  }
 }
 
 // Someone talks over the reply. The utterance goes on as an ordinary one.
@@ -1315,6 +1356,23 @@ async function wakeLock() {
   } catch { /* not granted: the screen may lock, and iOS then closes the microphone */ }
 }
 
+// The one context, that records and plays, made inside the first tap that needs it («parla», «ascolta»): iOS lets a page
+// start audio only from one.
+function audioCtx() {
+  if (st.ctx) return;
+  try { st.ctx = new AC({ sampleRate: 48000 }); } catch { st.ctx = new AC(); }  // an older one takes no rate
+  st.sink = st.ctx.createGain();
+  st.sink.gain.value = 0;
+  st.sink.connect(st.ctx.destination);
+  // iOS interrupts a context (the microphone opening, a call): no frames until it runs again
+  st.ctx.onstatechange = () => {
+    trace(`ctx ${st.ctx.state}`);
+    if (st.ctx.state !== "running" && st.live) { st.live = false; showAir(); render(); }  // lit again by a frame
+    if (st.ctx.state === "running") pump();  // a reply that waited for it
+    else if (st.on) resume();
+  };
+}
+
 // Everything here runs inside the tap: iOS lets a page start audio, and speak, only from one.
 function setOn(on, why = "tap") {
   trace(`${why} ${on ? "parla" : "pausa"}`);
@@ -1328,19 +1386,7 @@ function setOn(on, why = "tap") {
       setOn(false, "no audio:");
       return conv("questo browser non registra: scrivi", true);
     }
-    if (!st.ctx) {
-      try { st.ctx = new AC({ sampleRate: 48000 }); } catch { st.ctx = new AC(); }  // an older one takes no rate
-      st.sink = st.ctx.createGain();
-      st.sink.gain.value = 0;
-      st.sink.connect(st.ctx.destination);
-      // iOS interrupts a context (the microphone opening, a call): no frames until it runs again
-      st.ctx.onstatechange = () => {
-        trace(`ctx ${st.ctx.state}`);
-        if (st.ctx.state !== "running" && st.live) { st.live = false; showAir(); render(); }  // lit again by a frame
-        if (st.ctx.state === "running") pump();  // a reply that waited for it
-        else if (st.on) resume();
-      };
-    }
+    audioCtx();
     // one session that records and plays (iOS 17+); the microphone would make it so anyway
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch { /* older iOS */ }
     st.frames = 0;  // the first level line counts this microphone only, not what came before «pausa»

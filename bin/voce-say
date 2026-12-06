@@ -19,10 +19,16 @@
                                      the sender's name): the one a RE=<id> answers
     voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
                                      nothing was understood; prints `heard id=<id> pages=<n>`
+    voce-say --voice <id>            the watcher: a page's «ascolta» on reply <id>, never spoken (speech off): its words,
+                                     from the history, synthesized now as above, with the voices the reply was sent with
+                                     (its `tts`, else bin/tts's own), and posted for the pages waiting on it only:
+                                     `voiced id=…`, or `voice: none (<why>)`, which the server is told
 
     voce-say --no-voice < text       the text only; and nothing is synthesized when the server says nobody wants
                                      this reply spoken (the people with the page in front, else anybody who opens
-                                     the agent, turned the speaker off): `voice: skipped (speech off)`
+                                     the agent, turned the speaker off): `voice: skipped (speech off)`. Either way
+                                     a reply carries TTS_VOICE and TTS_VOICE_REMOTE, when set: the page's «ascolta»
+                                     speaks it with them
     voce-say --state < json          the watcher: the session's state (context, model, busy, subagents, the
                                      models it may be switched to) → the page
     voce-say --model-done < json     the watcher: {name, result, line}, how a switch of model went → the page
@@ -67,6 +73,13 @@ def load_env(path):
 PAV = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 MAX_FILE = 500 * 1024 * 1024  # the server's cap
 HEIC = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+TTS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")  # a piper voice: the server's, and bin/tts puts it in a command line
+TTS_ENV = (("voice", "TTS_VOICE"), ("remote", "TTS_VOICE_REMOTE"))
+
+
+def tts_env():
+    """The voices this reply is spoken with, as the server keeps them ({voice?, remote?}): bin/tts's own when unset."""
+    return {k: os.environ[v] for k, v in TTS_ENV if TTS_NAME.fullmatch(os.environ.get(v, ""))}
 
 
 def call(env, method, path, body=None, ctype="application/json"):
@@ -95,8 +108,9 @@ def call(env, method, path, body=None, ctype="application/json"):
         time.sleep(2)
 
 
-def voice(env, rid, text):
-    """bin/tts (the remote when it answers), then a WAV for the page: every browser decodes WAV."""
+def voice(env, rid, text, replay=False):
+    """bin/tts (the remote when it answers), then a WAV for the page: every browser decodes WAV. replay: made for
+    «ascolta», for the pages waiting on it only. None once posted, else why not."""
     with tempfile.TemporaryDirectory() as d:
         t0 = time.monotonic()
         spoken = re.sub(r"https?://\S+", "link", text)  # the page shows the address; nobody wants it read out
@@ -106,16 +120,30 @@ def voice(env, rid, text):
         where = next((w.split(": ", 1)[1] for w in p.stderr.decode(errors="replace").splitlines()
                       if w in ("tts: remote", "tts: local")), "?")
         if p.returncode:
-            return print(f"voice: none (tts failed, exit {p.returncode}, {where}, {ms} ms)")
+            return f"tts failed, exit {p.returncode}, {where}, {ms} ms"
         wav = os.path.join(d, "r.wav")
         p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "r.ogg"),
                             "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", wav], stderr=subprocess.PIPE)
         if p.returncode:
-            return print(f"voice: none (ffmpeg failed: {p.stderr.decode(errors='replace').strip()[:200]})")
+            return f"ffmpeg failed: {p.stderr.decode(errors='replace').strip()[:200]}"
         with open(wav, "rb") as f:
             data = f.read()
-    r = call(env, "POST", f"voice/{rid}", data, "audio/wav")
+    r = call(env, "POST", f"voice/{rid}{'?replay=1' if replay else ''}", data, "audio/wav")
     print(f"voiced id={rid} where={where} ms={ms} bytes={len(data)} pages={r['pages']}")
+    return None
+
+
+def spoken(env, rid, text, replay=False):
+    """voice(), its failure printed as `voice: none (<why>)`; why, or None."""
+    try:
+        why = voice(env, rid, text, replay)
+    except (OSError, subprocess.SubprocessError) as e:
+        why = str(e)
+    except SystemExit as e:  # the audio POST failed: the text is out all the same
+        why = str(e.code)
+    if why:
+        print(f"voice: none ({why})")
+    return why
 
 
 def send_file(env, path, caption, re_id):
@@ -132,7 +160,8 @@ def send_file(env, path, caption, re_id):
             jpg = os.path.join(d, "f.jpg")
             if subprocess.run(["magick", path, "-quality", "90", jpg], capture_output=True).returncode == 0:
                 path, name = jpg, os.path.splitext(name)[0] + ".jpg"
-        q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {})})
+        q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {}),
+                                    **{f"tts_{k}": v for k, v in tts_env().items()}})
         with open(path, "rb") as f:
             return call(env, "POST", f"reply-file?{q}", f, "application/octet-stream")
 
@@ -146,6 +175,7 @@ def main():
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--show", metavar="ID", help="print one message of the history")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
+    ap.add_argument("--voice", metavar="ID", help="synthesize reply ID now, for the page's «ascolta»")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
     ap.add_argument("--state", action="store_true", help="the session's state, JSON on stdin")
     ap.add_argument("--model-done", action="store_true", help="how a switch of model went, JSON on stdin")
@@ -167,6 +197,22 @@ def main():
         who = "claude" if e["who"] == "claude" else e.get("from") or "user"
         what = (f"📄 {e['filename']} " if e.get("filename") else "📷 " if e.get("image") else "") + (e.get("text") or "")
         print(f"{e['id']} {who} {e['time']} {json.dumps(what.strip(), ensure_ascii=False)}")
+        return
+    if a.voice:
+        e = next((e for e in call(env, "GET", "history")["entries"] if e["id"] == a.voice and e["who"] == "claude"), None)
+        if e and e.get("text"):
+            tts = e.get("tts") if isinstance(e.get("tts"), dict) else {}
+            for k, var in TTS_ENV:  # the reply's own voices; bin/tts's when it has none
+                if isinstance(tts.get(k), str) and TTS_NAME.fullmatch(tts[k]):
+                    os.environ[var] = tts[k]
+                else:
+                    os.environ.pop(var, None)
+            why = spoken(env, a.voice, e["text"], replay=True)
+        else:
+            why = "no such reply with words"
+            print(f"voice: none ({why})")
+        if why:  # the page waiting on it hears so at once
+            call(env, "POST", "replay-failed", {"id": a.voice, "error": why[:300]})
         return
     if a.pending:
         data = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent)
@@ -207,18 +253,14 @@ def main():
     elif not text:
         sys.exit("voce-say: empty text on stdin")
     else:
-        r = call(env, "POST", "reply", {"text": text, **({"re": a.re} if a.re else {})})
+        tts = tts_env()
+        r = call(env, "POST", "reply", {"text": text, **({"re": a.re} if a.re else {}), **({"tts": tts} if tts else {})})
         print(f"sent id={r['id']} pages={r['pages']}", flush=True)
     if text and not a.no_voice and r.get("speak") is False:
         # nobody wants it spoken (the page's speaker button): no synthesis, no machine woken for it
         print("voice: skipped (speech off)")
     elif text and not a.no_voice:
-        try:
-            voice(env, r["id"], text)
-        except (OSError, subprocess.SubprocessError) as e:
-            print(f"voice: none ({e})")
-        except SystemExit as e:  # the audio POST failed: the text is out all the same
-            print(f"voice: none ({e.code})")
+        spoken(env, r["id"], text)
 
 
 if __name__ == "__main__":

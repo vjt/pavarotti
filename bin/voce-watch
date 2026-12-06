@@ -50,6 +50,11 @@
 #                                    does (via pavarotti), only for a request still pending; the outcome goes to the page
 #                                    (voce-say --perm-answer), never to stdout. Not from an admin, or older than 2 min:
 #                                    refused.
+# <time>-<id>.replay: {replay: "<id>", time}   a page's «ascolta» on reply <id>, never spoken (speech off): `voce-say
+#                                    --voice <id>` synthesizes it (bin/tts, the voices the reply was sent with) and posts
+#                                    it for the pages waiting, in the background (never holds up a message); the outcome
+#                                    goes to stt.log, never to stdout. Not a .json: a watcher from before this would have
+#                                    handed it to the session as a MSG, and skips it.
 # The session's .claude/settings.local.json, as bin/voce-settings shows it, goes to the server (voce-say --settings) when
 # it changes on disk, checked every SETTINGS_EVERY s, and once a minute anyway (settings_loop): an admin's page shows it.
 # So do its pending permission requests and how the last ones ended (bin/voce-perm list, voce-say --perms: perm_check).
@@ -304,6 +309,17 @@ wake() {
   rm -f -- "$f"
   if [[ $fresh != true ]]; then log "wake: stale marker dropped"; return; fi
   ( r=$("$PAV/bin/wake" 2>&1); log "wake: ${r:-?}" ) </dev/null >/dev/null 2>&1 &
+}
+
+# «ascolta» on a reply never spoken: its voice made now, in the background, one at a time (a page may ask for many: bin/tts
+# may run locally, and each run is a piper). However late (this watcher was down), the voice is kept, and the next
+# tap is instant.
+replay_msg() {
+  local f=$1 id
+  id=$(jq -er '.replay | select(type == "string" and test("^[0-9a-f]{8}$"))' "$f" 2>/dev/null)
+  rm -f -- "$f"
+  if [[ -z $id ]]; then log "replay: unreadable request dropped"; return; fi
+  ( flock 9; r=$("${SAY[@]}" --voice "$id" 2>&1 9>&-); log "replay: id=$id ${r//$'\n'/ }" ) 9>"$DATA/.replay.lock" </dev/null >/dev/null 2>&1 &
 }
 
 clear_session() {
@@ -627,7 +643,9 @@ model_switch() {
 emit() {
   local f=$1 name kind
   name=${f##*/}
-  [[ $name == *.json && $name != .* && -f $f ]] || return 0
+  [[ $name != .* && -f $f ]] || return 0
+  if [[ $name == *.replay ]]; then replay_msg "$f"; return; fi
+  [[ $name == *.json ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
                  elif (.settings | type) == "object" then "settings" elif (.perm | type) == "object" then "perm"
                  elif .audio == true then "audio" elif (.image | type) == "string" then "image"
@@ -669,7 +687,7 @@ INW_CHILD=$INW_PID
 while IFS= read -r l <&3; do
   [[ $l == "Watches established." ]] && break
 done
-for f in "$INBOX"/*.json; do emit "$f"; done
+for f in "$INBOX"/*.json "$INBOX"/*.replay; do emit "$f"; done
 while IFS= read -r name <&3; do
   emit "$INBOX/$name"
 done

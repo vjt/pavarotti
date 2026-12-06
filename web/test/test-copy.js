@@ -44,7 +44,7 @@ let P;
 
   check("nothing open at first", !open() && !d.querySelector(".picked"));
   tap(words("r1"));
-  check("a tap on the words: the menu, copia | condividi | rispondi, outside the bubble and the log", labels("r1") === "copia|condividi|rispondi"
+  check("a tap on a reply's words: the menu, ascolta | copia | condividi | rispondi, outside the bubble and the log", labels("r1") === "ascolta|copia|condividi|rispondi"
         && !bub("r1").contains($("menu")) && !$("log").contains($("menu")) && $("menu").getAttribute("role") === "menu", labels("r1"));
   check("the old row is gone: nothing added to the bubble", !d.querySelector(".acts") && bub("r1").lastElementChild.tagName === "SMALL");
   // copia: inside the tap, the message's own words, whole
@@ -106,7 +106,7 @@ let P;
   check("⤴ of the picture still there", Boolean(bub("i1").querySelector(".share")));
   // a file with no caption, a voice not yet heard: only rispondi
   tap(bub("f1").querySelector("small"));
-  check("a file without caption: only rispondi", labels("f1") === "rispondi", labels("f1"));
+  check("a reply's file without caption: only rispondi (nothing to say: no ascolta)", labels("f1") === "rispondi", labels("f1"));
   tap(words("v1"));
   check("a voice not yet heard: only rispondi", labels("v1") === "rispondi", labels("v1"));
   tap($("log"));

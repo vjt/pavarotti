@@ -52,8 +52,15 @@ the floor drops, and voices behind would trigger. Whisper's stock phrases are ha
 ([reference](reference.md#binvoce-watch-agent)).
 
 **Replies.** Each reply plays once, never over a sentence being said, and only while the page is in front.
-Replies that were already in the history when the page loaded, or that came before the first «parla», are
-only shown. In «pausa», replies still play, through the loudspeaker. `voce-say` says «link» in place of an address.
+Replies that were already in the history when the page loaded, or that came before the first «parla» (or «ascolta»),
+are only shown. In «pausa», replies still play, through the loudspeaker. `voce-say` says «link» in place of an address.
+
+**Listening again.** «ascolta», in a reply's menu (one with words), plays it once more: one that came with the speaker
+off, or one heard already. It plays as a reply plays, at the head of the queue: what plays then stops for it, the replies
+waiting stay and follow. Its voice is the one kept with the reply; a reply never spoken is synthesized then, on the host
+(`voce-watch` runs `voce-say --voice`: `bin/tts`, with the voices the reply was sent with), and kept, so a second tap is
+instant; meanwhile the page says «preparo la voce…». It is a one-off: the speaker's choice stays as it was, nothing is
+pushed, the other pages play nothing. Trace `replay id= cached=0|1 ms= bytes=`.
 
 **Replies**, as Telegram's: swipe a bubble right (with a mouse, double click it) and it waits over the box, its author and
 words, with ✕ to drop it. The next message, typed, said, a picture or a file, answers it: the server quotes it from its
@@ -62,7 +69,7 @@ The reply shows its quote on top; a tap on the quote goes to the message, and li
 
 **Copying.** A tap on a bubble (not on a link, a button, a picture or a video) opens a menu where the finger was, as
 Telegram's: a card over the page, whole on screen with the keyboard up or not, under the finger or over it when there is
-no room under. «copia» puts the message's whole words on the clipboard (✓ «copiato» on the button, then the menu closes),
+no room under. «ascolta» (on a reply) speaks it again, see above. «copia» puts the message's whole words on the clipboard (✓ «copiato» on the button, then the menu closes),
 «condividi» gives them to the phone's share sheet where there is one, «rispondi» answers it. The words are the message's
 own, links as written, without its quote, name or time; a file or a picture gives its caption, a voice message its
 transcript. A long press stays the phone's (selecting part of the words, a link's or a picture's menu), and a tap while
