@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-01-01T10:00:00.000Z","message":{"role":"user","content":"Check the backups and the logs, in the background."}}
+{"type":"assistant","timestamp":"2026-01-01T10:00:05.000Z","message":{"model":"claude-test","role":"assistant","content":[{"type":"text","text":"Five agents on it."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_read_input_tokens":42000,"cache_creation_input_tokens":0,"output_tokens":5}}}
