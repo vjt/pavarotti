@@ -109,13 +109,17 @@ The session's state is collected from these places:
   which wins over the transcript's, plus since when and the spinner's text.
 - **The subagents**: Claude Code's `subagents/agent-*.jsonl` of the last 4 hours with their `.meta.json`: shown while
   written in the last 15 minutes, or while they wait on background work; finished ones for 10 minutes. Whether each
-  works comes from the end of its transcript (its turn ended: `wait`).
+  works comes from the end of its transcript (its turn ended: `wait`; its hand-back: finished). Its last tool call
+  too: the tool, when it was made (`tat`), and `run` while no result for it came yet. The page shows it as the last
+  one, with its time, unless it still runs.
 - **Background work**, the session's (`bg`) and each subagent's: read from the whole transcript, through grep (~50 ms
   for 11 MB). A start is a tool result that begins with the harness's own words (a command run in or moved to the
   background, a Monitor started, a background agent launched or resumed); an end is that task's
-  `<task-notification>` (completed, failed, killed or stopped) or a TaskStop. Not known: a finished subagent's (no
-  notice reaches its transcript), work started before a `/clear` (another transcript), anything started with `&` or
-  `nohup`.
+  `<task-notification>` (completed, failed, killed or stopped), a TaskStop, or the subagent's hand-back (it ends
+  them all). A message that resumes the subagent's own parent starts nothing: the parent's end never reaches it. Of
+  a subagent's, the oldest three also by name (`waits`): the description of the call that started each, else its
+  message's summary, else its command. Not known: work started before a `/clear` (another transcript), anything
+  started with `&` or `nohup`.
 - **The budget**, for an agent with `voce-agent budget <id> on`: `VOCE_BUDGET`'s output, every 5 minutes.
   The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
   reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage

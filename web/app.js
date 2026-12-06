@@ -1370,6 +1370,8 @@ const counts = (s) => ({ busy: Boolean(s.busy), bg: s.bg || 0, subs: (s.subs || 
                          wait: (s.subs || []).filter((a) => a.wait && a.bg).length });
 
 // "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
+// "13:20", the phone's own time, from an epoch in seconds
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 function ago(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
@@ -1441,11 +1443,7 @@ function stateLines() {
     box.append(para(`subagenti: ${[c.subs && `${c.subs} al lavoro`, c.wait && `${c.wait} in attesa del background`,
                                    idle && `${idle} ${idle === 1 ? "fermo" : "fermi"}`,
                                    done.length && `${done.length} ${done.length === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
-    for (const a of subs) {
-      box.append(subBlock(a.desc, [a.model, `da ${ago(a.start)}`, a.tool && `${a.tool} ${ago(a.last)} fa`,
-                                   a.bg && `${plural(a.bg, "job", "job")} in background`].filter(Boolean).join(" · "),
-                          false, glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
-    }
+    for (const a of subs) box.append(subBlock(a.desc, subLines(a), false, glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
     for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
     out.push(box);
   }
@@ -1457,12 +1455,27 @@ function stateLines() {
   }
   return out;
 }
+// A running subagent's lines under its description, each its own: model and since when; its last tool call, a past one
+// with the time it was made, unless it still runs (no result yet: then the current one, since when); what it waits on
+// in the background, by name (the watcher's oldest three, `bg` counting them all), or what runs there while it works.
+// An older watcher sends no `tat`, `run`, `waits`: the tool's name alone, the count of the jobs.
+function subLines(a) {
+  const out = [`${a.model} · da ${ago(a.start)}`];
+  if (a.tool) out.push(a.run ? `in corso: ${a.tool} da ${ago(a.tat)}` : `ultimo: ${a.tool}${a.tat ? ` ${hhmm(a.tat)}` : ""}`);
+  if (a.bg) {
+    const named = a.waits || [], more = a.bg - named.length;
+    out.push(`${a.wait ? "in attesa" : "in background"}: ${named.length
+      ? named.join(" · ") + (more > 0 ? ` · e ${plural(more, "altro", "altri")}` : "") : plural(a.bg, "job", "job")}`);
+  }
+  return out;
+}
+// what: a line, or several
 function subBlock(desc, what, done, glyph) {
   const d = document.createElement("div");
   d.className = done ? "sub done" : "sub";
   const p = para(desc, done);
   if (glyph) p.prepend(glyph, " ");
-  d.append(p, para(what, true));
+  d.append(p, ...[what].flat().map((w) => para(w, true)));
   return d;
 }
 

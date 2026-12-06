@@ -40,10 +40,20 @@ check "handed back, the meta not yet finished: done" \
   "$(sub "handed back, the meta not yet finished") == null and any(.done[]; .desc == \"handed back, the meta not yet finished\")"
 check "resumed after its hand-back: working, waits on nothing it started before" \
   "$(sub "resumed after its hand-back, working") | . != null and .wait == null and .bg == null"
-check "no hand-back, its turn ended, a command in the background: waiting on it" \
-  "$(sub "waiting on its command") | .wait == true and .bg == 1"
+check "its last tool done: named with when it was called, not running" \
+  "$(sub "resumed after its hand-back, working") | .tool == \"Bash\" and .tat == 1767261785 and .run == null"
+check "no hand-back, its turn ended, a command in the background: waiting on it, by its command" \
+  "$(sub "waiting on its command") | .wait == true and .bg == 1 and .waits == [\"make report\"]"
 check "resumed after its hand-back, turn ended: waits only on what it started since" \
-  "$(sub "resumed, waiting on what it started since") | .wait == true and .bg == 1"
+  "$(sub "resumed, waiting on what it started since") | .wait == true and .bg == 1 and .waits == [\"make release\"]"
+check "its last call a message to main: a past call; waits on its command, by its description" \
+  "$(sub "waiting, its last call a message to main") | .tool == \"SendMessage\" and .tat == 1767262100 and .run == null
+   and .wait == true and .bg == 1 and .waits == [\"Generate the song, then score it\"]"
+check "a message that resumes its parent is no background work, one that resumes its child is" \
+  "$(sub "messaged its parent and its child, a command running") | .bg == 1 and .waits == [\"Rerun the dark shots\"]"
+check "its last tool still running (no result yet): running, since when it was called" \
+  "$(sub "messaged its parent and its child, a command running") | .tool == \"Bash\" and .run == true and .tat == 1767262160
+   and .wait == null"
 check "the session itself waits on nothing" '.bg == null'
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

@@ -131,8 +131,10 @@ log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
 # its own: it reported, and the work it left running is nothing it waits on. That work's notice may never reach its
 # transcript (measured 2026-12-06: a Monitor of a subagent that had handed back ended 7 min later as a queue-operation
 # in the session's transcript, and the subagent showed as working on it for an hour); one that does (seen 2026-12-02)
-# resumes it, as any message after the hand-back, and it counts what it starts from then on. Not known: work started
-# before a /clear (another
+# resumes it, as any message after the hand-back, and it counts what it starts from then on. A SendMessage that resumes
+# the agent's own parent starts nothing it waits on: the parent's end goes to the parent's parent (measured 2026-12-06
+# over every transcript: of the agents a subagent resumed, the notices of its children land in its transcript, 6 of 6,
+# its parent's never, 0 of 2; the parent is the meta's parentAgentId). Not known: work started before a /clear (another
 # transcript), and anything started with & or nohup. The whole file is read, through grep: ~50 ms for 11 MB.
 BG_RE='in background with ID: |moved to the background \(ID: |Monitor started \(task |Async agent launched successfully|Resuming agent |task-notification>|Successfully stopped task: |"toolEndsTurn":true'
 BG_JQ='# The tasks a transcript started in the background and has not seen end, by id: a Bash run in the background (or
@@ -140,7 +142,8 @@ BG_JQ='# The tasks a transcript started in the background and has not seen end, 
 # (completed, failed, killed, stopped: a user line, or a queued_command attachment in a subagent'\''s transcript) or a
 # TaskStop; a subagent'\''s hand-back (toolEndsTurn, a field of the line: the words quoted do not count) ends them all.
 # A start counts only as the harness'\''s own words, a tool result that starts with them: quoted anywhere else,
-# they do not.
+# they do not; a resume of $parent (the agent'\''s parent) is no start. Each open task with the tool call that
+# started it: the tool_use ids, the oldest first.
 def text: if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end;
 def started: capture("^Command running in background with ID: (?<i>[a-z0-9]+)")
   // capture("^Command was moved to the background \\(ID: (?<i>[a-z0-9]+)\\)")
@@ -152,16 +155,32 @@ reduce (inputs | fromjson?
         | if .toolEndsTurn == true then {h: true}
           elif .type == "attachment" then (.attachment | select(.type == "queued_command") | {n: (.prompt | text)})
           elif .type == "user" then (.message.content | if type == "string" then {n: .}
-            else (.[]? | if .type == "tool_result" then {r: (.content | text)} elif .type == "text" then {n: .text} else empty end) end)
+            else (.[]? | if .type == "tool_result" then {r: (.content | text), u: .tool_use_id}
+                         elif .type == "text" then {n: .text} else empty end) end)
           else empty end) as $x ({};
   if $x.h then {}
   elif $x.r then
     ($x.r | started) as $s | ($x.r | capture("^\\{\"message\":\"Successfully stopped task: (?<i>[a-z0-9]+)") // null) as $e
-    | if $s then .[$s.i] = true elif $e then del(.[$e.i]) else . end
+    | if $s then (if $s.i == $parent then . else .[$s.i] = ($x.u // "") end) elif $e then del(.[$e.i]) else . end
   else reduce ($x.n | match("<task-notification>\\s*<task-id>([a-z0-9]+)</task-id>"; "g") | .captures[0].string) as $i (.; del(.[$i])) end)
-| length
+| [.[]]
 '
-bg_tasks() { local n; n=$(grep -E "$BG_RE" "$1" 2>/dev/null | jq -Rn "$BG_JQ" 2>/dev/null); echo "${n:-0}"; }
+# What a transcript waits on in the background, a JSON array, the oldest first: each task as the call that started it
+# says, its description, else its message'\''s summary (a SendMessage), else its command, on one line and cut at 80.
+# Only the lines of those calls are read again (grep -F on their ids). $1 the transcript, $2 its agent'\''s parent.
+BG_WHAT='def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
+([inputs | fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
+  | {(.id): (.input | (.description // .summary // .command) | strings | gsub("\\s+"; " ") | ltrimstr(" ") | cut(80))}]
+ | add // {}) as $d
+| $ids | map($d[.] // "?")'
+bg_tasks() {
+  local ids pats w=""
+  ids=$(grep -E "$BG_RE" "$1" 2>/dev/null | jq -Rnc --arg parent "${2:-}" "$BG_JQ" 2>/dev/null)
+  [[ -n $ids && $ids != "[]" ]] || { echo "[]"; return; }
+  pats=$(jq -r '.[] | select(. != "") | "\"id\":\"\(.)\""' <<<"$ids")
+  [[ -n $pats ]] && w=$(grep -F "$pats" "$1" 2>/dev/null | jq -Rnc --argjson ids "$ids" "$BG_WHAT" 2>/dev/null)
+  echo "${w:-$(jq -c 'map("?")' <<<"$ids")}"
+}
 # busy, from the last user or assistant line of a transcript: not an assistant message that ended the turn, nor an
 # interruption, nor a subagent's hand-back (the session's in read_state, a subagent's in sub_entry)
 BUSY='def busy: if .type == "assistant"
@@ -314,21 +333,27 @@ pane_state() {
 # line is its hand-back (SubagentHandback) is finished, its meta whatever it says, and waits on nothing (bg_tasks); a
 # message after it (SendMessage, a notice) resumes it, and it is read as any other from there. Finished
 # ones with no work left go along too, the page shows those of the last 10 min. Of each: description,
-# model, start (the jsonl's first line), its last tool (only the tail is read) and its last write. Reads the
-# `find -printf '%T@ %p'` lines on stdin; {subs, done}.
+# model, start (the jsonl's first line), its last tool call (only the tail is read): its name, when it was made
+# (`tat`), and whether it runs (`run`: no result for it yet), its last write, and what it waits on in the
+# background. Reads the `find -printf '%T@ %p'` lines on stdin; {subs, done}.
 # One subagent's JSON line from its transcript (the end of it: its last tool, whether it works) and its .meta.json, with
 # the background work it waits on; nothing without a meta. Composed in state_loop.
 sub_entry() {
-  local t=$1 j=$2 tb
-  [[ -f ${j%.jsonl}.meta.json ]] || return 0
+  local t=$1 j=$2 tb m=${2%.jsonl}.meta.json
+  [[ -f $m ]] || return 0
   tb=$(tail -c 262144 "$j" | jq -cRn "$BUSY"'[inputs | fromjson? | select(.type == "assistant" or .type == "user")] as $l
-    | {tool: ([$l[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | .name] | last // ""),
+    | ([$l[] | select(.type == "assistant") | .timestamp as $t | .message.content[]? | select(.type == "tool_use")
+        | {name, id, $t}] | last) as $u
+    | {tool: ($u.name // ""), at: (($u.t | strings | sub("\\.[0-9]+"; "") | fromdateiso8601?) // null),
+       run: ($u != null and all($l[] | select(.type == "user") | .message.content | arrays | .[]
+                                | select(.type? == "tool_result") | .tool_use_id; . != $u.id)),
        busy: ($l | last | if . then busy else true end), handed: ($l | last | .toolEndsTurn == true)}' 2>/dev/null)
   jq -c --argjson last "${t%.*}" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
-    --argjson tb "${tb:-null}" --argjson bg "$(bg_tasks "$j")" '
+    --argjson tb "${tb:-null}" --argjson bg "$(bg_tasks "$j" "$(jq -r '.parentAgentId // empty' "$m" 2>/dev/null)")" '
     {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
      start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), tool: ($tb.tool // "")[:40], last: $last,
-     finished: (.finished == true or $tb.handed == true), busy: (if $tb then $tb.busy else true end), bg: $bg}' "${j%.jsonl}.meta.json" 2>/dev/null
+     tat: (($tb.at | numbers | floor) // null), run: ($tb.run == true),
+     finished: (.finished == true or $tb.handed == true), busy: (if $tb then $tb.busy else true end), bg: $bg}' "$m" 2>/dev/null
 }
 
 # Context fill, model and busy from the end of the newest transcript; one JSON line, or nothing.
@@ -383,7 +408,7 @@ budget() {
 }
 
 state_loop() {
-  local f key last="" st="" sb=0 list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
+  local f key last="" st="" sb="[]" list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
   local wk="" wd="" wkey  # claude-watchd's state file: read again only when a new one was renamed into place
   local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
@@ -406,11 +431,15 @@ state_loop() {
         e+="${c#*$'\t'}"$'\n'
       done <<<"$list"
       for j in "${!subc[@]}"; do [[ $list == *" $j"* ]] || unset 'subc[$j]'; done
+      # of what one waits on, the oldest three by name (80 characters each, inside the server's MAX_STATE with the
+      # rest), `bg` counts them all; the session's own count only, the server takes no names for it
       sa=$(jq -cs --argjson now "$EPOCHSECONDS" '
-        {subs: map(select(((.finished | not) and $now - .last < 900) or .bg > 0)
-                   | {desc, model, start, tool, last} + (if .bg > 0 then {bg} else {} end) + (if .busy then {} else {wait: true} end))
+        {subs: map(select(((.finished | not) and $now - .last < 900) or (.bg | length) > 0)
+                   | {desc, model, start, tool, last} + (if .tat then {tat} else {} end) + (if .run then {run} else {} end)
+                     + (if (.bg | length) > 0 then {bg: (.bg | length), waits: .bg[:3]} else {} end)
+                     + (if .busy then {} else {wait: true} end))
                | sort_by(.start),
-         done: map(select(.finished and .bg == 0) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
+         done: map(select(.finished and (.bg | length) == 0) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
     fi
     if [[ -n $WSTATE ]]; then
       wkey=$(stat -c '%i %.9Y %s' "$WSTATE" 2>/dev/null)
@@ -425,10 +454,10 @@ state_loop() {
     seen=$in
     # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
     # a subagent last wrote change on their own, so the latter counts by 15 s
-    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --argjson sb "${sb:-0}" \
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --argjson sb "${sb:-[]}" \
         --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" '
       ($ps | fromjson? // null) as $p
-      | ($st | fromjson) + ($sa | fromjson? // {}) + (if $sb > 0 then {bg: $sb} else {} end)
+      | ($st | fromjson) + ($sa | fromjson? // {}) + (if ($sb | length) > 0 then {bg: ($sb | length)} else {} end)
       + (if $p then {busy: $p.busy, work: (if $p.busy then {since: ($now - ($p.took // 0)), what: ($p.what // "")}
                                            else null end)} else {} end)
       + {models: [$ag | fromjson? | .agents[]? | select(.id == $a) | .models // [] | .[]
