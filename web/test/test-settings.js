@@ -48,7 +48,7 @@ function open(role, opts = {}) {
   await sleep(40);
   const w = P.w, d = w.document, $ = (id) => d.getElementById(id);
   const tabs = () => [...$("ptabs").children].map((b) => `${b.textContent}${b.getAttribute("aria-selected") === "true" ? "*" : ""}`);
-  const rows = () => [...$("pbody").querySelectorAll(".rule")].map((r) => `${r.querySelector(".tool").textContent}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
+  const rows = () => [...$("pbody").querySelectorAll(".rule")].filter((r) => !r.hidden).map((r) => `${r.querySelector(".tool").textContent}|${r.querySelector("code").textContent}${r.classList.contains("new") ? "+" : ""}`);
   const tab = (label) => [...$("ptabs").children].find((b) => b.textContent.startsWith(label)).click();
   const btn = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
   const type = (el, v) => { el.value = v; el.dispatchEvent(new w.Event("input", { bubbles: true })); };
@@ -67,11 +67,25 @@ function open(role, opts = {}) {
   check("a rule Claude Code skips says why", bad.querySelector("p.err") && /maiuscola/.test(bad.querySelector("p.err").textContent));
   check("nothing changed: save off, «1 da sistemare» (the file's own bad rule)", $("psave").disabled && $("pdiff").textContent === "1 da sistemare", $("pdiff").textContent);
 
+  // a tap on a rule changes that row only: the list is not rebuilt (rebuilt, a scrolled list went back to its top on the
+  // phone), «cerca», the rows' box and every row stay the same elements, and what is typed in the builder stays
+  const els = () => [$("pfind"), $("pbody").querySelector(".rules"), ...$("pbody").querySelectorAll(".rule")];
+  const before = els();
+  $("ppat").value = "half typed";
+  $("pbody").querySelectorAll(".rule")[0].querySelector("button.line").click();
+  check("tap: the same elements, only that row open", els().every((e, i) => e === before[i]) && els().length === before.length
+    && $("pbody").querySelectorAll(".rule.sel").length === 1 && $("pbody").querySelectorAll(".racts").length === 1);
+  check("tap: the builder kept what was typed", $("ppat").value === "half typed");
+  $("pbody").querySelectorAll(".rule")[0].querySelector("button.line").click();
+  check("tap again: closed, the same elements", els().every((e, i) => e === before[i]) && !$("pbody").querySelector(".racts"));
+  $("ppat").value = "";
+
   // delete the bad one
   bad.querySelector("button.line").click();
   check("a tap on a rule: modifica, → chiedi, → nega, elimina", [...$("pbody").querySelectorAll(".racts button")].map((b) => b.textContent).join("|") === "modifica|→ chiedi|→ nega|elimina");
   btn($("pbody"), "elimina").click();
   check("elimina: gone, «consenti −1», save on", rows().length === 2 && $("pdiff").textContent === "consenti −1" && !$("psave").disabled, $("pdiff").textContent);
+  check("elimina: the other rows are the same elements", els()[2] === before[2] && els()[3] === before[3] && !before[4].isConnected);
 
   // the builder
   const tool = $("ptool"), pat = $("ppat");
@@ -79,6 +93,7 @@ function open(role, opts = {}) {
   type(pat, "git log *");
   check("it shows the rule it makes", $("prule").querySelector("code").textContent === "Bash(git log *)" && !$("pedit").querySelector("button.go").disabled);
   $("pedit").querySelector("button.go").click();
+  check("aggiungi: the builder stays, emptied for the next one", $("ppat") === pat && pat.value === "");
   check("aggiungi: the new rule at the end, marked new; «consenti +1 −1»", rows().join(" ") === "Bash|fixture-one:* Read|//scratch/** Bash|git log *+" && $("pdiff").textContent === "consenti +1 −1", `${rows()} ${$("pdiff").textContent}`);
   $("ptool").value = "WebFetch"; $("ptool").dispatchEvent(new w.Event("change"));
   type($("ppat"), "example.org");

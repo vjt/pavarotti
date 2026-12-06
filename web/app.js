@@ -1846,6 +1846,7 @@ const perms = {
   raw: null,                // the text of the JSON tab, when it was edited there last (sent as it is)
   tab: "allow", sel: null, edit: null, find: "",  // the list shown, the rule open (its index), the one in the builder, the filter
   req: null, sent: null, waitT: 0, changed: null,  // a save on its way: its id, the text sent; the hash on disk when it moved
+  rev: 0,                   // bumped when the copy is replaced (read again, merged, dropped, saved): the JSON tab redrawn
   await: null,              // the hash just written: the server's copy is older until the watcher posts it
   awaitFresh: false, awaitNote: "",  // once it comes: the copy starts again from it (a version put back), with this note
   note: "", noteBad: false, problems: [],
@@ -2048,6 +2049,7 @@ async function psync(fresh, note = "") {
     perms.base = f.hash || "none";
     try { perms.orig = f.exists ? JSON.parse(f.text) : {}; } catch { perms.orig = null; }
     perms.draft = pclone(perms.orig);
+    perms.rev++;
     perms.raw = perms.orig ? null : f.text;  // not JSON: only the JSON tab, to mend it
     if (!perms.orig) perms.tab = "json";
     perms.changed = null; perms.problems = [];
@@ -2103,7 +2105,7 @@ async function pmerge() {
   }
   perms.file = f; perms.base = f.hash || "none"; perms.await = null;
   perms.orig = f.exists ? JSON.parse(f.text) : {};
-  perms.draft = next; perms.raw = null; perms.changed = null; perms.problems = [];
+  perms.draft = next; perms.raw = null; perms.changed = null; perms.problems = []; perms.rev++;
   trace("settings merge");
   setNote("le tue modifiche sono sul file nuovo: guarda e salva");
   prender();
@@ -2134,14 +2136,27 @@ function prender() {
     b.disabled = !d && !["json", "versions"].includes(k);
     return b;
   }));
-  const body = $("pbody"), ed = $("pedit");
-  body.replaceChildren();
-  ed.replaceChildren();
-  ed.hidden = true;
-  if (f && PLISTS.some(([k]) => k === perms.tab) && d) prenderList(body, ed, can);
-  else if (f && perms.tab === "more" && d) prenderMore(body, ed, can);
-  else if (f && perms.tab === "json") prenderJson(body, can);
-  else if (f && perms.tab === "versions") prenderVersions(body, can);
+  // The list is drawn once per tab and then updated in place, row by row: rebuilt, it left the scrolled list for a moment
+  // with nothing in it, its rows and the tapped button gone, and the browser moved it (measured in Chromium, a pointer's
+  // taps on a rule: 900 → 854 → 809, its scroll anchoring at work; on the phone, back at the top). So is the builder, per
+  // rule edited (what is typed in it stays), and the JSON tab's
+  // text, until the copy is replaced (rev). The other views are short, and drawn again.
+  const body = $("pbody"), ed = $("pedit"), list = PLISTS.some(([k]) => k === perms.tab);
+  const view = !f ? "" : list && d ? `list:${perms.tab}` : perms.tab === "more" && d ? "more" : perms.tab === "json" ? `json:${perms.rev}`
+    : perms.tab === "versions" ? "versions" : "";
+  const bkey = list && d && can ? `${view}:${perms.edit}` : "";
+  if (view.startsWith("list:") && body.dataset.view === view) prenderRows();
+  else {
+    body.replaceChildren();
+    if (!list || ed.dataset.key !== bkey) { ed.replaceChildren(); ed.dataset.key = ""; ed.hidden = true; }
+    if (view.startsWith("list:")) prenderList(body);
+    else if (view === "more") prenderMore(body, ed, can);
+    else if (view.startsWith("json:")) prenderJson(body, can);
+    else if (view === "versions") prenderVersions(body, can);
+  }
+  body.dataset.view = view;
+  if (bkey && ed.dataset.key !== bkey) { ed.replaceChildren(); prenderBuilder(ed, perms.tab); ed.dataset.key = bkey; }
+  else if (bkey && ed.refresh) ed.refresh();  // the list changed under it: its «c'è già»
   const bad = f ? pproblems() : [];
   $("pdiff").textContent = f ? (bad.length ? `${bad.length} da sistemare` : diffText()) : "";
   $("pdiff").className = bad.length ? "bad" : "";
@@ -2158,52 +2173,73 @@ function ptab(k) {
   perms.tab = k; perms.sel = perms.edit = null; perms.find = "";
   prender();
 }
-function prenderList(body, ed, can) {
-  const k = perms.tab, list = plist(perms.draft, k), was = plist(perms.orig, k);
+// the list's frame: «cerca» and the rows' box, once per tab
+function prenderList(body) {
   const find = Object.assign(document.createElement("input"), { type: "search", id: "pfind", placeholder: "cerca", value: perms.find,
     autocapitalize: "off", spellcheck: false });
   find.setAttribute("autocorrect", "off");
-  find.oninput = () => { perms.find = find.value; prenderRows(rows, list, was, k, can); };
+  find.oninput = () => { perms.find = find.value; prenderRows(); };
   const rows = document.createElement("div");
   rows.className = "rules";
   body.append(find, rows);
-  prenderRows(rows, list, was, k, can);
-  if (can) prenderBuilder(ed, k);
+  prenderRows();
 }
-function prenderRows(rows, list, was, k, can) {
-  const q = perms.find.trim().toLowerCase();
-  rows.replaceChildren();
+// The rows, in place: a rule keeps its element (keyed by its text, and which of its copies it is), only its marks and
+// actions change; a rule gone takes its element away, a new one comes in at its place. Nothing else is rebuilt.
+function prenderRows() {
+  const rows = $("pbody").querySelector(".rules");
+  if (!rows) return;
+  const k = perms.tab, list = plist(perms.draft, k), was = plist(perms.orig, k), can = Boolean(perms.file && !perms.file.problem);
+  const q = perms.find.trim().toLowerCase(), old = new Map(), copies = new Map();
+  for (const el of rows.children) if (el.dataset.key) old.set(el.dataset.key, el); else el.remove();
+  let at = rows.firstElementChild, shown = 0;
   list.forEach((rule, i) => {
-    if (q && !rule.toLowerCase().includes(q)) return;
-    const s = ruleShow(rule), c = ruleCheck(rule, k), row = document.createElement("div");
+    const n = (copies.get(rule) || 0) + 1, key = `${rule}\u0000${n}`;
+    copies.set(rule, n);
+    let row = old.get(key);
+    if (row) old.delete(key); else row = ruleRow(rule, key, k);
+    row.dataset.i = i;
     row.className = `rule${was.includes(rule) ? "" : " new"}${perms.sel === i ? " sel" : ""}`;
-    const line = document.createElement("button");
-    line.type = "button";
-    line.className = "line";
-    line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
-                Object.assign(document.createElement("code"), { textContent: s.pat }));
-    line.onclick = () => { perms.sel = perms.sel === i ? null : i; prender(); };
-    row.append(line);
-    if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
-    else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
-    if (perms.sel === i && can) {
-      const acts = document.createElement("div");
-      acts.className = "racts";
-      acts.append(pbtn("modifica", () => { perms.edit = i; perms.sel = null; prender(); const t = $("ppat"); if (t) t.focus({ preventScroll: true }); }));
-      for (const [to, label] of PLISTS) {
-        if (to !== k) acts.append(pbtn(`→ ${label}`, () => pchange((d) => {
-          const from = plistOf(d, k), dest = plistOf(d, to);
-          from.splice(i, 1);
-          if (!dest.includes(rule)) dest.push(rule);
-          perms.sel = null;
-        })));
-      }
-      acts.append(pbtn("elimina", () => pchange((d) => { plistOf(d, k).splice(i, 1); perms.sel = null; }), "bad"));
-      row.append(acts);
-    }
-    rows.append(row);
+    row.hidden = Boolean(q) && !rule.toLowerCase().includes(q);
+    shown += !row.hidden;
+    const acts = row.querySelector(":scope > .racts");
+    if (acts) acts.remove();
+    if (perms.sel === i && can) row.append(ruleActs(rule, i, k));
+    if (row === at) at = at.nextElementSibling;
+    else rows.insertBefore(row, at);
   });
-  if (!rows.childNodes.length) rows.append(para(q ? "nessuna regola trovata" : "nessuna regola", true));
+  for (const el of old.values()) el.remove();
+  if (!shown) rows.append(para(q ? "nessuna regola trovata" : "nessuna regola", true));
+}
+function ruleRow(rule, key, k) {
+  const s = ruleShow(rule), c = ruleCheck(rule, k), row = document.createElement("div");
+  row.dataset.key = key;
+  const line = document.createElement("button");
+  line.type = "button";
+  line.className = "line";
+  line.append(Object.assign(document.createElement("span"), { className: "tool", textContent: s.tool }),
+              Object.assign(document.createElement("code"), { textContent: s.pat }));
+  line.onclick = () => { const i = Number(row.dataset.i); perms.sel = perms.sel === i ? null : i; prender(); };
+  row.append(line);
+  if (c.error) row.append(Object.assign(para(c.error), { className: "err" }));
+  else if (c.warning) row.append(Object.assign(para(c.warning), { className: "wrn" }));
+  return row;
+}
+// under the rule open: modifica, to another list, elimina (for the rule at index i, as the list is now)
+function ruleActs(rule, i, k) {
+  const acts = document.createElement("div");
+  acts.className = "racts";
+  acts.append(pbtn("modifica", () => { perms.edit = i; perms.sel = null; prender(); const t = $("ppat"); if (t) t.focus({ preventScroll: true }); }));
+  for (const [to, label] of PLISTS) {
+    if (to !== k) acts.append(pbtn(`→ ${label}`, () => pchange((d) => {
+      const from = plistOf(d, k), dest = plistOf(d, to);
+      from.splice(i, 1);
+      if (!dest.includes(rule)) dest.push(rule);
+      perms.sel = null;
+    })));
+  }
+  acts.append(pbtn("elimina", () => pchange((d) => { plistOf(d, k).splice(i, 1); perms.sel = null; }), "bad"));
+  return acts;
 }
 // the builder, under the list: a tool, its pattern, the rule they make and what Claude Code would say of it
 function prenderBuilder(ed, k) {
@@ -2238,6 +2274,7 @@ function prenderBuilder(ed, k) {
   const add = () => {
     const rule = show();
     if (go.disabled) return;
+    if (!editing) pat.value = "";  // the builder stays (prender keeps it): ready for the next one
     pchange((d) => {
       const l = plistOf(d, k);
       if (perms.edit !== null) l[perms.edit] = rule; else l.push(rule);
@@ -2245,6 +2282,7 @@ function prenderBuilder(ed, k) {
     });
     trace(`settings ${editing ? "edit" : "add"} list=${k}`);
   };
+  ed.refresh = show;
   go.onclick = add;
   pat.onkeydown = (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } };
   const row = document.createElement("div");
@@ -2254,6 +2292,8 @@ function prenderBuilder(ed, k) {
   show();
 }
 function prenderMore(body, ed, can) {
+  ed.replaceChildren();
+  ed.hidden = true;
   const p = (perms.draft.permissions || {}), mode = document.createElement("select");
   mode.id = "pmode";
   mode.append(Object.assign(document.createElement("option"), { value: "", textContent: "— non impostata —" }),
@@ -2374,7 +2414,7 @@ function psettingsDone(res) {
     if (sent !== null) {  // the file is now what was sent: the copy starts from it
       perms.base = res.hash; perms.file = { ...perms.file, exists: true, hash: res.hash, text: sent };
       try { perms.orig = JSON.parse(sent); } catch { perms.orig = null; }
-      perms.draft = pclone(perms.orig); perms.raw = perms.orig ? null : sent;
+      perms.draft = pclone(perms.orig); perms.raw = perms.orig ? null : sent; perms.rev++;
       perms.sel = perms.edit = null;
       Object.assign(perms, { await: res.unchanged ? null : res.hash, awaitFresh: false, awaitNote: "" });
       setNote(res.unchanged ? "nessuna modifica da scrivere" : "salvato: vale dalla prossima azione della sessione");
@@ -2396,6 +2436,7 @@ $("pback").onclick = closeSettings;
 $("psave").onclick = () => saveSettings(null);
 $("pundo").onclick = () => {
   perms.draft = pclone(perms.orig);
+  perms.rev++;
   perms.raw = perms.orig ? null : perms.file.text;
   perms.sel = perms.edit = null; perms.problems = [];
   setNote("");

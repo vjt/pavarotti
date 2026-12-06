@@ -52,6 +52,18 @@ with sync_playwright() as pw:
         pg.screenshot(path=os.path.join(OUT, f"pop-{W}.png"))
         pg.click("#pop button.perm"); time.sleep(0.8)
         res[f"{W} open"] = pg.evaluate(GEOM)
+        # a tap on a rule in a scrolled list: the list stays where it is (it went back to its top when it was rebuilt)
+        pg.evaluate("() => { document.getElementById('pbody').scrollTop = 900; }"); time.sleep(0.3)
+        top0 = pg.evaluate("() => document.getElementById('pbody').scrollTop")
+        # a pointer's tap where a rule is on screen (Playwright's click() would scroll its target into view first)
+        xy = pg.evaluate("""() => { const b = document.getElementById('pbody').getBoundingClientRect();
+          const r = [...document.querySelectorAll('#pbody .rule .line')].map((e) => e.getBoundingClientRect())
+            .find((r) => r.top > b.top + 40 && r.bottom < b.bottom - 40); return [r.left + 30, r.top + r.height / 2]; }""")
+        pg.mouse.click(*xy); time.sleep(0.3)
+        top1 = pg.evaluate("() => document.getElementById('pbody').scrollTop")
+        pg.mouse.click(*xy); time.sleep(0.3)
+        res[f"{W} scroll"] = [top0, top1, pg.evaluate("() => document.getElementById('pbody').scrollTop")]
+        pg.evaluate("() => { document.getElementById('pbody').scrollTop = 0; }"); time.sleep(0.2)
         pg.screenshot(path=os.path.join(OUT, f"open-{W}.png"))
         pg.click("#pbody .rule:nth-child(29) button.line"); time.sleep(0.2)
         pg.screenshot(path=os.path.join(OUT, f"sel-{W}.png"))
@@ -83,6 +95,8 @@ for W in (375, 390):
     check(f"{W}: the list scrolls, the builder and the save under it", o["sh"] > o["body"][1] - o["body"][0] and o["body"][1] <= o["edit"][0] <= o["edit"][1] <= o["foot"] <= o["vvb"], o)
     check(f"{W}: keyboard up: the builder and «salva» over it, the list shorter", k["foot"] <= k["vvb"] and k["edit"][1] <= k["vvb"] and k["body"][1] - k["body"][0] > 40, k)
     check(f"{W}: JSON: the text fills the room, no builder", j["edit"] == [0, 0] and j["body"][1] <= j["foot"], j)
+    sc = res[f"{W} scroll"]
+    check(f"{W}: a tap on a rule in a scrolled list leaves it where it was, open and closed", sc[0] > 0 and sc[0] == sc[1] == sc[2], sc)
     check(f"{W}: no page errors", not res[f"{W} errs"], res[f"{W} errs"])
 print(f"{ok}/{ok + fail}")
 sys.exit(1 if fail else 0)
