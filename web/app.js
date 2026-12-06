@@ -250,8 +250,68 @@ log.addEventListener("touchend", () => {
 });
 log.addEventListener("dblclick", (ev) => {
   const el = ev.target.closest(".msg");
-  if (el && el.dataset.id && !ev.target.closest("a, button, audio, video, img")) setReply(el.dataset.id);
+  if (!el || !el.dataset.id || ev.target.closest("a, button, audio, video, img")) return;
+  closeActs();  // its first click opened them
+  setReply(el.dataset.id);
 });
+
+// ---- a message's words, whole, as Telegram's: a tap on a bubble (not on a link, a button, a picture or a video) opens a
+// row of actions under it: «copia» puts its words on the clipboard, «condividi» gives them to the phone's share sheet
+// (where there is one), «rispondi» answers it. Both inside the tap, as the clipboard and the sheet want. The words are
+// the message's own (`e.text`, links as written), never the bubble's: no quote, name or time; a file or a picture gives
+// its caption. A long press stays the phone's (part of the words, a link's or a picture's menu), the swipe still replies,
+// a mouse selecting words opens nothing, a double click still replies. One row at a time; a tap elsewhere closes it.
+let acts = null;  // the open row, in its bubble
+const closeActs = () => { if (acts) acts.remove(); acts = null; };
+function act(label, fn) {
+  const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
+  b.onclick = (ev) => { ev.stopPropagation(); fn(b); };
+  keepKeyboard(b);
+  return b;
+}
+function openActs(el) {
+  const m = msgs.get(el.dataset.id);
+  closeActs();
+  if (!m) return;
+  const row = Object.assign(document.createElement("div"), { className: "acts" });
+  if (m.e.text && navigator.clipboard) row.append(act("copia", (b) => copyText(m, b)));
+  if (m.e.text && navigator.share) row.append(act("condividi", () => shareText(m)));
+  row.append(act("rispondi", () => { closeActs(); setReply(el.dataset.id); }));
+  el.append(row);
+  acts = row;
+}
+function copyText(m, b) {
+  const text = m.e.text, row = acts;
+  navigator.clipboard.writeText(text).then(() => {
+    trace(`copy ok chars=${text.length}`);
+    b.textContent = "copiato ✓";
+    b.classList.add("done");
+    setTimeout(() => { if (acts === row) closeActs(); }, 1200);
+  }, (err) => {
+    trace(`copy ${err.name}`);
+    conv(`copia non riuscita: ${err.message || err.name}`, true);
+  });
+}
+async function shareText(m) {
+  const text = m.e.text;
+  closeActs();
+  try {
+    await navigator.share({ text });
+    trace(`share text ok chars=${text.length}`);
+  } catch (err) {
+    trace(`share text ${err.name}`);
+    if (err.name !== "AbortError") conv(`condividi: ${err.message || err.name}`, true);
+  }
+}
+log.addEventListener("click", (ev) => {
+  const el = ev.target.closest(".msg");
+  if (!el || !el.dataset.id || ev.detail > 1 || ev.target.closest("a, button, audio, video, img")) return;
+  const s = getSelection();
+  if (s && !s.isCollapsed && el.contains(s.anchorNode)) return;  // words being selected
+  if (acts && acts.parentNode === el) closeActs();
+  else openActs(el);
+});
+document.addEventListener("click", (ev) => { if (acts && !acts.parentNode.contains(ev.target)) closeActs(); }, true);
 
 // ⤴ on a file or a picture: the phone's share sheet with the file itself; where files cannot be shared, the sheet with
 // its address (which opens only with this app's key); with no sheet at all, the address copied. The bytes come at the
@@ -1603,6 +1663,7 @@ function switchTo(id) {
   vadReset();
   stopReply("switch");
   takeReply();  // a message of that agent: nothing to answer here
+  closeActs();
   if (es) { es.close(); es = null; }
   cur = a;
   try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }

@@ -283,6 +283,14 @@
                 border-radius: .3rem; background: #0000000f; color: inherit; font: inherit; font-size: .85rem; text-align: left;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; touch-action: manipulation; }
   .msg .quote b { color: var(--send); margin-right: .35rem; }
+  /* a tapped bubble's actions, under its time: «copia» (✓ once copied), «condividi», «rispondi» */
+  .msg .acts { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0 .1rem; font-style: normal; white-space: normal; }
+  .msg .acts button { min-height: 2.4rem; padding: .3rem .9rem; border: 1px solid var(--line); border-radius: 1.2rem;
+                      background: #0000000d; color: inherit; font: inherit; font-size: .9rem; touch-action: manipulation; }
+  .msg .acts button.done { border-color: var(--on); color: var(--on); }
+  /* the log answers taps (the actions above): on an iPhone no grey flash over all of it; its links and buttons keep theirs */
+  #log { -webkit-tap-highlight-color: transparent; }
+  #log a, #log button { -webkit-tap-highlight-color: initial; }
   .msg.flash { animation: flash 1.2s ease-out; }
   @keyframes flash { from { box-shadow: 0 0 0 .3rem var(--send); } to { box-shadow: 0 0 0 0 transparent; } }
   /* a file or picture: ⤴ shares it (the phone's sheet), small, at the bubble's corner */
