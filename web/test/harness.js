@@ -45,7 +45,7 @@ function page(appPath, htmlPath, opts = {}) {
     emit(n, d) { this.l[n]({ data: JSON.stringify(d) }); } close() { this.readyState = 2; } }
   ES.CLOSED = 2;
   w.EventSource = ES;
-  w.ResizeObserver = class { observe() {} };
+  w.ResizeObserver = w.ResizeObserver || class { observe() {} };  // a test's own (before), with a layout of its own
   const realSI = w.setInterval;
   w.setInterval = (f, ms) => { if (ms === 5000) { P.lvl = f; return 0; } return realSI(f, ms); };
   class Ctx {

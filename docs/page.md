@@ -122,7 +122,11 @@ the room down to the bottom of the app, the keyboard's top when it is up. A drag
 so does one that pushes any of them past its end. A panel is not drawn again while a finger is on it.
 With the keyboard up, iOS would otherwise pan the whole app, header and all. Scrolled up, a round ↓ over the
 log's corner goes back to the end, with a dot when something came meanwhile; a reply that comes then leaves
-the log where it is, a message of yours brings it to the end.
+the log where it is, a message of yours brings it to the end. Scrolled up, the box and the buttons over it step aside
+and the conversation gets their room; the player stays, as one row (▶/⏸, the name, the seek bar). Back at the end,
+scrolled there or by ↓, they come back. They stay while the box has the focus or the keyboard is up, while a reply or
+files wait to be sent, while «ON AIR» is on, and while permission requests show. The messages on screen never move
+when they go or come.
 
 **Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓, «filtro») leaves the
 keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
@@ -190,7 +194,8 @@ user only.
   models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
   input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
 - **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): left of the model, one above
-  the other, small, 👁 how many watches the session has and ⏰ how many tasks it has planned. A watch that is not up
+  the other, small, their icons the size of the bars' 🧠 and 🧾, 👁 how many watches the session has and ⏰ how many
+  tasks it has planned; a tap anywhere in a 44 px square round them opens the panel. A watch that is not up
   turns the first into up/all, yellow while it restarts, red once claude-watchd has given up on it. A tap opens a
   panel with two tabs: «osservati», each watch with its state and since when, the lines it handed on, when the last
   came and its restarts; «pianificati», each task soonest first, 🔁 cron or ⏱ once, when it fires next on the phone's

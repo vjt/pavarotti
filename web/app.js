@@ -160,24 +160,67 @@ function words(e) {
 const log = $("log");
 let atEnd = true, box = "", glide = 0;
 const size = () => `${log.clientWidth}x${log.clientHeight}`;
-function showDown() {
+function showDown(why) {
   $("down").hidden = atEnd;
   if (atEnd) $("down").classList.remove("new");
+  room(why);
 }
 log.addEventListener("scroll", () => {
   if (size() !== box) return;  // the layout moved it
   const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   if (!end && Date.now() < glide) return;  // on its way down after a tap on ↓
   atEnd = end;
-  showDown();
+  showDown("scroll");
 });
 const toEnd = () => { box = size(); if (atEnd) log.scrollTop = log.scrollHeight; };
 $("down").onclick = () => {
   atEnd = true;
   glide = Date.now() + 1000;
-  showDown();
+  showDown("down");
   log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
 };
+
+// The bar steps aside while the reader reads back: away from the log's end (atEnd, the notion that shows ↓) the box and
+// the buttons over it (#mic, #type; #reply and #attach, empty then) leave and the log gets their room; the player stays,
+// as one row. At the end again, scrolled there or by ↓, they come back. They never leave while the box has the focus or
+// the keyboard is up, while a reply or files wait to go, while the microphone is on air (its sign must be seen), or while
+// permission requests show (#asks never leaves): each of those calls room() when it changes. Nothing on screen moves:
+// the room the bar leaves goes under the log's last message (--aside, the log's bottom padding), so the log's scroll
+// range, and the distance to its end, stay as they were, and coming back takes it off again. On the way out the log is
+// held at its height while the footer is measured without the bar: grown with no padding yet, it would cut its scroll
+// position short for that layout, and the messages would drop.
+const footer = document.querySelector("footer");
+const stays = () => document.activeElement === $("text") || kbdPx > 0 || replying !== null || attached.length > 0 || st.on
+  || !$("asks").hidden;
+function room(why) {
+  const away = !atEnd && !stays();
+  if (away === footer.classList.contains("away")) return;
+  const n = (x) => (Math.round(x * 10) / 10).toString(), h = (el) => el.getBoundingClientRect().height;
+  const h0 = h(log), t0 = onTop(), e0 = toGo();
+  if (away) {
+    const f0 = h(footer);
+    log.style.flex = `0 0 ${h0}px`;
+    footer.classList.add("away");
+    log.style.setProperty("--aside", `${f0 - h(footer)}px`);
+    log.style.flex = "";
+  } else {
+    footer.classList.remove("away");
+    log.style.setProperty("--aside", "0px");
+  }
+  box = size();  // the layout's change, not the reader's scroll (the content box, what ResizeObserver sees, is the same)
+  trace(`bar ${away ? "away" : "back"} why=${why} log=${n(h0)}>${n(h(log))} aside=${n(parseFloat(log.style.getPropertyValue("--aside")))} `
+        + `top=${n(t0)}>${n(onTop())} end=${n(e0)}>${n(toGo())}`);
+}
+// for the trace: the log's distance to its end, and the top of the first message on screen against the log's top
+const toGo = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+function onTop() {
+  const top = log.getBoundingClientRect().top;
+  for (const el of log.children) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > top) return r.top - top;
+  }
+  return NaN;
+}
 new ResizeObserver(toEnd).observe(log);
 new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, characterData: true });
 // iOS settles the layout of a turned screen in steps, some after the last resize
@@ -199,6 +242,7 @@ function setReply(id) {
   t.replaceChildren(Object.assign(document.createElement("b"), { textContent: quoteWho(m.e.who === "claude" ? "claude" : m.e.from || "user") }),
                     excerpt(m.e));
   $("reply").hidden = false;
+  room("reply");  // the bar back first: a box that is not shown takes no focus
   trace(`reply to=${id}`);
   $("text").focus({ preventScroll: true });
 }
@@ -206,6 +250,7 @@ function takeReply() {
   const id = replying;
   replying = null;
   $("reply").hidden = true;
+  room("reply");
   return id;
 }
 $("unreply").onclick = () => takeReply();
@@ -696,7 +741,7 @@ function upsert(e, state) {
   stamp(m);
   if (e.who === "claude") saw(cur.id, e.time);  // shown: the agent in front has nothing unread
   // the log follows (toEnd) while the reader is at its end, or when the message is the reader's own
-  if (isNew && e.who === "user") atEnd = true;
+  if (isNew && e.who === "user") { atEnd = true; showDown("own"); }
   else if (isNew && !atEnd) $("down").classList.add("new");
   return isNew;
 }
@@ -782,6 +827,7 @@ function attachFile(f) {
   attached.push(it);
   $("attach").append(el);
   $("attach").hidden = false;
+  room("attach");
 }
 // one of them (its ✕), or all (sent)
 function unattach(it) {
@@ -792,6 +838,7 @@ function unattach(it) {
   }
   attached = it ? attached.filter((a) => a !== it) : [];
   $("attach").hidden = !attached.length;
+  room("attach");
 }
 
 function take(f, how) {
@@ -1379,6 +1426,7 @@ function setOn(on, why = "tap") {
   st.on = on;
   // the button's words follow the tap (a screen reader); its light follows the microphone's audio (showAir)
   showAir();
+  room("mic");
   $("toggle").setAttribute("aria-pressed", on);
   $("toggle").setAttribute("aria-label", on ? "in onda: tocca per la pausa" : "in pausa: tocca per parlare");
   if (on) {
@@ -1717,12 +1765,16 @@ function showWatchd(w) {
   el.hidden = !ws.length && !tasks;
   if (el.hidden) { if (pop === "watchd") closePop(); return; }
   const up = ws.filter((x) => x.state === "up").length;
-  // one above the other, small: the status words on their left keep their room
-  const line = (text, cls) => Object.assign(document.createElement("span"), { textContent: text, className: cls });
+  // one above the other, small: the status words on their left keep their room. The icons are the bars' (i.ico, one size)
+  const line = (icon, text, cls) => {
+    const l = Object.assign(document.createElement("span"), { className: cls });
+    l.append(Object.assign(document.createElement("i"), { className: "ico", textContent: icon }), `\u202f${text}`);
+    return l;
+  };
   el.replaceChildren(...[
-    ws.length && line(`👁\u202f${up < ws.length ? `${up}/${ws.length}` : ws.length}`,
+    ws.length && line("👁", up < ws.length ? `${up}/${ws.length}` : ws.length,
                       ws.some((x) => x.state === "dead") ? "bad" : up < ws.length ? "warn" : ""),
-    tasks && line(`⏰\u202f${tasks}`, "")].filter(Boolean));
+    tasks && line("⏰", tasks, "")].filter(Boolean));
   const down = ws.filter((x) => x.state !== "up").map((x) => `${x.name} ${WATCH_WORD[x.state] || x.state}`);
   el.title = [`${plural(ws.length, "osservato", "osservati")}${down.length ? `: ${down.join(", ")}` : ""}`,
               plural(tasks, "pianificato", "pianificati")].join(", ");
@@ -1937,7 +1989,7 @@ function switchTo(id) {
   msgs.clear();
   log.replaceChildren();
   atEnd = true;
-  showDown();
+  showDown("switch");
   sess = null;
   $("session").hidden = $("model").hidden = $("busy").hidden = $("wd").hidden = true;
   if (pop === "watchd") closePop();
@@ -2601,6 +2653,7 @@ function showAsks(list) {
   const box = $("asks");
   box.replaceChildren(...[...asks.cards.values()].map((c) => c.el));
   box.hidden = !asks.cards.size;
+  room("asks");
   trace(`perms n=${list.length}`);
 }
 function askCard(p) {
@@ -2750,6 +2803,7 @@ function askEnded(id, d, text) {
     asks.cards.delete(id);
     c.el.remove();
     $("asks").hidden = !asks.cards.size;
+    room("asks");
   }, d || text ? ASK_GONE_MS : ASK_GONE_MS * 2);
 }
 function clearAsks() {
@@ -2757,6 +2811,7 @@ function clearAsks() {
   asks.list = []; asks.cards.clear(); asks.sent.clear();
   $("asks").replaceChildren();
   $("asks").hidden = true;
+  room("asks");
 }
 
 // ---- pictures: a tap on one opens it full screen (#viewer, a <dialog>), with the browser's own pinch zoom: the page's
@@ -2810,7 +2865,7 @@ viewer.addEventListener("touchend", (ev) => {
 // times its scale, the top where that room starts. --kbd, the screen under the app, takes the home indicator's inset
 // off the bottom over the keyboard. Whole pixels, so a pinch's float noise never lays the page out again.
 const vv = window.visualViewport;
-let fitted = "", fittedH = 0;
+let fitted = "", fittedH = 0, kbdPx = 0;  // kbdPx: the keyboard's, for the bar (room) too
 function fit() {
   const h = Math.round(vv.height * vv.scale), top = Math.max(0, Math.round(vv.offsetTop + vv.height - h));
   const kbd = Math.max(0, document.documentElement.clientHeight - h);  // the root's: the layout viewport
@@ -2818,10 +2873,12 @@ function fit() {
   fitted = `${top} ${h} ${kbd}`;
   const was = fittedH;
   fittedH = h;
+  kbdPx = kbd;
   const s = document.documentElement.style;
   s.setProperty("--app-top", `${top}px`);
   s.setProperty("--app-h", `${h}px`);
   s.setProperty("--kbd", `${kbd}px`);
+  room("kbd");
   sizePop();
   refitEditors();
   fitMenu(was, h);
@@ -2841,6 +2898,8 @@ if (vv) {
 }
 document.addEventListener("focusin", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusin"); });
 document.addEventListener("focusout", (ev) => { if (ev.target.matches("textarea, input")) kbdTrace("focusout"); });
+$("text").addEventListener("focus", () => room("focus"));
+$("text").addEventListener("blur", () => room("focus"));
 // A tap on a control while you type leaves the keyboard up, whatever the control, made now or later (the clip, ✕, ⤴,
 // a bubble's menu, the player, the header): it never takes the focus from the box (the default of its pointerdown moves
 // it there, and the box's blur drops the keyboard), and should the box lose it anyway it gets it back in the same tap.

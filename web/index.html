@@ -58,7 +58,7 @@
   /* a line of its own under the title row: the sparkles while the session or its subagents work, the status (an error is
      read whole, never cut by the bar), and at its right end, under the two buttons, the model. It is as tall as the
      sparkles whether they show or not: nothing moves when they come and go */
-  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; min-height: 2.3rem; }
+  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; --l2: 2.3rem; min-height: var(--l2); }
   #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; cursor: pointer; }
   #status.bad { color: var(--bad); }
   /* an agent's state, the same everywhere: a big ✨ while the session works, a smaller, fainter one with the count while
@@ -89,10 +89,13 @@
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
   #model { flex: none; color: var(--dim); font-size: .8rem; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
-  /* the watches and the scheduled tasks, left of the model, one above the other: the watches yellow while one restarts,
-     red once one is given up; the box as tall as the line, for the thumb */
+  /* the watches and the scheduled tasks, left of the model, one above the other, their icons the bars' (i.ico): the watches
+     yellow while one restarts, red once one is given up. A thumb's box, 44 px a side, that takes no room from the line: it
+     reaches over the line's top and bottom, into the header's row gap and padding, and over the gaps either side up to
+     its neighbours; square, as a tap meets it (a rounded corner is no target) */
   #wd { flex: none; align-self: stretch; display: flex; flex-direction: column; justify-content: center; align-items: flex-end;
-        margin: 0 -.3rem; padding: 0 .3rem; color: var(--dim); font-size: .72rem; line-height: 1.15; white-space: nowrap; }
+        min-width: 2.75rem; margin: calc((var(--l2) - 2.75rem) / 2) -.5rem; padding: 0 .5rem; border-radius: 0; color: var(--dim);
+        font-size: .72rem; line-height: 1.15; white-space: nowrap; }
   #wd .warn { color: #d9a400; }
   #wd .bad { color: var(--bad); }
   /* the bar and the model look as before, as text; a tap on them opens #pop */
@@ -189,7 +192,9 @@
   #nr:not(.off) .slash { display: none; }
   #clear[hidden] { display: none; }  /* a viewer's page */
   .msg a { color: inherit; text-decoration: underline; }
-  #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
+  /* --aside: the room the bar left while it is away (app.js, room), under the last message: what is on screen never moves */
+  #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem calc(.8rem + var(--aside, 0px)); display: flex;
+         flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
   .msg.claude { align-self: flex-start; background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: .2rem; }
@@ -233,6 +238,10 @@
   #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
   footer { position: relative; padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
+  /* reading back (app.js, room): the box and the buttons step aside, the player stays as one row (below); nothing else
+     shown, the footer takes no room at all */
+  footer.away > :is(#mic, #reply, #attach, #type) { display: none; }
+  footer.away:has(> #player[hidden]) { padding-top: 0; padding-bottom: 0; }
   /* ↓ to the log's end, over its bottom right corner (the 4 px are #level's); a dot when something new came */
   #down { position: absolute; right: 1rem; bottom: calc(100% + 4px + .6rem); width: 2.6rem; height: 2.6rem; padding: 0;
           border: 1px solid var(--line); border-radius: 50%; background: var(--it); color: var(--dim); display: grid;
@@ -265,6 +274,15 @@
   #pseek:focus-visible #pknob { box-shadow: 0 0 0 .15rem var(--it), 0 0 0 .3rem var(--send); }
   #pseek[aria-disabled="true"] { cursor: default; }
   #pseek[aria-disabled="true"] #pknob { display: none; }
+  /* while the bar is away, one thin row: ▶/⏸ as tall as the seek bar's hit area, the name and the seek bar side by side,
+     half each; the times and ✕ wait for the bar to come back */
+  footer.away #player { padding: .1rem .7rem .1rem .1rem; }
+  footer.away #pplay { width: 1.875rem; height: 1.875rem; }
+  footer.away #pplay svg { width: 1rem; height: 1rem; }
+  footer.away #pmid { flex-direction: row; align-items: center; gap: .5rem; }
+  footer.away #pname { flex: 1 1 0; padding-top: 0; }
+  footer.away #prow { flex: 1 1 0; }
+  footer.away :is(#pnow, #plen, #pclose) { display: none; }
   #mic { display: flex; gap: .5rem; }
   /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); tapped, its red
      frame alone until the microphone's audio arrives (.wait, ~0.8 s on an iPhone); lit red, glowing, only once it
