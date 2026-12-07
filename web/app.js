@@ -73,9 +73,11 @@ function showSpeak() {
 const at = (p, a = cur.id) => `/a/${a}/${p}`;
 // Attachments: an image of these types goes to api/image (the session gets an IMG line), any other file to
 // api/file (a FILE line); 500 MB at most, the server's cap. Of the files, the page shows as pictures those the
-// server stored as one (it names them by their bytes); the others are cards.
+// server stored as one (it names them by their bytes); the others are cards, and a tap on a card opens here (viewPdf)
+// the ones it stored as a PDF, by their bytes too: never by the name a file came with.
 const IMAGE_TYPE = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
 const PICTURE = /\.(jpg|png|gif|webp)$/;
+const PDF = /\.pdf$/;
 const MAX_FILE = 500 * 1024 * 1024;
 const TOO_BIG = `troppo grande, al massimo ${MAX_FILE / 2 ** 20} MB`;
 const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
@@ -832,18 +834,18 @@ function take(f, how) {
   return true;
 }
 
-// A file that is not a picture, in a bubble: its name and size; a tap gives it to the phone. On an iPhone's
-// Home-screen app that is the share sheet (open in another app, save to Files, print): there a link or a download
-// opens the file in place of the app, with no way back (cicchetto measured it). Elsewhere it is a download. The
-// bytes come with the page's cookie at the first tap and are kept; the sheet must open within the tap's few
-// seconds, so when the fetch took them the second tap opens it.
+// A file that is not a picture, in a bubble: its name and size; a tap gives it to the phone (a PDF opens here instead,
+// viewPdf, whose ⤴ does this). On an iPhone's Home-screen app that is the share sheet (open in another app, save to
+// Files, print): there a link or a download opens the file in place of the app, with no way back (cicchetto measured
+// it). Elsewhere it is a download. The bytes come with the page's cookie at the first tap and are kept; the sheet must
+// open within the tap's few seconds, so when the fetch took them the second tap opens it.
 const fetched = new Map();  // stored name → File
 function fileCard(e) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "file";
   b.textContent = `📄 ${e.filename} · ${bytes(e.size)}`;
-  b.onclick = () => openFile(e);
+  b.onclick = () => (PDF.test(e.file) ? viewPdf(e) : openFile(e));
   return b;
 }
 // a kept file or image as a File, fetched with the page's cookie once and kept; null without the key
@@ -2804,10 +2806,12 @@ function clearAsks() {
 // the conversation's pictures; ✕, Esc, a swipe down or a tap beside the picture closes it.
 const viewer = $("viewer"), VP = document.querySelector('meta[name="viewport"]'), VP0 = VP ? VP.content : "";
 let pics = [], pic = 0;
+// the page's viewport lets a pinch zoom it while a viewer is open (a picture's, a PDF's), and only then
+const zoomable = (on) => { if (VP) VP.content = on ? VP0.replace("maximum-scale=1, user-scalable=no", "maximum-scale=8") : VP0; };
 function view(img) {
   pics = [...log.querySelectorAll(".msg > img")];
   pic = Math.max(0, pics.indexOf(img));
-  if (VP) VP.content = VP0.replace("maximum-scale=1, user-scalable=no", "maximum-scale=8");
+  zoomable(true);
   showPic();
   if (!viewer.open) viewer.showModal();
   trace(`viewer open n=${pics.length}`);
@@ -2819,7 +2823,7 @@ function showPic() {
   $("vcount").textContent = pics.length > 1 ? `${pic + 1} / ${pics.length}` : "";
 }
 function step(d) { if (pics[pic + d]) { pic += d; showPic(); } }
-viewer.addEventListener("close", () => { if (VP) VP.content = VP0; viewer.querySelector("img").removeAttribute("src"); });
+viewer.addEventListener("close", () => { zoomable(false); viewer.querySelector("img").removeAttribute("src"); });
 $("vprev").onclick = () => step(-1);
 $("vnext").onclick = () => step(1);
 $("vclose").onclick = () => viewer.close();
@@ -2840,6 +2844,134 @@ viewer.addEventListener("touchend", (ev) => {
   if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
   else if (dy > 80 && dy > 1.5 * Math.abs(dx)) viewer.close();
 });
+
+// ---- PDFs: a tap on a PDF's card opens it here, over the app (#pdf, a <dialog>): its pages one under the other, as wide
+// as the app's column, with the browser's own pinch zoom, as a picture's. Not a link or a new window: on an iPhone's
+// Home-screen app those replace the app with no way back (fileCard); and not WebKit's own view of a PDF in a frame,
+// which on an iPhone has shown one page and no scroll (no iPhone here to measure it). PDF.js draws it (pdfjs/, served
+// from here), loaded at the first PDF the page opens, never with the page. The bytes are the card's (keptFile): ⤴ gives
+// them to the phone within its tap, as the card did (openFile). Each page, as PDF.js reads it, becomes a white sheet of
+// its size after the ones before (nothing above the visible part ever moves), drawn as it comes within a screen of the
+// visible part (an IntersectionObserver), at the screen's pixels (devicePixelRatio); one that goes farther lets its
+// pixels go, so a long PDF holds a few pages' pixels, never all of them. ✕ or Esc closes it: PDF.js's document and its
+// worker go, and the log is where it was.
+const pdfDlg = $("pdf"), pdfPages = $("pdfpages"), pdfBoxes = new Map();  // a page's sheet → {page, canvas, w, render}
+let pdfLib = null;  // a promise of the PDF.js module, made at the first PDF (a failed one is tried again at the next)
+let pdfIO = null, pdfRO = null;  // made at the first PDF too
+let pdfOn = null;   // the PDF on screen: {e, run, t0, task, n, drawn, first}
+let pdfRun = 0;     // one per opening: what a closed one still had on the way is dropped
+function pdfjs() {
+  if (!pdfLib) {
+    pdfLib = import("./pdfjs/pdf.min.mjs").then((m) => {
+      m.GlobalWorkerOptions.workerSrc = new URL("pdfjs/pdf.worker.min.mjs", location.href).href;
+      return m;
+    });
+    pdfLib.catch(() => { pdfLib = null; });
+  }
+  return pdfLib;
+}
+function pdfSay(text) {
+  $("pdfmsg").textContent = text;
+  $("pdfmsg").hidden = !text;
+}
+async function viewPdf(e) {
+  const run = ++pdfRun, o = pdfOn = { e, run, t0: performance.now(), task: null, n: 0, drawn: 0, first: false };
+  $("pdfname").textContent = e.filename || e.file;
+  pdfSay("apro…");
+  zoomable(true);
+  if (!pdfDlg.open) pdfDlg.showModal();
+  pdfPages.scrollTop = 0;
+  trace(`pdf open bytes=${e.size}`);
+  pdfIO ||= new IntersectionObserver((xs) => { for (const x of xs) (x.isIntersecting ? drawPage : dropPage)(x.target); },
+                                     { root: pdfPages, rootMargin: "100% 0px" });  // a screen above and below
+  // a new width (the phone turned): the pages drawn are drawn again at it; a pinch changes no width
+  pdfRO ||= new ResizeObserver(() => {
+    for (const [box, p] of pdfBoxes) if (p.canvas && p.w !== pdfPages.clientWidth) { dropPage(box); drawPage(box); }
+  });
+  pdfRO.observe(pdfPages);
+  try {
+    const [lib, f] = await Promise.all([pdfjs(), keptFile(e)]);
+    if (run !== pdfRun) return;
+    if (!f) { pdfDlg.close(); return; }  // without the key: unauthorized() said so
+    const data = new Uint8Array(await f.arrayBuffer());  // PDF.js hands it to its worker: the kept File stays whole
+    if (run !== pdfRun) return;
+    // isOffscreenCanvasSupported false: PDF.js's worker hands a picture's pixels over, not an ImageBitmap of its own
+    // OffscreenCanvas. That ImageBitmap, in WebKit 18.4, came out blank on the first of two pages drawn together that
+    // share the picture (a logo, a letterhead), and a few levels off in colour on the others; the pixels are drawn
+    // right in WebKit and in Chromium (measured, chr-pdf.py)
+    o.task = lib.getDocument({ data, isOffscreenCanvasSupported: false });
+    const doc = await o.task.promise;
+    o.n = doc.numPages;
+    trace(`pdf load ms=${Math.round(performance.now() - o.t0)} pages=${o.n}`);
+    for (let i = 1; i <= o.n; i++) {
+      const page = await doc.getPage(i);
+      if (run !== pdfRun) return;
+      const v = page.getViewport({ scale: 1 }), box = document.createElement("div");
+      box.className = "pg";
+      box.style.aspectRatio = `${v.width} / ${v.height}`;
+      pdfBoxes.set(box, { page, canvas: null, w: 0, render: null });
+      pdfPages.append(box);
+      pdfIO.observe(box);
+      if (i === 1) pdfSay("");
+    }
+  } catch (err) {
+    if (run !== pdfRun) return;  // closed meanwhile: its document was destroyed
+    trace(`pdf fail ${err.name}`);
+    pdfSay(`non riesco a mostrarlo (${err.message || err.name}): ⤴ lo dà a un'altra app`);
+  }
+}
+function drawPage(box) {
+  const p = pdfBoxes.get(box);
+  if (!p || p.canvas) return;
+  const w = pdfPages.clientWidth, c = document.createElement("canvas");
+  const vp = p.page.getViewport({ scale: (w * (window.devicePixelRatio || 1)) / p.page.getViewport({ scale: 1 }).width });
+  c.width = Math.round(vp.width);
+  c.height = Math.round(vp.height);
+  Object.assign(p, { canvas: c, w });
+  box.append(c);
+  const o = pdfOn, r = p.render = p.page.render({ canvas: c, viewport: vp });
+  r.promise.then(() => {
+    if (p.render === r) p.render = null;
+    box.dataset.drawn = "";  // whole (the inspector's, and chr-pdf.py's)
+    o.drawn++;
+    if (!o.first) { o.first = true; trace(`pdf first ms=${Math.round(performance.now() - o.t0)}`); }
+  }, (err) => {
+    if (p.render === r) p.render = null;
+    if (err.name !== "RenderingCancelledException") trace(`pdf page fail ${err.name}`);
+  });
+}
+// its pixels let go: a canvas sized 0 (WebKit keeps a canvas's memory until then), the page's objects cleaned up
+function dropPage(box) {
+  const p = pdfBoxes.get(box);
+  if (!p || !p.canvas) return;
+  if (p.render) p.render.cancel();
+  delete box.dataset.drawn;
+  p.canvas.width = p.canvas.height = 0;
+  p.canvas.remove();
+  p.canvas = p.render = null;
+  p.page.cleanup();
+}
+pdfDlg.addEventListener("close", () => {
+  const o = pdfOn;
+  pdfRun++;
+  pdfOn = null;
+  if (pdfIO) pdfIO.disconnect();
+  if (pdfRO) pdfRO.disconnect();
+  let held = 0;
+  for (const [box, p] of pdfBoxes) {
+    if (p.canvas) held++;
+    if (p.render) p.render.cancel();
+    if (p.canvas) p.canvas.width = p.canvas.height = 0;
+    box.remove();
+  }
+  pdfBoxes.clear();
+  if (o && o.task) o.task.destroy();  // the document, and the worker PDF.js made for it
+  zoomable(false);
+  if (o) trace(`pdf close drawn=${o.drawn} held=${held}`);
+});
+$("pdfshare").innerHTML = SHARE_ICON;  // a constant of this file
+$("pdfshare").onclick = () => { if (pdfOn) openFile(pdfOn.e); };
+$("pdfclose").onclick = () => pdfDlg.close();
 
 // ---- the keyboard. iOS lays the page out on the whole screen whatever its keyboard covers (it ignores
 // interactive-widget=resizes-content): only the visual viewport shrinks. A tap on the box got it shown because iOS
@@ -2908,7 +3040,7 @@ document.addEventListener("click", (ev) => {
 let touchY = 0;
 document.addEventListener("touchstart", (ev) => { touchY = ev.touches[0].clientY; }, { passive: true });
 document.addEventListener("touchmove", (ev) => {
-  if (ev.target.closest("#viewer")) return;  // pinch and pan are the picture's there
+  if (ev.target.closest("#viewer, #pdf")) return;  // pinch and pan are the viewer's there, and the pages' scroll
   const y = ev.touches[0].clientY, dy = y - touchY, el = ev.target.closest("#log, #text, #pop, #menu, #praw, #pbody, #asks");
   touchY = y;  // dy > 0: the finger goes down, the content towards its top
   if (!el || el.scrollHeight <= el.clientHeight || (dy > 0 && el.scrollTop <= 0)

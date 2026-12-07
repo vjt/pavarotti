@@ -10,6 +10,7 @@ Under /a/<id>/:
 
     /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
     rnnoise.js  rnnoise/*.wasm   the page's noise filter (an AudioWorklet and its WebAssembly)
+    pdfjs/pdf.min.mjs  pdfjs/pdf.worker.min.mjs   the page's PDF viewer (PDF.js and its worker), at its first PDF
     POST api/say    {text, re?}  page → one JSON file in the agent's inbox, which a watcher hands to its
                                  session and then removes → 202 {id}. This and the three below write the
                                  sender, from its token, in the message and its history entry: from (the
@@ -200,6 +201,11 @@ PAGE = {  # under /a/<id>/; index.html gets the agent's title and its own CSP
     "rnnoise.js": ("rnnoise.js", "text/javascript; charset=utf-8"),  # the page's noise filter, an AudioWorklet
     "rnnoise/rnnoise.wasm": ("rnnoise/rnnoise.wasm", "application/wasm"),
     "rnnoise/rnnoise_simd.wasm": ("rnnoise/rnnoise_simd.wasm", "application/wasm"),
+    # PDF.js 6.5.438 (npm pdfjs-dist, sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==),
+    # its legacy build as published (pdfjs/LICENSE, Apache 2.0): the modern build calls Map.prototype.getOrInsertComputed,
+    # which neither Chromium 136 nor WebKit 18.4 has (measured). The page loads it at the first PDF it opens
+    "pdfjs/pdf.min.mjs": ("pdfjs/pdf.min.mjs", "text/javascript; charset=utf-8"),
+    "pdfjs/pdf.worker.min.mjs": ("pdfjs/pdf.worker.min.mjs", "text/javascript; charset=utf-8"),
 }
 AGENT_ID = r"[a-z][a-z0-9-]{0,31}"
 AGENT_PATH = re.compile(rf"/a/({AGENT_ID})(/.*)?")

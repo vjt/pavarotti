@@ -232,6 +232,27 @@
   #vnext { right: .5rem; top: calc(50% - 1.4rem); }
   #vcount { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + .8rem); text-align: center;
             font-size: .9rem; color: #fffc; }
+  /* a PDF over the app (app.js, «PDFs»): a row with its name, ⤴ and ✕ under the status bar, then its pages one under the
+     other in a column as wide as the app's, white sheets until they are drawn; the browser's own pinch zoom, as the
+     picture's. Only the pages scroll */
+  #pdf { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0;
+         border: 0; background: #000; color: #fff; overscroll-behavior: none; }
+  #pdf[open] { display: flex; flex-direction: column; }
+  #pdf::backdrop { background: #000; }
+  #pdfhead { flex: none; display: flex; align-items: center; gap: .5rem; width: 100%; max-width: 42rem; margin: 0 auto;
+             padding: calc(env(safe-area-inset-top) + .4rem) .6rem .4rem; }
+  #pdfname { flex: 1; min-width: 0; font: .95rem/1.3 system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pdfhead button { flex: none; width: 2.8rem; height: 2.8rem; padding: 0; border: 0; border-radius: 50%; background: #fff2;
+                    color: #fff; font: 1.2rem/1 system-ui, sans-serif; display: grid; place-items: center; touch-action: manipulation; }
+  #pdfhead button svg { width: 1.3rem; height: 1.3rem; }
+  #pdfpages { flex: 1; min-height: 0; width: 100%; max-width: 42rem; margin: 0 auto; overflow-y: auto; overscroll-behavior: contain;
+              padding-bottom: env(safe-area-inset-bottom); }
+  #pdfpages:focus { outline: none; }  /* the dialog's focus, there (autofocus): the keys scroll the pages, no button ringed */
+  #pdfpages .pg { background: #fff; }
+  #pdfpages .pg + .pg { margin-top: .5rem; }
+  #pdfpages canvas { display: block; width: 100%; height: 100%; }
+  #pdfmsg { margin: 2rem 1rem; text-align: center; font: .95rem/1.4 system-ui, sans-serif; color: #fffc; overflow-wrap: anywhere; }
+  #pdfmsg[hidden] { display: none; }
   /* a file in a bubble: a tap opens it */
   .msg button.file { display: block; font: inherit; font-size: .95rem; text-align: left; color: inherit; padding: .5rem .7rem;
                      margin: .1rem 0 .2rem; border: 1px solid var(--line); border-radius: .6rem; background: #0000000d;
@@ -526,6 +547,10 @@
 <dialog id="viewer" aria-label="immagine"><img alt=""><button id="vprev" type="button" aria-label="precedente">‹</button><button
     id="vnext" type="button" aria-label="successiva">›</button><button id="vclose" type="button" aria-label="chiudi">✕</button><span
     id="vcount"></span></dialog>
+<!-- a PDF, over the app (app.js, «PDFs»): its name, ⤴ (the file to the phone, as its card did) and ✕; its pages -->
+<dialog id="pdf" aria-label="PDF"><div id="pdfhead"><span id="pdfname"></span><button id="pdfshare" type="button" aria-label="condividi"
+    title="condividi"></button><button id="pdfclose" type="button" aria-label="chiudi">✕</button></div><div id="pdfpages" tabindex="-1"
+    autofocus><p id="pdfmsg"></p></div></dialog>
 <!-- the session's permissions, .claude/settings.local.json: an admin's page only (app.js, «permissions») -->
 <section id="perms" hidden aria-label="permessi"><div id="phead"><button id="pback" type="button" aria-label="chiudi">‹</button><div><h2
     id="ptitle">Permessi</h2><small id="ppath"></small><small>Claude Code rilegge il file da sé: vale dalla prossima azione.</small></div></div>

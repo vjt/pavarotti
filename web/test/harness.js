@@ -6,7 +6,8 @@
 const { JSDOM } = require("jsdom");
 const fs = require("fs");
 function page(appPath, htmlPath, opts = {}) {
-  const APP = fs.readFileSync(appPath, "utf8");
+  // opts.app: the script's text as a test needs it (jsdom runs no import(): test-pdf.js hands PDF.js in its place)
+  const APP = (opts.app || ((t) => t))(fs.readFileSync(appPath, "utf8"));
   // id="send" renamed for jsdom only: under bun a named element hides a global function of the same name;
   // real browsers resolve the function first, and app.js never looks the button up by id
   const HTML = fs.readFileSync(htmlPath, "utf8").replace("{{title}}", opts.title || "x").replace("{{avatar}}", opts.avatar ? '<img id="avatar" src="icon-180.png" alt="">' : "x")

@@ -15,6 +15,7 @@ RUN apk add --no-cache python3 py3-http-ece curl openssl coreutils \
        | tar xz -C /opt/acme.sh --strip-components=1
 COPY server.py entrypoint.sh index.html app.js sw.js rnnoise.js speech-test.html speech-test.webmanifest /app/
 COPY rnnoise/ /app/rnnoise/
+COPY pdfjs/ /app/pdfjs/
 USER nobody
 ENV PYTHONDONTWRITEBYTECODE=1
 EXPOSE 443
