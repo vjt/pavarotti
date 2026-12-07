@@ -192,24 +192,83 @@ $("down").onclick = () => {
 const footer = document.querySelector("footer");
 const stays = () => document.activeElement === $("text") || kbdPx > 0 || replying !== null || attached.length > 0 || st.on
   || !$("asks").hidden;
+const hOf = (el) => el.getBoundingClientRect().height, dec = (x) => (Math.round(x * 10) / 10).toString();
+// The bar slides (index.html, body.slid, --slide): on the way out it goes down out of sight first, by the room it will
+// leave, and the layout follows once it is there (transitionend); on the way back the layout comes first and the bar
+// slides up from where it was. Neither moves the log. Back for the reader's own move (scrolled to the end, ↓) it slides;
+// back because something needs it (the box focused, the keyboard, a reply, files, ON AIR, requests) it is there at once:
+// a box out of sight takes no focus where it is. No transition (less motion asked): at once, both ways.
+let leaving = "";  // the why of a slide on its way out, until the layout follows; "" when none
+const slides = () => parseFloat(getComputedStyle(footer).transitionDuration) > 0;
+function slid(px, on) {  // the bar down by px (on), or back up to its place
+  document.body.style.setProperty("--slide", `${px}px`);
+  document.body.classList.toggle("slid", on);
+}
+function still(f) {  // the bar's transform changed at once, without its transition
+  footer.style.transition = $("level").style.transition = "none";
+  f();
+  footer.getBoundingClientRect();  // the change applied before the transition is back
+  footer.style.transition = $("level").style.transition = "";
+}
+// the room the bar leaves going away, measured with the log held at its height (grown with no padding, the layout that
+// measures would cut its scroll position)
+function leaves() {
+  log.style.flex = `0 0 ${hOf(log)}px`;
+  const f0 = hOf(footer);
+  footer.classList.add("away");
+  const d = f0 - hOf(footer);
+  footer.classList.remove("away");
+  log.style.flex = "";
+  return d;
+}
 function room(why) {
   const away = !atEnd && !stays();
-  if (away === footer.classList.contains("away")) return;
-  const n = (x) => (Math.round(x * 10) / 10).toString(), h = (el) => el.getBoundingClientRect().height;
-  const h0 = h(log), t0 = onTop(), e0 = toGo();
+  if (away === (footer.classList.contains("away") || leaving !== "")) return;
+  if (leaving) {  // back before it was out: up from where it is, the layout as it was
+    leaving = "";
+    slid(parseFloat(document.body.style.getPropertyValue("--slide")), false);
+    trace(`slide turn why=${why}`);
+    return;
+  }
+  if (away && slides()) {
+    const d = leaves();
+    if (d > 0) { leaving = why; slid(d, true); trace(`slide out by=${dec(d)} why=${why}`); return; }
+  }
+  const f0 = hOf(footer);
+  place(away, why);
+  if (!away && slides() && (why === "scroll" || why === "down")) {
+    const d = hOf(footer) - f0;
+    still(() => slid(d, true));
+    slid(d, false);
+    trace(`slide in by=${dec(d)} why=${why}`);
+  }
+}
+// out of sight: the layout follows. A slide cancelled because the bar has no box any more (the permissions page took the
+// screen) is over too; one cancelled by a turn is not (leaving is "" by then, or a new slide runs)
+function slidOut(ev) {
+  if (ev.target !== footer || ev.propertyName !== "transform" || !leaving) return;
+  if (ev.type === "transitioncancel" && footer.getClientRects().length) return;
+  const why = leaving;
+  leaving = "";
+  still(() => { slid(0, false); place(true, why); });
+}
+footer.addEventListener("transitionend", slidOut);
+footer.addEventListener("transitioncancel", slidOut);
+function place(away, why) {
+  const h0 = hOf(log), t0 = onTop(), e0 = toGo();
   if (away) {
-    const f0 = h(footer);
+    const f0 = hOf(footer);
     log.style.flex = `0 0 ${h0}px`;
     footer.classList.add("away");
-    log.style.setProperty("--aside", `${f0 - h(footer)}px`);
+    log.style.setProperty("--aside", `${f0 - hOf(footer)}px`);
     log.style.flex = "";
   } else {
     footer.classList.remove("away");
     log.style.setProperty("--aside", "0px");
   }
   box = size();  // the layout's change, not the reader's scroll (the content box, what ResizeObserver sees, is the same)
-  trace(`bar ${away ? "away" : "back"} why=${why} log=${n(h0)}>${n(h(log))} aside=${n(parseFloat(log.style.getPropertyValue("--aside")))} `
-        + `top=${n(t0)}>${n(onTop())} end=${n(e0)}>${n(toGo())}`);
+  trace(`bar ${away ? "away" : "back"} why=${why} log=${dec(h0)}>${dec(hOf(log))} aside=${dec(parseFloat(log.style.getPropertyValue("--aside")))} `
+        + `top=${dec(t0)}>${dec(onTop())} end=${dec(e0)}>${dec(toGo())}`);
 }
 // for the trace: the log's distance to its end, and the top of the first message on screen against the log's top
 const toGo = () => log.scrollHeight - log.scrollTop - log.clientHeight;

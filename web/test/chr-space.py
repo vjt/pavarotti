@@ -59,6 +59,8 @@ GEOM = """() => {
   for (const id of ['asks', 'player', 'mic', 'reply', 'attach', 'type']) rows[id] = h($(id));
   const wd = $('wd').getBoundingClientRect(), ws = getComputedStyle($('wd'));
   return { header: h(document.querySelector('header')), log: h(log), level: h($('level')), footer: h(document.querySelector('footer')),
+           // unrounded (layout units, 1/64 px: their sums exact), for the sum of the log and the footer
+           raw: [lr.height, document.querySelector('footer').getBoundingClientRect().height],
            rows, bodyPad: [parseFloat(cs.paddingTop), parseFloat(cs.paddingBottom)], app: [innerWidth, innerHeight],
            end: Math.round(log.scrollHeight - log.scrollTop - log.clientHeight), first: [i, Math.round(msgs[i].getBoundingClientRect().top * 10) / 10],
            down: !$('down').hidden, away: document.querySelector('footer').classList.contains('away'),
@@ -223,7 +225,7 @@ with sync_playwright() as pw:
         A2 = res[f"{tag} away, no player"] = g()
         shot("away-noplayer")
         print(tag, "no player:", G2["log"], G2["footer"], "->", A2["log"], A2["footer"])
-        check(f"{tag} no player, away: footer 0, the log all of it", A2["away"] and A2["footer"] == 0 and A2["log"] == round(G2["log"] + G2["footer"], 1),
+        check(f"{tag} no player, away: footer 0, the log all of it", A2["away"] and A2["footer"] == 0 and A2["raw"][0] == G2["raw"][0] + G2["raw"][1],
               f'{G2["log"]}+{G2["footer"]} -> {A2["log"]}+{A2["footer"]}')
         # the distance to the end comes from clientHeight and scrollHeight, whole px each: a room of 131.7 px moves it by one
         check(f"{tag} no player, away: first bubble unmoved", A2["first"] == before["first"] and abs(A2["end"] - before["end"]) <= 1,

@@ -238,7 +238,13 @@
                      overflow-wrap: anywhere; touch-action: manipulation; }
   #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
-  footer { position: relative; padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; }
+  /* --row: one line of the box, and the round buttons beside it (form, below): the height of every row of controls */
+  footer { position: relative; padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; --row: calc(2.55em + 2px); }
+  /* the bar's slide (app.js, room): down out of sight as the reader leaves the log's end, the layout following once it is
+     there; back, up from there. The log and its messages never move. Less motion asked: no slide, at once */
+  footer, #level { transition: transform .2s ease-in-out; }
+  body.slid footer, body.slid #level { transform: translateY(var(--slide, 0px)); }
+  @media (prefers-reduced-motion: reduce) { footer, #level { transition: none; } }
   /* reading back (app.js, room): the box and the buttons step aside, the player stays as one row (below); nothing else
      shown, the footer takes no room at all */
   footer.away > :is(#mic, #reply, #attach, #type) { display: none; }
@@ -260,7 +266,7 @@
   #player[hidden] { display: none; }
   #player button { flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
                    touch-action: manipulation; }
-  #pplay { font: inherit; width: calc(2.55em + 2px); height: calc(2.55em + 2px); background: var(--send); color: #fff; }
+  #pplay { font: inherit; width: var(--row); height: var(--row); background: var(--send); color: #fff; }
   #pplay svg { width: 1.25em; height: 1.25em; }
   #pclose { width: 2.4rem; height: 2.4rem; background: none; color: var(--dim); }
   #pclose svg { width: 1.15rem; height: 1.15rem; }
@@ -275,21 +281,21 @@
   #pseek:focus-visible #pknob { box-shadow: 0 0 0 .15rem var(--it), 0 0 0 .3rem var(--send); }
   #pseek[aria-disabled="true"] { cursor: default; }
   #pseek[aria-disabled="true"] #pknob { display: none; }
-  /* while the bar is away, one thin row: ▶/⏸ as tall as the seek bar's hit area, the name and the seek bar side by side,
-     half each; the times and ✕ wait for the bar to come back */
+  /* while the bar is away, one row: ▶/⏸ as it is with the bar (a thumb's target, 44 px and over), the name and the seek
+     bar side by side, half each; the times and ✕ wait for the bar to come back */
   footer.away #player { padding: .1rem .7rem .1rem .1rem; }
-  footer.away #pplay { width: 1.875rem; height: 1.875rem; }
-  footer.away #pplay svg { width: 1rem; height: 1rem; }
   footer.away #pmid { flex-direction: row; align-items: center; gap: .5rem; }
   footer.away #pname { flex: 1 1 0; padding-top: 0; }
   footer.away #prow { flex: 1 1 0; }
   footer.away :is(#pnow, #plen, #pclose) { display: none; }
-  #mic { display: flex; gap: .5rem; }
+  /* as tall as the box's row (--row): the sign and the two buttons a bit lower than the sign's own padding made them,
+     still a thumb's target */
+  #mic { display: flex; gap: .5rem; height: var(--row); }
   /* «ON AIR», a radio studio's sign: unlit, an outline, while the microphone is closed (in pausa); tapped, its red
      frame alone until the microphone's audio arrives (.wait, ~0.8 s on an iPhone); lit red, glowing, only once it
      does (the one place red means on); listening but muted, the red frame with red words and no light */
   #toggle {
-    font: 800 1.25rem/1 system-ui, sans-serif; letter-spacing: .14em; padding: 1.15rem; border: 2px solid var(--line);
+    font: 800 1.25rem/1 system-ui, sans-serif; letter-spacing: .14em; padding: 0 1.15rem; border: 2px solid var(--line);
     border-radius: 1rem; flex: 1; background: var(--it); color: var(--dim); touch-action: manipulation;
     transition: background .2s, box-shadow .2s, color .2s;
   }
@@ -361,10 +367,12 @@
                   border-radius: 1.3em; background: var(--it); color: var(--fg); resize: none; outline: none;
                   overflow-y: auto; scrollbar-width: none; max-height: calc(6.6em + 2px); }
   form textarea:focus { border-color: var(--dim); }
-  form button { flex: none; font: inherit; width: calc(2.55em + 2px); height: calc(2.55em + 2px); padding: 0; border: 0;
+  form button { flex: none; font: inherit; width: var(--row); height: var(--row); padding: 0; border: 0;
                 border-radius: 50%; display: grid; place-items: center; background: none; color: var(--dim);
                 touch-action: manipulation; }
   #send { background: var(--send); color: #fff; }
+  /* the clip a disc as «invia», of the same size, in the box's colours (its fill and its border) */
+  #pick { background: var(--it); border: 1px solid var(--line); }
   form svg { width: 1.35em; height: 1.35em; }
   /* The session's permissions (an admin's page): in place of everything else, inside the body, so the app's room is
      its room and the keyboard's top its bottom (fit). Its list and its JSON scroll; the builder and the save stay under. */

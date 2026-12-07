@@ -122,11 +122,12 @@ the room down to the bottom of the app, the keyboard's top when it is up. A drag
 so does one that pushes any of them past its end. A panel is not drawn again while a finger is on it.
 With the keyboard up, iOS would otherwise pan the whole app, header and all. Scrolled up, a round ↓ over the
 log's corner goes back to the end, with a dot when something came meanwhile; a reply that comes then leaves
-the log where it is, a message of yours brings it to the end. Scrolled up, the box and the buttons over it step aside
-and the conversation gets their room; the player stays, as one row (▶/⏸, the name, the seek bar). Back at the end,
-scrolled there or by ↓, they come back. They stay while the box has the focus or the keyboard is up, while a reply or
-files wait to be sent, while «ON AIR» is on, and while permission requests show. The messages on screen never move
-when they go or come.
+the log where it is, a message of yours brings it to the end. Scrolled up, the box and the buttons over it slide down
+out of sight and the conversation gets their room; the player stays, as one row (▶/⏸ as big as with the bar, the
+name, the seek bar). Back at the end, scrolled there or by ↓, they slide back up; brought back by the box taking the
+focus, a reply or the keyboard, they are there at once. With less motion asked of the phone, no slide either way. They
+stay while the box has the focus or the keyboard is up, while a reply or files wait to be sent, while «ON AIR» is on,
+and while permission requests show. The messages on screen never move when they go or come.
 
 **Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓, «filtro») leaves the
 keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does

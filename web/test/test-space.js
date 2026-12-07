@@ -7,7 +7,9 @@
 // its rows shown (#mic and #type gone and the player one row while the footer is .away, no padding when nothing shows),
 // the log the rest, its messages 100 px each. The log's scroll position is cut to its range at every layout (any read of
 // its geometry), as a browser's is; its bottom padding takes --aside; style.flex "0 0 <h>px" holds its height. A
-// ResizeObserver as a browser's: it reports a change of the log's content box. The real layout is chr-space.py's.
+// ResizeObserver as a browser's: it reports a change of the log's content box. The real layout is chr-space.py's. M: the
+// footer's sizes (CSS). N: the bar's slide out and back (its transitionend dispatched by hand); chr-footer.py runs it in
+// Chromium, frame by frame.
 const { page, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
 let pass = 0, fail = 0;
@@ -25,7 +27,7 @@ const route = async (url, opt, P) => (url === "/a/notes/api/trace" ? (P.traces.p
   : url === "/a/notes/api/perms" ? json({ pending: [], done: [] }) : undefined);
 
 const H = 667, W = 375, TOP = 28, HEAD = 102, LEVEL = 4, BOT = 8, PAD = 13, MSG = 100, GAP = 8, FPAD = 18;  // whole px: no rounding
-const ROW = { asks: 120, player: 60, mic: 61, reply: 48, attach: 72, type: 45 }, COMPACT = 35, K = 260;
+const ROW = { asks: 120, player: 60, mic: 45, reply: 48, attach: 72, type: 45 }, COMPACT = 50, K = 260;
 function phone(P) {
   const w = P.w, d = w.document, $ = (id) => d.getElementById(id);
   // the visual viewport (fit's), the keyboard K px under it
@@ -248,6 +250,104 @@ const media = (P) => {
         && $("wd").textContent === "👁\uFE0F 1", $("wd").innerHTML);
   check("L its box: 2.75rem wide at least, as tall over the line's 2.3rem, square", /#line2 \{[^}]*--l2: 2\.3rem; min-height: var\(--l2\);/.test(css)
         && /#wd \{[^}]*min-width: 2\.75rem; margin: calc\(\(var\(--l2\) - 2\.75rem\) \/ 2\) -\.5rem; padding: 0 \.5rem; border-radius: 0;/.test(css));
+  // M: the footer's sizes (vjt: ▶ at 44 while away, the sign and its buttons a bit lower, the clip as «invia»)
+  check("M one row height for the footer's controls: --row, the box's line", /footer \{[^}]*--row: calc\(2\.55em \+ 2px\);/.test(css)
+        && /#mic \{[^}]*height: var\(--row\);/.test(css) && /form button \{[^}]*width: var\(--row\); height: var\(--row\);/.test(css)
+        && /#pplay \{[^}]*width: var\(--row\); height: var\(--row\);/.test(css));
+  check("M the sign's padding only at its sides (its height the row's)", /#toggle \{[^}]*padding: 0 1\.15rem;/.test(css));
+  check("M ▶ away keeps its size: no away rule for #pplay", !/footer\.away #pplay/.test(css));
+  check("M the clip a disc as «invia», in the box's colours", /#pick \{ background: var\(--it\); border: 1px solid var\(--line\); \}/.test(css));
+  check("M the slide's CSS: footer and #level by --slide, none for less motion",
+        /footer, #level \{ transition: transform \.2s ease-in-out; \}/.test(css) && /body\.slid footer, body\.slid #level \{ transform: translateY\(var\(--slide, 0px\)\); \}/.test(css)
+        && /@media \(prefers-reduced-motion: reduce\) \{ footer, #level \{ transition: none; \} \}/.test(css));
+
+  // N: the slide. jsdom runs no transitions and reads no shorthand: a page with the footer's duration given long hand, and
+  // its transitionend dispatched by hand. The rest of this file ran without (no duration: at once, as less motion)
+  {
+    const Q = page(appPath, htmlPath, { title: "Notes", url: "https://x/a/notes/", route, before: (P) => { phone(P); media(P); } });
+    Q.wire();
+    const w2 = Q.w, d2 = w2.document, q = (id) => d2.getElementById(id), foot = d2.querySelector("footer"), lg = q("log"), body = d2.body;
+    const st = d2.createElement("style");
+    st.textContent = "footer, #level { transition-duration: .2s; }";
+    d2.head.append(st);
+    const out = () => foot.classList.contains("away"), slidOn = () => body.classList.contains("slid");
+    const slide = () => parseFloat(body.style.getPropertyValue("--slide"));
+    const settle2 = async () => { await sleep(5); Q.ro(); await sleep(5); Q.ro(); await sleep(5); };
+    const bars2 = () => Q.traces.filter((t) => t.startsWith("bar ")), slides2 = () => Q.traces.filter((t) => t.startsWith("slide "));
+    const ended = (prop = "transform", el = foot, type = "transitionend") => {
+      const e = new w2.Event(type, { bubbles: true });
+      Object.defineProperty(e, "propertyName", { value: prop });
+      el.dispatchEvent(e);
+    };
+    // body's slid since the last call: the state before each change of its class, then now, repeats dropped
+    const recs = [], mo = new w2.MutationObserver((l) => recs.push(...l));
+    mo.observe(body, { attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+    const flips = () => {
+      const seq = recs.splice(0).concat(mo.takeRecords()).map((m) => /\bslid\b/.test(m.oldValue || "")).concat([slidOn()]);
+      return seq.filter((x, i) => i === 0 || x !== seq[i - 1]).join();
+    };
+    const go = async (to) => {
+      const cut = Q.cut;
+      lg.scrollTop = to === "end" ? lg.scrollHeight : lg.scrollTop + to;
+      const before = Q.first(), end = Q.end();
+      await settle2();
+      return { before, after: Q.first(), end, endAfter: Q.end(), cut: Q.cut - cut };
+    };
+    await sleep(80);
+    await settle2();
+    lg.lastElementChild.querySelector("button.track").click();
+    await settle2();
+    const full = Q.footerH(), lh = lg.clientHeight, D = ROW.mic + ROW.type + 2 * GAP + ROW.player - COMPACT;
+    let r = await go(-60);
+    check("N 60 px up: the bar slides out by the room it will leave, the layout not yet", slidOn() && slide() === D && !out() && lg.clientHeight === lh
+          && Q.footerH() === full && bars2().length === 0 && /^slide out by=[\d.]+ why=scroll$/.test(slides2().slice(-1)[0] || ""), `${slide()} ${D} ${slides2()}`);
+    check("N while it slides nothing on screen moved", r.after[1] === r.before[1] && r.endAfter === r.end && r.cut === 0, JSON.stringify(r));
+    ended("background-color");
+    ended("transform", q("toggle"));
+    foot.getClientRects = () => [{}];  // on screen (jsdom has no boxes)
+    ended("transform", foot, "transitioncancel");
+    delete foot.getClientRects;
+    check("N another property's end, a child's, a cancel with the bar on screen: still sliding", slidOn() && !out());
+    let b = Q.first();
+    ended();
+    check("N out of sight: the layout follows, the slide off at once, traced", out() && !slidOn() && lg.clientHeight === lh + D
+          && /^bar away why=scroll /.test(bars2().slice(-1)[0] || ""), `${lg.clientHeight} ${bars2()}`);
+    check("N the layout following moved nothing", Q.first()[1] === b[1] && Q.cut === r.cut + 0, `${b} ${Q.first()}`);
+    // back by scrolling to the end: the layout at once, the bar up from where it was
+    flips();
+    r = await go("end");
+    const f1 = flips();
+    check("N back at the end: the layout back, the bar slid in from below (on, then off)", !out() && !slidOn() && f1 === "false,true,false" && slide() === D
+          && /^bar back why=scroll /.test(bars2().slice(-1)[0]) && /^slide in by=[\d.]+ why=scroll$/.test(slides2().slice(-1)[0]), `${f1} ${slides2()}`);
+    check("N back: nothing moved", r.after[1] === r.before[1] && r.cut === 0 && lg.clientHeight === lh, JSON.stringify(r));
+    // out, and back before it is out: it turns round, the layout never changed, nothing traced as away
+    const nb = bars2().length;
+    await go(-60);
+    check("N out again: sliding", slidOn() && !out());
+    r = await go("end");
+    check("N back before it was out: turned round, never away", !slidOn() && !out() && bars2().length === nb && /^slide turn why=scroll$/.test(slides2().slice(-1)[0]),
+          `${bars2().slice(nb)} ${slides2().slice(-1)}`);
+    ended();
+    check("N the turned slide's end does nothing", !out() && bars2().length === nb);
+    // the box focused while it is away: back at once, no slide (a box out of sight takes no focus where it is)
+    await go(-60);
+    ended();
+    check("N away again", out());
+    flips();
+    q("text").focus();
+    await settle2();
+    const f2 = flips();
+    check("N the box focused: back at once, no slide", !out() && f2 === "false" && /^bar back why=focus /.test(bars2().slice(-1)[0]), `${f2} ${bars2().slice(-1)}`);
+    q("text").blur();
+    await settle2();
+    check("N the box let go, reading back: slides out", slidOn() && !out() && /why=focus$/.test(slides2().slice(-1)[0]), slides2().slice(-1));
+    // a cancel with the bar gone from the screen (the permissions page): over, the layout follows
+    foot.getClientRects = () => [];
+    ended("transform", foot, "transitioncancel");
+    delete foot.getClientRects;
+    check("N a cancel with no bar on screen: the layout follows", out() && !slidOn());
+    check("N every slide trace numbers only", slides2().every((x) => /^slide (out|in) by=[\d.]+ why=\w+$|^slide turn why=\w+$/.test(x)), slides2().join(" / "));
+  }
   console.log(`${pass}/${pass + fail}`);
   process.exit(fail ? 1 : 0);
 })();
