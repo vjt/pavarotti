@@ -245,7 +245,7 @@ const media = (P) => {
                        watchd: { watches: [{ name: "w", state: "up", since: 1, lines: 0, restarts: 0 }], tasks: [], more: 0 } });
   await sleep(5);
   check("L the counter's icons are i.ico, as the bars'", [...$("wd").querySelectorAll("i")].every((i) => i.className === "ico") && $("wd").querySelectorAll("i.ico").length === 1
-        && $("wd").textContent === "👁 1", $("wd").innerHTML);
+        && $("wd").textContent === "👁\uFE0F 1", $("wd").innerHTML);
   check("L its box: 2.75rem wide at least, as tall over the line's 2.3rem, square", /#line2 \{[^}]*--l2: 2\.3rem; min-height: var\(--l2\);/.test(css)
         && /#wd \{[^}]*min-width: 2\.75rem; margin: calc\(\(var\(--l2\) - 2\.75rem\) \/ 2\) -\.5rem; padding: 0 \.5rem; border-radius: 0;/.test(css));
   console.log(`${pass}/${pass + fail}`);

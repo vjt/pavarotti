@@ -89,11 +89,12 @@
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
   #model { flex: none; color: var(--dim); font-size: .8rem; white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
   #model.pick { text-decoration: underline dotted; text-underline-offset: .2em; }  /* it can be switched: a tap lists the models */
-  /* the watches and the scheduled tasks, left of the model, one above the other, their icons the bars' (i.ico): the watches
-     yellow while one restarts, red once one is given up. A thumb's box, 44 px a side, that takes no room from the line: it
-     reaches over the line's top and bottom, into the header's row gap and padding, and over the gaps either side up to
-     its neighbours; square, as a tap meets it (a rounded corner is no target) */
-  #wd { flex: none; align-self: stretch; display: flex; flex-direction: column; justify-content: center; align-items: flex-end;
+  /* the watches and the scheduled tasks, left of the model, side by side on one row, 👁 then ⏰, apart by the header's own
+     gap; their icons the bars' (i.ico): the watches yellow while one restarts, red once one is given up. A thumb's box, at
+     least 44 px a side, that takes no height from the line: it reaches over the line's top and bottom, into the header's
+     row gap and padding, and over the gaps either side up to its neighbours; square, as a tap meets it (a rounded corner
+     is no target) */
+  #wd { flex: none; align-self: stretch; display: flex; justify-content: center; align-items: center; gap: .35rem;
         min-width: 2.75rem; margin: calc((var(--l2) - 2.75rem) / 2) -.5rem; padding: 0 .5rem; border-radius: 0; color: var(--dim);
         font-size: .72rem; line-height: 1.15; white-space: nowrap; }
   #wd .warn { color: #d9a400; }

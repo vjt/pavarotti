@@ -49,20 +49,27 @@ const WD = (o = {}) => ({ watches: WATCHES(), tasks: TASKS(), more: 0, ...o });
 
   // B: the counter
   P.ev(BASE({ watchd: WD() }));
-  check("B all up, two tasks: one line each", !wd.hidden && wd.textContent === "👁\u202f2⏰\u202f2" && wd.children.length === 2, wd.textContent);
+  check("B all up, two tasks: one item each", !wd.hidden && wd.textContent === "👁\uFE0F\u202f2⏰\u202f2" && wd.children.length === 2, wd.textContent);
   const tone = () => wd.firstChild.className;
+  // one row, 👁 then ⏰: the items side by side (the rule a flex row: no flex-direction, so no column), in that order; the
+  // eye the emoji (VS16), never the text glyph; each icon the bars' i.ico
+  const css = [...P.d.querySelectorAll("style")].map((x) => x.textContent).join("\n"), rule = (css.match(/#wd \{[^}]*\}/) || [""])[0];
+  check("B one row: #wd a flex row, items centred, the header's gap between them",
+    /display: flex;/.test(rule) && !/flex-direction/.test(rule) && /align-items: center;/.test(rule) && /gap: \.35rem;/.test(rule), rule);
+  check("B 👁 first, ⏰ second, both i.ico", [...wd.children].map((c) => c.firstChild.textContent).join(" ") === "👁\uFE0F ⏰"
+    && [...wd.children].every((c) => c.firstChild.tagName === "I" && c.firstChild.className === "ico"), wd.innerHTML);
   check("B no colour while all are up", tone() === "", tone());
   check("B its label", wd.getAttribute("aria-label") === "2 osservati, 2 pianificati", wd.getAttribute("aria-label"));
   let ws = WATCHES(); ws[1] = { ...ws[1], state: "restarting", since: now() - 12, restarts: 1 };
   P.ev(BASE({ watchd: WD({ watches: ws }) }));
-  check("B one restarting: up/all, the watches' line yellow", wd.textContent === "👁\u202f1/2⏰\u202f2" && tone() === "warn" && wd.lastChild.className === "",
+  check("B one restarting: up/all, the watches' item yellow", wd.textContent === "👁\uFE0F\u202f1/2⏰\u202f2" && tone() === "warn" && wd.lastChild.className === "",
     `${wd.textContent} ${tone()}`);
   check("B the label names it", wd.getAttribute("aria-label") === "2 osservati: alarms riparte, 2 pianificati", wd.getAttribute("aria-label"));
   ws = WATCHES(); ws[0] = { ...ws[0], state: "dead", since: now() - 60, restarts: 5 }; ws[1] = { ...ws[1], state: "restarting" };
   P.ev(BASE({ watchd: WD({ watches: ws }) }));
-  check("B one given up: red", wd.textContent === "👁\u202f0/2⏰\u202f2" && tone() === "bad", `${wd.textContent} ${tone()}`);
+  check("B one given up: red", wd.textContent === "👁\uFE0F\u202f0/2⏰\u202f2" && tone() === "bad", `${wd.textContent} ${tone()}`);
   P.ev(BASE({ watchd: WD({ tasks: [] }) }));
-  check("B no tasks: the watches only", wd.textContent === "👁\u202f2" && wd.children.length === 1, wd.textContent);
+  check("B no tasks: the watches only", wd.textContent === "👁\uFE0F\u202f2" && wd.children.length === 1, wd.textContent);
   P.ev(BASE({ watchd: WD({ watches: [], more: 5 }) }));
   check("B no watches, tasks and more: all counted", wd.textContent === "⏰\u202f7", wd.textContent);
   P.ev(BASE({ watchd: WD({ watches: [], tasks: [] }) }));

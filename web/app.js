@@ -1765,16 +1765,18 @@ function showWatchd(w) {
   el.hidden = !ws.length && !tasks;
   if (el.hidden) { if (pop === "watchd") closePop(); return; }
   const up = ws.filter((x) => x.state === "up").length;
-  // one above the other, small: the status words on their left keep their room. The icons are the bars' (i.ico, one size)
-  const line = (icon, text, cls) => {
+  // side by side on one row, 👁 then ⏰, small text. The icons are the bars' (i.ico, one size). 👁 with VS16 (U+FE0F):
+  // U+1F441 alone is text by default, and where a text font has it that font draws it, narrower and in the text's
+  // colour; with VS16 it is the emoji, as ⏰, 🧠 and 🧾 are without it
+  const item = (icon, text, cls) => {
     const l = Object.assign(document.createElement("span"), { className: cls });
     l.append(Object.assign(document.createElement("i"), { className: "ico", textContent: icon }), `\u202f${text}`);
     return l;
   };
   el.replaceChildren(...[
-    ws.length && line("👁", up < ws.length ? `${up}/${ws.length}` : ws.length,
+    ws.length && item("👁\uFE0F", up < ws.length ? `${up}/${ws.length}` : ws.length,
                       ws.some((x) => x.state === "dead") ? "bad" : up < ws.length ? "warn" : ""),
-    tasks && line("⏰", tasks, "")].filter(Boolean));
+    tasks && item("⏰", tasks, "")].filter(Boolean));
   const down = ws.filter((x) => x.state !== "up").map((x) => `${x.name} ${WATCH_WORD[x.state] || x.state}`);
   el.title = [`${plural(ws.length, "osservato", "osservati")}${down.length ? `: ${down.join(", ")}` : ""}`,
               plural(tasks, "pianificato", "pianificati")].join(", ");

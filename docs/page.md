@@ -193,9 +193,9 @@ user only.
 - **A tap on the model** (dotted underline when the agent has a list) lists the models from `voce-agent
   models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
   input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
-- **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): left of the model, one above
-  the other, small, their icons the size of the bars' 🧠 and 🧾, 👁 how many watches the session has and ⏰ how many
-  tasks it has planned; a tap anywhere in a 44 px square round them opens the panel. A watch that is not up
+- **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): left of the model, side by
+  side on one row, small, their icons the size of the bars' 🧠 and 🧾, 👁 how many watches the session has and ⏰ how many
+  tasks it has planned; a tap anywhere in a box at least 44 px a side round them opens the panel. A watch that is not up
   turns the first into up/all, yellow while it restarts, red once claude-watchd has given up on it. A tap opens a
   panel with two tabs: «osservati», each watch with its state and since when, the lines it handed on, when the last
   came and its restarts; «pianificati», each task soonest first, 🔁 cron or ⏱ once, when it fires next on the phone's
