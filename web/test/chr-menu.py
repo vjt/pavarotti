@@ -44,7 +44,8 @@ GEOM = """() => {
   return { open: !m.hidden, labels: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'),
            card: [r.left, r.top, r.right, r.bottom].map(Math.round),
            room: [b.left + 8, b.top + parseFloat(cs.paddingTop) + 8, b.right - 8, b.bottom - parseFloat(cs.paddingBottom) - 8].map(Math.round),
-           vv: [vv.offsetTop, vv.offsetTop + vv.height], log: [Math.round(lr.top), Math.round(lr.bottom)],
+           // the messages' part of the log: down to the bar's top (the bar is the log's last part, held at its bottom)
+           vv: [vv.offsetTop, vv.offsetTop + vv.height], log: [Math.round(lr.top), Math.round(Math.min(lr.bottom, document.querySelector('footer').getBoundingClientRect().top))],
            picked: document.querySelectorAll('.picked').length, focus: document.activeElement.id || document.activeElement.tagName,
            sel: getSelection().toString().length, lastBottom: Math.round(last.bottom), logEnd: Math.round(log.scrollHeight - log.scrollTop - log.clientHeight),
            scrollW: [document.documentElement.scrollWidth, innerWidth], shadow: getComputedStyle(m).boxShadow !== 'none',
@@ -102,7 +103,7 @@ with sync_playwright() as pw:
         if shot:
             pg.screenshot(path=os.path.join(OUT, f"{name}.png"), clip={"x": 0, "y": clip_top, "width": W, "height": clip_h})
         return v
-    longest = "#log .msg:last-child > span"
+    longest = "#log .msg:nth-last-child(2) > span"  # the last message: the bar (footer) is the log's last child
     def box(sel):
         return pg.query_selector(sel).bounding_box()
 
@@ -176,7 +177,7 @@ with sync_playwright() as pw:
     res["long-press"] = lp
     esc(); pg.evaluate("() => getSelection().removeAllRanges()"); pg.wait_for_timeout(600)
     # words selected (what a long press leaves): a tap opens nothing (pop sel); with nothing selected the next one opens
-    pg.evaluate("() => { const r = document.createRange(), t = document.querySelector('#log .msg:last-child > span').firstChild;"
+    pg.evaluate("() => { const r = document.createRange(), t = document.querySelector('#log .msg:nth-last-child(2) > span').firstChild;"
                 " r.setStart(t, 10); r.setEnd(t, 30); getSelection().removeAllRanges(); getSelection().addRange(r); }")
     pg.wait_for_timeout(100)
     tap(150, 420)

@@ -56,7 +56,7 @@ const bubble = (P, id) => P.w.document.querySelector(`#log .msg[data-id="${id}"]
   const chipOf = (id) => bubble(P, id).querySelector("button.track");
   // the bubbles
   const u1 = bubble(P, "u1"), r2 = bubble(P, "r2"), r3 = bubble(P, "r3");
-  check("no native audio player in the log any more", !d.querySelector("#log audio"));
+  check("no native audio player in the messages any more", !d.querySelector("#log .msg audio"));
   check("a link to an mp3: a chip with the address's last part, decoded, under the words",
         chipOf("u1") && chipOf("u1").dataset.url === LINK && chipOf("u1").querySelector("span").textContent === "brano uno.MP3"
         && chipOf("u1").parentElement.className === "media", chipOf("u1") && chipOf("u1").outerHTML);
@@ -67,8 +67,8 @@ const bubble = (P, id) => P.w.document.querySelector(`#log .msg[data-id="${id}"]
         && r2.querySelector("button.file").nextElementSibling === chipOf("r2"));
   check("chips are buttons (no swipe, no double click on them), labelled «riproduci: name»", chips().every((b) => b.type === "button")
         && chipOf("r2").getAttribute("aria-label") === "riproduci: brano.mp3");
-  check("the bar: in the footer, right over the buttons, outside the log; hidden", $("player").parentElement.tagName === "FOOTER"
-        && $("player").nextElementSibling === $("mic") && !$("player").closest("#log") && $("player").hidden);
+  check("the bar: in the footer (the log's last part, after the messages), right over the buttons; hidden", $("player").parentElement.tagName === "FOOTER"
+        && $("player").nextElementSibling === $("mic") && !$("player").closest(".msg") && $("player").hidden);
   check("nothing starts by itself: no play, no source", !a.plays && !a.getAttribute("src") && !P.has(/^media/));
   // on air, a reply playing: then a tap on the file's chip
   P.tap();

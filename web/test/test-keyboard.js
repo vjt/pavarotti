@@ -65,9 +65,12 @@ let P;
   check("CSS: the body fills it", /body \{ height: 100%;/.test(css));
   check("CSS: the home indicator's inset less the keyboard (--kbd)", /env\(safe-area-inset-bottom\) - var\(--kbd, 0px\) - \.5rem/.test(css));
   check("CSS: no keyboard rule tied to the box's focus any more", !/:has\(#text:focus\)/.test(css));
-  check("the box is in the footer, the body's last box before the viewer, in its flow (never positioned)",
-        $("type").closest("footer") && $("type").closest("footer").parentElement === d.body && $("type").closest("footer").nextElementSibling.id === "viewer"
-        && !/(^|\s)(footer|form|#type)\s*\{[^}]*position: (absolute|fixed|sticky)/m.test(css));
+  // the bar is the log's last part, held at the log's bottom by sticky (the log's own box, in the app): never fixed or
+  // absolute, which would leave it on the layout viewport, under the keyboard
+  check("the box is in the footer, the log's last part, sticky in its flow (never fixed or absolute)",
+        $("type").closest("footer") && $("type").closest("footer").parentElement === $("log") && !$("type").closest("footer").nextElementSibling
+        && /footer \{ position: sticky; bottom: calc\(-1 \* var\(--carry, 0px\)\);/.test(css)
+        && !/(^|\s)(footer|form|#type)\s*\{[^}]*position: (absolute|fixed)/m.test(css));
 
   check("at load: the app is the whole visual viewport", px(P, "--app-top") === "0px" && px(P, "--app-h") === `${H}px` && px(P, "--kbd") === "0px",
         [px(P, "--app-top"), px(P, "--app-h"), px(P, "--kbd")].join(" "));

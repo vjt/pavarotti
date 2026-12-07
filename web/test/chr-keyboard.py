@@ -84,8 +84,8 @@ with sync_playwright() as pw:
         res[name] = {"rest": rest, "focused": focused, "up": g}
         pg.screenshot(path=os.path.join(OUT, f"{name}.png"), clip={"x": 0, "y": pan, "width": W, "height": H - K})
 
-    def swipe():
-        el = pg.query_selector("#log .msg:nth-last-child(2)").bounding_box()
+    def swipe():  # the second last message (the bar, footer, is the log's last child)
+        el = pg.query_selector("#log .msg:nth-last-child(3)").bounding_box()
         x, y = el["x"] + 30, el["y"] + el["height"] / 2
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
         for dx in (20, 50, 90):
@@ -93,7 +93,7 @@ with sync_playwright() as pw:
         cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
 
     def rispondi():
-        pg.tap("#log .msg:nth-last-child(2) > span")
+        pg.tap("#log .msg:nth-last-child(3) > span")
         pg.tap("#menu button:has-text('rispondi')")
 
     case("tap-pan-full", lambda: pg.tap("#text"), K)

@@ -193,8 +193,8 @@
   #nr:not(.off) .slash { display: none; }
   #clear[hidden] { display: none; }  /* a viewer's page */
   .msg a { color: inherit; text-decoration: underline; }
-  /* --aside: the room the bar left while it is away (app.js, room), under the last message: what is on screen never moves */
-  #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem calc(.8rem + var(--aside, 0px)); display: flex;
+  /* the messages, then the bar (footer, its last part): no padding under, the bar is the end */
+  #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem 0; display: flex;
          flex-direction: column; gap: .5rem; }
   .msg { max-width: 85%; padding: .45rem .7rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.user { align-self: flex-end; background: var(--me); border-bottom-right-radius: .2rem; }
@@ -236,21 +236,17 @@
   .msg button.file { display: block; font: inherit; font-size: .95rem; text-align: left; color: inherit; padding: .5rem .7rem;
                      margin: .1rem 0 .2rem; border: 1px solid var(--line); border-radius: .6rem; background: #0000000d;
                      overflow-wrap: anywhere; touch-action: manipulation; }
-  #level { height: 4px; margin: 0 1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
+  #level { flex: none; height: 4px; margin-bottom: .1rem; background: var(--line); border-radius: 2px; overflow: hidden; }
   #meter { height: 100%; width: 0; background: var(--on); }
-  /* --row: one line of the box, and the round buttons beside it (form, below): the height of every row of controls */
-  footer { position: relative; padding: .6rem 1rem .5rem; display: flex; flex-direction: column; gap: .5rem; --row: calc(2.55em + 2px); }
-  /* the bar's slide (app.js, room): down out of sight as the reader leaves the log's end, the layout following once it is
-     there; back, up from there. The log and its messages never move. Less motion asked: no slide, at once */
-  footer, #level { transition: transform .2s ease-in-out; }
-  body.slid footer, body.slid #level { transform: translateY(var(--slide, 0px)); }
-  @media (prefers-reduced-motion: reduce) { footer, #level { transition: none; } }
-  /* reading back (app.js, room): the box and the buttons step aside, the player stays as one row (below); nothing else
-     shown, the footer takes no room at all */
-  footer.away > :is(#mic, #reply, #attach, #type) { display: none; }
-  footer.away:has(> #player[hidden]) { padding-top: 0; padding-bottom: 0; }
-  /* ↓ to the log's end, over its bottom right corner (the 4 px are #level's); a dot when something new came */
-  #down { position: absolute; right: 1rem; bottom: calc(100% + 4px + .6rem); width: 2.6rem; height: 2.6rem; padding: 0;
+  /* The bar: the log's last part, after the messages (pushed to the bottom when they are few), across the log's whole
+     width. The scroll carries it as the end of the messages, and the browser holds it at the bottom (sticky) by what of
+     it stays: --carry (app.js, room) is how much of it may go under the bottom edge, all but its top down to the player,
+     or none while it must stay. Opaque: the messages pass under what stays. --row: one line of the box, and the round
+     buttons beside it (form, below): the height of every row of controls */
+  footer { position: sticky; bottom: calc(-1 * var(--carry, 0px)); flex: none; margin: auto -1rem 0; padding: .3rem 1rem .5rem;
+           background: var(--bg); display: flex; flex-direction: column; gap: .5rem; --row: calc(2.55em + 2px); }
+  /* ↓ to the log's end, over the bar's top right corner, with it; a dot when something new came */
+  #down { position: absolute; right: 1rem; bottom: calc(100% + .3rem); width: 2.6rem; height: 2.6rem; padding: 0;
           border: 1px solid var(--line); border-radius: 50%; background: var(--it); color: var(--dim); display: grid;
           place-items: center; box-shadow: 0 .2rem .6rem #0003; touch-action: manipulation; }
   #down[hidden] { display: none; }
@@ -259,8 +255,8 @@
                      border-radius: 50%; background: var(--send); }
   #level.muted #meter { visibility: hidden; }  /* «muto»: flat, whatever the microphone hears */
   /* the player, over the buttons while a track is loaded: a pill as the box, ▶/⏸ round as «invia», the name over the
-     seek bar with the time either side, ✕. In the footer's flow: the log is shorter by its height, never under it. The
-     seek bar's hit area is the whole 30 px of its row, its line 4 px */
+     seek bar with the time either side, ✕. The bar's top row: what stays at the bottom, whole, while the scroll carries
+     the rest away. The seek bar's hit area is the whole 30 px of its row, its line 4 px */
   #player { display: flex; align-items: center; gap: .5rem; padding: .25rem .35rem .25rem .3rem; border: 1px solid var(--line);
             border-radius: 1.8rem; background: var(--it); }
   #player[hidden] { display: none; }
@@ -281,13 +277,6 @@
   #pseek:focus-visible #pknob { box-shadow: 0 0 0 .15rem var(--it), 0 0 0 .3rem var(--send); }
   #pseek[aria-disabled="true"] { cursor: default; }
   #pseek[aria-disabled="true"] #pknob { display: none; }
-  /* while the bar is away, one row: ▶/⏸ as it is with the bar (a thumb's target, 44 px and over), the name and the seek
-     bar side by side, half each; the times and ✕ wait for the bar to come back */
-  footer.away #player { padding: .1rem .7rem .1rem .1rem; }
-  footer.away #pmid { flex-direction: row; align-items: center; gap: .5rem; }
-  footer.away #pname { flex: 1 1 0; padding-top: 0; }
-  footer.away #prow { flex: 1 1 0; }
-  footer.away :is(#pnow, #plen, #pclose) { display: none; }
   /* as tall as the box's row (--row): the sign and the two buttons a bit lower than the sign's own padding made them,
      still a thumb's target */
   #mic { display: flex; gap: .5rem; height: var(--row); }
@@ -376,7 +365,7 @@
   form svg { width: 1.35em; height: 1.35em; }
   /* The session's permissions (an admin's page): in place of everything else, inside the body, so the app's room is
      its room and the keyboard's top its bottom (fit). Its list and its JSON scroll; the builder and the save stay under. */
-  body.perms > header, body.perms > #log, body.perms > #level, body.perms > footer { display: none; }
+  body.perms > header, body.perms > #log { display: none; }
   #perms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #perms[hidden] { display: none; }
   #perms button { font: inherit; font-size: .9rem; min-height: 2.5rem; padding: .3rem .75rem; border: 1px solid var(--line);
@@ -500,11 +489,9 @@
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path
     d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>
   <div id="pop" hidden></div></header>
-<main id="log" aria-live="polite"></main>
-<!-- a tapped bubble's menu (app.js, «a message's words»): absolute in <html>, the app -->
-<div id="menu" role="menu" hidden></div>
-<div id="level"><div id="meter"></div></div>
-<footer>
+<!-- the messages, then the bar: the log's last part, carried by its scroll (app.js, room); not read out as they are -->
+<main id="log" aria-live="polite"><footer aria-live="off">
+  <div id="level"><div id="meter"></div></div>
   <!-- the session's permission requests, an admin's page only (app.js, «permission requests») -->
   <div id="asks" hidden></div>
   <button id="down" type="button" hidden aria-label="alla fine"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
@@ -533,7 +520,9 @@
       stroke-width="1.5" stroke-linejoin="round"><path d="M3 3l18 9-18 9 3-9z"/></svg></button></form>
   <!-- no accept: iOS offers the photo library, the camera and the files; several at once -->
   <input id="file" type="file" multiple hidden>
-</footer>
+</footer></main>
+<!-- a tapped bubble's menu (app.js, «a message's words»): absolute in <html>, the app -->
+<div id="menu" role="menu" hidden></div>
 <dialog id="viewer" aria-label="immagine"><img alt=""><button id="vprev" type="button" aria-label="precedente">‹</button><button
     id="vnext" type="button" aria-label="successiva">›</button><button id="vclose" type="button" aria-label="chiudi">✕</button><span
     id="vcount"></span></dialog>

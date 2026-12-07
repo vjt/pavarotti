@@ -160,128 +160,52 @@ function words(e) {
 const log = $("log");
 let atEnd = true, box = "", glide = 0;
 const size = () => `${log.clientWidth}x${log.clientHeight}`;
-function showDown(why) {
+function showDown() {
   $("down").hidden = atEnd;
   if (atEnd) $("down").classList.remove("new");
-  room(why);
 }
 log.addEventListener("scroll", () => {
   if (size() !== box) return;  // the layout moved it
   const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   if (!end && Date.now() < glide) return;  // on its way down after a tap on ↓
   atEnd = end;
-  showDown("scroll");
+  showDown();
 });
 const toEnd = () => { box = size(); if (atEnd) log.scrollTop = log.scrollHeight; };
 $("down").onclick = () => {
   atEnd = true;
   glide = Date.now() + 1000;
-  showDown("down");
+  showDown();
   log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
 };
 
-// The bar steps aside while the reader reads back: away from the log's end (atEnd, the notion that shows ↓) the box and
-// the buttons over it (#mic, #type; #reply and #attach, empty then) leave and the log gets their room; the player stays,
-// as one row. At the end again, scrolled there or by ↓, they come back. They never leave while the box has the focus or
-// the keyboard is up, while a reply or files wait to go, while the microphone is on air (its sign must be seen), or while
-// permission requests show (#asks never leaves): each of those calls room() when it changes. Nothing on screen moves:
-// the room the bar leaves goes under the log's last message (--aside, the log's bottom padding), so the log's scroll
-// range, and the distance to its end, stay as they were, and coming back takes it off again. On the way out the log is
-// held at its height while the footer is measured without the bar: grown with no padding yet, it would cut its scroll
-// position short for that layout, and the messages would drop.
+// The bar is the log's last part (index.html: the footer, after the messages): the scroll carries it as it carries the
+// end of the messages, one movement, the browser's own, through the finger and the momentum alike; and the browser
+// holds what stays of it at the screen's bottom (position: sticky). What stays: its top down to the player (the level
+// line alone without a player); all of it while it must stay: the box focused or the keyboard up, a reply or files
+// waiting, the microphone on air (its sign must be seen), permission requests shown. Each of those calls room() when it
+// changes, and so does any change of the bar's size: room() sets --carry, what the scroll may take away. The log never
+// changes size for the bar, so nothing on screen moves.
 const footer = document.querySelector("footer");
 const stays = () => document.activeElement === $("text") || kbdPx > 0 || replying !== null || attached.length > 0 || st.on
   || !$("asks").hidden;
-const hOf = (el) => el.getBoundingClientRect().height, dec = (x) => (Math.round(x * 10) / 10).toString();
-// The bar slides (index.html, body.slid, --slide): on the way out it goes down out of sight first, by the room it will
-// leave, and the layout follows once it is there (transitionend); on the way back the layout comes first and the bar
-// slides up from where it was. Neither moves the log. Back for the reader's own move (scrolled to the end, ↓) it slides;
-// back because something needs it (the box focused, the keyboard, a reply, files, ON AIR, requests) it is there at once:
-// a box out of sight takes no focus where it is. No transition (less motion asked): at once, both ways.
-let leaving = "";  // the why of a slide on its way out, until the layout follows; "" when none
-const slides = () => parseFloat(getComputedStyle(footer).transitionDuration) > 0;
-function slid(px, on) {  // the bar down by px (on), or back up to its place
-  document.body.style.setProperty("--slide", `${px}px`);
-  document.body.classList.toggle("slid", on);
-}
-function still(f) {  // the bar's transform changed at once, without its transition
-  footer.style.transition = $("level").style.transition = "none";
-  f();
-  footer.getBoundingClientRect();  // the change applied before the transition is back
-  footer.style.transition = $("level").style.transition = "";
-}
-// the room the bar leaves going away, measured with the log held at its height (grown with no padding, the layout that
-// measures would cut its scroll position)
-function leaves() {
-  log.style.flex = `0 0 ${hOf(log)}px`;
-  const f0 = hOf(footer);
-  footer.classList.add("away");
-  const d = f0 - hOf(footer);
-  footer.classList.remove("away");
-  log.style.flex = "";
-  return d;
-}
+const dec = (x) => (Math.round(x * 10) / 10).toString();
+let pinned = null;
 function room(why) {
-  const away = !atEnd && !stays();
-  if (away === (footer.classList.contains("away") || leaving !== "")) return;
-  if (leaving) {  // back before it was out: up from where it is, the layout as it was
-    leaving = "";
-    slid(parseFloat(document.body.style.getPropertyValue("--slide")), false);
-    trace(`slide turn why=${why}`);
-    return;
-  }
-  if (away && slides()) {
-    const d = leaves();
-    if (d > 0) { leaving = why; slid(d, true); trace(`slide out by=${dec(d)} why=${why}`); return; }
-  }
-  const f0 = hOf(footer);
-  place(away, why);
-  if (!away && slides() && (why === "scroll" || why === "down")) {
-    const d = hOf(footer) - f0;
-    still(() => slid(d, true));
-    slid(d, false);
-    trace(`slide in by=${dec(d)} why=${why}`);
-  }
-}
-// out of sight: the layout follows. A slide cancelled because the bar has no box any more (the permissions page took the
-// screen) is over too; one cancelled by a turn is not (leaving is "" by then, or a new slide runs)
-function slidOut(ev) {
-  if (ev.target !== footer || ev.propertyName !== "transform" || !leaving) return;
-  if (ev.type === "transitioncancel" && footer.getClientRects().length) return;
-  const why = leaving;
-  leaving = "";
-  still(() => { slid(0, false); place(true, why); });
-}
-footer.addEventListener("transitionend", slidOut);
-footer.addEventListener("transitioncancel", slidOut);
-function place(away, why) {
-  const h0 = hOf(log), t0 = onTop(), e0 = toGo();
-  if (away) {
-    const f0 = hOf(footer);
-    log.style.flex = `0 0 ${h0}px`;
-    footer.classList.add("away");
-    log.style.setProperty("--aside", `${f0 - hOf(footer)}px`);
-    log.style.flex = "";
-  } else {
-    footer.classList.remove("away");
-    log.style.setProperty("--aside", "0px");
-  }
-  box = size();  // the layout's change, not the reader's scroll (the content box, what ResizeObserver sees, is the same)
-  trace(`bar ${away ? "away" : "back"} why=${why} log=${dec(h0)}>${dec(hOf(log))} aside=${dec(parseFloat(log.style.getPropertyValue("--aside")))} `
-        + `top=${dec(t0)}>${dec(onTop())} end=${dec(e0)}>${dec(toGo())}`);
-}
-// for the trace: the log's distance to its end, and the top of the first message on screen against the log's top
-const toGo = () => log.scrollHeight - log.scrollTop - log.clientHeight;
-function onTop() {
-  const top = log.getBoundingClientRect().top;
-  for (const el of log.children) {
-    const r = el.getBoundingClientRect();
-    if (r.bottom > top) return r.top - top;
-  }
-  return NaN;
+  const pin = stays(), was = pinned, player = !$("player").hidden;
+  const f = footer.getBoundingClientRect(), last = (player ? $("player") : $("level")).getBoundingClientRect();
+  const keep = last.bottom - f.top + (player ? parseFloat(getComputedStyle(footer).paddingBottom) || 0 : 0);
+  const carry = pin ? 0 : Math.max(0, f.height - keep);
+  footer.style.setProperty("--carry", `${carry}px`);
+  pinned = pin;
+  if (pin !== was) trace(`bar ${pin ? "pin" : "free"} why=${why} carry=${dec(carry)}`);
 }
 new ResizeObserver(toEnd).observe(log);
-new MutationObserver(toEnd).observe(log, { childList: true, subtree: true, characterData: true });
+// the messages' changes (the bar's own, a player's clock ticking, are not the log's end moving)
+new MutationObserver((recs) => { if (recs.some((r) => !footer.contains(r.target))) toEnd(); })
+  .observe(log, { childList: true, subtree: true, characterData: true });
+// the bar's size: what the scroll may take away, and the end kept in view at the end (a box growing, a player opened)
+new ResizeObserver(() => { room("size"); toEnd(); }).observe(footer);
 // iOS settles the layout of a turned screen in steps, some after the last resize
 window.addEventListener("orientationchange", () => setTimeout(toEnd, 400));
 
@@ -782,7 +706,7 @@ function upsert(e, state) {
     el.append(document.createElement("span"), document.createElement("small"));
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
     msgs.set(e.id, m);
-    $("log").append(el);
+    log.insertBefore(el, footer);  // the messages, then the bar
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
@@ -800,7 +724,7 @@ function upsert(e, state) {
   stamp(m);
   if (e.who === "claude") saw(cur.id, e.time);  // shown: the agent in front has nothing unread
   // the log follows (toEnd) while the reader is at its end, or when the message is the reader's own
-  if (isNew && e.who === "user") { atEnd = true; showDown("own"); }
+  if (isNew && e.who === "user") { atEnd = true; showDown(); }
   else if (isNew && !atEnd) $("down").classList.add("new");
   return isNew;
 }
@@ -811,8 +735,8 @@ function failed(label, retry) {
   el.append(document.createTextNode(label), document.createElement("small"));
   el.querySelector("small").textContent = "non inviato · tocca per riprovare";
   el.onclick = () => { el.remove(); retry(); };
-  $("log").append(el);
-  $("log").scrollTop = $("log").scrollHeight;
+  log.insertBefore(el, footer);
+  log.scrollTop = log.scrollHeight;
 }
 
 function unauthorized() { conv("serve il link con la chiave", true); }
@@ -2048,9 +1972,9 @@ function switchTo(id) {
   try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }
   showAgent();
   msgs.clear();
-  log.replaceChildren();
+  log.replaceChildren(footer);  // the bar stays: it is the log's end
   atEnd = true;
-  showDown("switch");
+  showDown();
   sess = null;
   $("session").hidden = $("model").hidden = $("busy").hidden = $("wd").hidden = true;
   if (pop === "watchd") closePop();
