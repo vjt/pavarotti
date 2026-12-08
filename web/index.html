@@ -203,6 +203,8 @@
   .msg small { display: block; color: var(--dim); font-size: .75rem; margin-top: .15rem; }
   /* someone else's message, on an agent several people talk to: their name on top */
   .msg b.from { display: block; color: var(--dim); font-size: .8rem; margin-bottom: .1rem; }
+  .msg b.from.person { color: hsl(var(--h) 65% 36%); }
+  @media (prefers-color-scheme: dark) { .msg b.from.person { color: hsl(var(--h) 70% 72%); } }
   .msg.dim { color: var(--dim); font-style: italic; }
   .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; cursor: zoom-in; }
   /* a native player for a video: a video file, or the address of one in the words (the link stays) */

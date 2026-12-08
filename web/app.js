@@ -688,8 +688,15 @@ function upsert(e, state) {
     const other = e.who === "user" && e.from && me && e.from !== me.name;
     el.className = `msg ${e.who === "claude" ? "claude" : "user"}${other ? " other" : ""}`;
     el.dataset.id = e.id;
-    if (other) {
-      el.append(Object.assign(document.createElement("b"), { className: "from", textContent: e.from }));
+    // who wrote it, on the first bubble of a run only (as Telegram's groups): the agent's 🤖 and name, another
+    // person's name in a colour of its own, drawn from the name. Mine carry none.
+    const by = e.who === "claude" ? "claude" : other ? e.from : "";
+    el.dataset.by = by;
+    if (by && lastBy() !== by) {
+      const b = Object.assign(document.createElement("b"), { className: "from" });
+      if (other) { b.classList.add("person"); b.style.setProperty("--h", hue(e.from)); b.textContent = e.from; }
+      else b.textContent = `🤖 ${cur.title}`;
+      el.append(b);
     }
     if (e.reply) el.append(quoteOf(e.reply));
     if (e.image || e.file) el.append(shareButton(e));
@@ -731,6 +738,19 @@ function upsert(e, state) {
   if (isNew && e.who === "user") { atEnd = true; showDown(); }
   else if (isNew && !atEnd) $("down").classList.add("new");
   return isNew;
+}
+
+// the author of the last bubble in the log ("" mine, or none)
+function lastBy() {
+  let p = footer.previousElementSibling;
+  while (p && !p.classList.contains("msg")) p = p.previousElementSibling;
+  return p ? p.dataset.by || "" : "";
+}
+// a name's colour: its hue, the same on every page
+function hue(name) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  return String(h % 360);
 }
 
 function failed(label, retry) {
