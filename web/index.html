@@ -29,7 +29,7 @@
   html, body { margin: 0; }
   body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body {
-    background: var(--bg); color: var(--fg); font: 17px/1.4 system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; max-width: 42rem; margin: 0 auto;
     /* the status bar's room plus a margin on top; the home indicator's room already is one below. That inset is
        measured from the bottom of the screen: --kbd is the screen under the app (the keyboard, from app.js), and
@@ -376,7 +376,7 @@
      round, as tall as one line of the box, and stay at its bottom while it grows. Sizes in em: the box and
      the buttons share the body's font size, so one line of box and a button match on any font size. */
   form { display: flex; align-items: flex-end; gap: .4rem; }
-  form textarea { flex: 1; font: inherit; line-height: 1.35; padding: .6em .9em; border: 1px solid var(--line);
+  form textarea { flex: 1; font: inherit; font-size: 16px; line-height: 1.35; padding: .6em .9em; border: 1px solid var(--line);
                   border-radius: 1.3em; background: var(--it); color: var(--fg); resize: none; outline: none;
                   overflow-y: auto; scrollbar-width: none; max-height: calc(6.6em + 2px); }
   form textarea:focus { border-color: var(--dim); }
