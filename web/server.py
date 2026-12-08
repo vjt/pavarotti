@@ -1779,7 +1779,11 @@ class Handler(BaseHTTPRequestHandler):
                         .replace(b"{{manifest}}", f"voce.webmanifest?i={mine}".encode() if mine else b"voce.webmanifest")
                         .replace(b"{{icon}}", f'<link rel="apple-touch-icon" href="{touch}">'.encode() if touch else b"")
                         .replace(b"{{avatar}}", b'<img id="avatar" src="icon-180.png" alt="">' if icon else b""))
-        self.send(200, body, ctype, headers)
+        # no-store, not no-cache: WebKit reopening the Home-screen app may take the page from its cache without asking
+        # (no request in the log) and fetch app.js fresh; a page older than the script then stops it at its first
+        # missing element, and the app opens empty (2026-12-08: the page of 12-07 morning with today's app.js, measured
+        # in jsdom). Nothing stored, nothing to reopen: page and script always come together, from here.
+        self.send(200, body, ctype, headers, cache="no-store")
 
     def manifest(self, agent, hub):
         # no start_url: it is the address the app was added from, which carries ?t= — the Home-screen

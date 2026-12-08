@@ -127,6 +127,8 @@ function trace(ev) {
     body: JSON.stringify({ ev: `${(performance.now() / 1000).toFixed(2)} ${ev}` }),
   }).catch(() => {});
 }
+// an error that stops the script, to the log: a page that dies on its way to the start shows only its empty frame
+addEventListener("error", (ev) => trace(`error ${ev.message} ${String(ev.filename).split("/").pop()}:${ev.lineno}`.slice(0, 180)));
 
 // ---- status line: «microphone · conversation»
 
