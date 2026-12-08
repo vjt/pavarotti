@@ -928,7 +928,8 @@ async function load() {
     if (r.status === 401) return unauthorized();
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const h = await r.json();
-    if (a !== cur.id) return;
+    if (a !== cur.id) return trace(`load stale a=${a} cur=${cur.id}`);
+    trace(`load ok a=${a} n=${h.entries.length} agents=${(h.agents || []).length}`);
     if (h.me) { me = h.me; $("clear").hidden = !mayAct(); speakOn = me.speak !== false; showSpeak(); }
     if (h.agents) showAgents(h.agents);
     if (h.state) showState(h.state);
@@ -940,6 +941,7 @@ async function load() {
     if (st.bad) conv("");
     loadAsks();
   } catch (err) {
+    trace(`load fail a=${a} cur=${cur.id} ${err.name} ${err.message}`.slice(0, 180));
     if (a === cur.id) conv(`storia: ${err.message}`, true);
   }
 }
@@ -3284,6 +3286,7 @@ async function start() {
   let want = location.hash.slice(1);
   if (want) history.replaceState(null, "", location.pathname + location.search);
   try { want ||= localStorage.getItem(`voce-agent-${home}`) || ""; } catch { /* no storage: the page's own */ }
+  trace(`start home=${home} want=${want || "-"} vis=${document.visibilityState}`);
   if (want && want !== home) {
     // the list alone first: the page's own agent shown on the way would count its replies as seen
     const r = await fetch(at("api/history")).catch(() => null);
