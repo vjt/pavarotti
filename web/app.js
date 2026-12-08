@@ -684,9 +684,11 @@ function upsert(e, state) {
   const isNew = !m;
   if (isNew) {
     const el = document.createElement("div");
-    el.className = `msg ${e.who === "claude" ? "claude" : "user"}`;
+    // another person's message (one page, several people): still a human's bubble, on the left like the agent's
+    const other = e.who === "user" && e.from && me && e.from !== me.name;
+    el.className = `msg ${e.who === "claude" ? "claude" : "user"}${other ? " other" : ""}`;
     el.dataset.id = e.id;
-    if (e.who === "user" && e.from && me && e.from !== me.name) {
+    if (other) {
       el.append(Object.assign(document.createElement("b"), { className: "from", textContent: e.from }));
     }
     if (e.reply) el.append(quoteOf(e.reply));
