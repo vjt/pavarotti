@@ -314,8 +314,11 @@ log.addEventListener("dblclick", (ev) => {
 // opening tap itself let go (a tap on words takes the focus from the box). Once the point tapped leaves the log's view,
 // it closes. One at a time.
 const MENU_GAP = 8, MENU_EDGE = 8;  // px: from the finger's point to the card, from the room's edges to the card
+// where a tap leaves #pop open: the card itself and what opens it
+const POP_KEEP = "#pop, #session, #model, #wd, #day, #title, #avatar, #unread, #busy, #status";
 let menu = null;  // {el: the bubble, dx, dy: the point tapped, in it, drop: the tap took the focus from the box, at: where}
 let tapBox = false, tapSel = false, tapClosed = null;  // at this tap's start: the box focused, words selected, the bubble whose menu it closed
+let tapPop = false;  // at this tap's start: it is the tap that closes #pop, so it does nothing else (no bubble's menu under it)
 function closeMenu(why) {
   if (!menu) return;
   menu.el.classList.remove("picked");
@@ -405,11 +408,13 @@ document.addEventListener("pointerdown", (ev) => {
   tapBox = document.activeElement === $("text");
   tapSel = Boolean(s && !s.isCollapsed && log.contains(s.anchorNode));
   tapClosed = null;
+  tapPop = Boolean(pop) && !ev.target.closest(POP_KEEP);
   if (menu && !$("menu").contains(ev.target)) { tapClosed = menu.el; closeMenu("outside"); }
 }, true);
 log.addEventListener("click", (ev) => {
   const el = ev.target.closest(".msg");
   if (!el || !el.dataset.id || ev.detail > 1 || ev.target.closest("a, button, audio, video, img")) return;
+  if (tapPop) return trace("pop closed, no menu");  // the tap that closed the session's card only closes it
   const s = getSelection();
   if (tapSel || (s && !s.isCollapsed && el.contains(s.anchorNode))) return trace("pop sel");  // words being selected
   if (tapClosed === el || (menu && menu.el === el)) return closeMenu("again");  // a second tap on it closes it
@@ -3089,7 +3094,7 @@ $("model").onclick = () => { if (models().length && mayAct()) togglePop("models"
 $("wd").onclick = () => togglePop("watchd");
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
-  if (pop && !ev.target.closest("#pop, #session, #model, #wd, #day, #title, #avatar, #unread, #busy, #status")) closePop();
+  if (pop && !ev.target.closest(POP_KEEP)) closePop();
 });
 
 $("clear").onclick = async () => {
