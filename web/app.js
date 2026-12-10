@@ -133,12 +133,17 @@ addEventListener("error", (ev) => trace(`error ${ev.message} ${String(ev.filenam
 // older that was never asked of the server (no GET of it, no-store notwithstanding), always the same one, while every
 // other launch fetches it. Navigation type, bytes over the wire and the address (query keys only: the token stays out)
 // tell a restored session from a cold start; paudio (12-06) tells the stale page from today's.
-try {
-  const n = performance.getEntriesByType("navigation")[0] || {}, q = [...new URLSearchParams(location.search).keys()].join(",");
+// t= (12-10): the first 8 hex of the sha256 of the address's token, against token_sha256 in agents.json. The stale page
+// comes as type=back_forward xfer=0 while other back_forward launches fetch the page: is its address an older token's?
+(async () => {
+  const n = performance.getEntriesByType("navigation")[0] || {}, p = new URLSearchParams(location.search);
+  const q = [...p.keys()].join(","), t = p.get("t");
+  const h = t ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))]
+    .slice(0, 4).map((b) => b.toString(16).padStart(2, "0")).join("") : "-";
   trace(`nav type=${n.type} xfer=${n.transferSize} body=${n.encodedBodySize} sw=${n.workerStart > 0 ? 1 : 0}`
-    + ` path=${location.pathname}${q ? `?${q}` : ""}${location.hash} hist=${history.length}`
+    + ` path=${location.pathname}${q ? `?${q}` : ""}${location.hash} t=${h} hist=${history.length}`
     + ` standalone=${navigator.standalone ? 1 : 0} paudio=${document.getElementById("paudio") ? 1 : 0}`);
-} catch (e) { trace(`nav ? ${e}`); }
+})().catch((e) => trace(`nav ? ${e}`));
 
 // ---- status line: «microphone · conversation»
 
