@@ -129,6 +129,16 @@ function trace(ev) {
 }
 // an error that stops the script, to the log: a page that dies on its way to the start shows only its empty frame
 addEventListener("error", (ev) => trace(`error ${ev.message} ${String(ev.filename).split("/").pop()}:${ev.lineno}`.slice(0, 180)));
+// how the page itself came, to the log (2026-12-10): some Home-screen launches run this script on a page of 12-06 or
+// older that was never asked of the server (no GET of it, no-store notwithstanding), always the same one, while every
+// other launch fetches it. Navigation type, bytes over the wire and the address (query keys only: the token stays out)
+// tell a restored session from a cold start; paudio (12-06) tells the stale page from today's.
+try {
+  const n = performance.getEntriesByType("navigation")[0] || {}, q = [...new URLSearchParams(location.search).keys()].join(",");
+  trace(`nav type=${n.type} xfer=${n.transferSize} body=${n.encodedBodySize} sw=${n.workerStart > 0 ? 1 : 0}`
+    + ` path=${location.pathname}${q ? `?${q}` : ""}${location.hash} hist=${history.length}`
+    + ` standalone=${navigator.standalone ? 1 : 0} paudio=${document.getElementById("paudio") ? 1 : 0}`);
+} catch (e) { trace(`nav ? ${e}`); }
 
 // ---- status line: «microphone · conversation»
 
