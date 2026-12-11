@@ -62,7 +62,7 @@ let P;
   // the menu's own first: a tap anywhere else closes it (and its buttons go)
   const controls = [...d.querySelectorAll("button, [role=slider]")].filter((el) => !el.closest("#viewer"))
     .sort((a, b) => Boolean(b.closest("#menu")) - Boolean(a.closest("#menu")));
-  const missing = ["#pick", "#unreply", "#sendbtn", "#toggle", "#speak", "#mute", "#nr", "#clear", "#down", "#pplay", "#pseek", "#pclose",
+  const missing = ["#pick", "#unreply", "#sendbtn", "#toggle", "#speak", "#mute", "#clear", "#down", "#pplay", "#pseek", "#pclose",
                    "#menu button", ".att button", ".share", ".quote", "button.track"].filter((s) => !controls.some((el) => el.matches(s)));
   check("the controls tested include the clip, ✕ of the reply, a bubble's menu, an attachment's ✕, ⤴, a quote, a chip", missing.length === 0, missing.join(" "));
   const notKept = controls.filter((el) => { $("text").focus(); return !down(el); }).map((el) => el.id || el.className || el.textContent);

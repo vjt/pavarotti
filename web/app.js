@@ -16,8 +16,8 @@
 //
 // The context runs at 48 kHz, so the browser resamples the microphone natively (an iPhone's default follows its
 // output, 44.1 kHz). There the microphone goes through RNNoise (rnnoise.js, an AudioWorklet) before the detector
-// and the recording: an iPhone page gets echo cancellation from the system, not its noise suppression. «filtro»
-// turns it off, to compare; a browser that cannot run it gets the microphone as it is.
+// and the recording: an iPhone page gets echo cancellation from the system, not its noise suppression. A browser that
+// cannot run it gets the microphone as it is (the trace says why).
 //
 // «muto» leaves the microphone open and throws away what it hears: no utterance, no barge-in, nothing sent, and the
 // replies play as while listening. Closing it, as «pausa» does, lets iOS ask for it again from a minute later.
@@ -92,8 +92,7 @@ const st = {
   sink: null,       // a silent node: the processor must lead somewhere to run
   stream: null,     // the open microphone
   live: false,      // its audio reaches us: a frame came since it opened, the context running (the «ON AIR» light)
-  nodes: null,      // [source, processor, RNNoise if on]
-  nr: true,         // «filtro»: the microphone through RNNoise (this browser's choice, kept)
+  nodes: null,      // [source, processor, RNNoise where it runs]
   rnnNode: null,    // a promise of the RNNoise node, made once per context (null in it: this browser can't)
   rnn: false,       // the open microphone goes through it
   rnnCost: null,    // {mean, max} ms per 10 ms frame, from the worklet every 5 s
@@ -1290,7 +1289,7 @@ async function openMic() {
     const s = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    const rnn = st.nr ? await (st.rnnNode ||= rnnoise(st.ctx)) : null;
+    const rnn = await (st.rnnNode ||= rnnoise(st.ctx));
     if (!st.on || st.stream) { s.getTracks().forEach((t) => t.stop()); return; }  // paused meanwhile
     const track = s.getAudioTracks()[0];
     for (const e of ["mute", "unmute", "ended"]) {
@@ -1316,7 +1315,6 @@ async function openMic() {
     trace(`mic open rate=${rate} track=${t.sampleRate ?? "-"} ec=${t.echoCancellation ?? "-"} ` +
           `ns=${t.noiseSuppression ?? "-"} agc=${t.autoGainControl ?? "-"} ctx=${st.ctx.state} ` +
           `session=${navigator.audioSession ? navigator.audioSession.type : "-"} muted=${track.muted} rnn=${st.rnn ? 1 : 0}`);
-    showNr();
     if (st.ctx.state !== "running") resume();
     render();
   } catch (err) {
@@ -1350,15 +1348,6 @@ async function rnnoise(ctx) {
     st.rnnNode = null;
     return null;
   }
-}
-
-// an icon: green on, struck through off, yellow wanted but not running here; its label says which
-function showNr() {
-  const na = st.nr && st.stream && !st.rnn, b = $("nr");
-  b.classList.toggle("off", !st.nr);
-  b.classList.toggle("na", na);
-  b.title = `filtro ${!st.nr ? "no" : na ? "—" : "sì"}`;
-  b.setAttribute("aria-label", b.title);
 }
 
 // Never in the background: iOS refuses it there (InvalidStateError), and after such a refusal the next
@@ -3116,16 +3105,6 @@ $("clear").onclick = async () => {
 $("toggle").onclick = () => {
   if (!st.on && st.muted) setMuted(false);
   setOn(!st.on);
-};
-// «filtro»: RNNoise on or off, kept by this browser (in the field, the same place heard both ways)
-try { st.nr = localStorage.getItem("voce-nr") !== "0"; } catch { /* no storage: on */ }
-showNr();
-$("nr").onclick = () => {
-  st.nr = !st.nr;
-  try { localStorage.setItem("voce-nr", st.nr ? "1" : "0"); } catch { /* for this page only */ }
-  trace(`filtro ${st.nr ? 1 : 0}`);
-  showNr();
-  if (st.stream) { closeMic(); openMic(); }  // the microphone again, through it or not
 };
 // «muto»: kept by this browser too. A sentence being said is dropped, not sent; back on, the noise floor starts again
 // from what the microphone hears then, and a reply that waited for that sentence plays.

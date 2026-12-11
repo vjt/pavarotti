@@ -16,7 +16,6 @@ function page(appPath, htmlPath, opts = {}) {
   const dom = new JSDOM(HTML, { runScripts: "dangerously", url: opts.url || "https://x/a/claude/" });
   const w = dom.window;
   const P = { urls: [], streams: [], traces: [], posts: [], hidden: false, dur: 0.05, ctx: null, es: null, lvl: null, procs: [], nodes: [], fetchDelay: 0 };
-  if (opts.storage) w.localStorage.setItem("voce-nr", opts.storage);
   if (opts.mute) w.localStorage.setItem("voce-mute", opts.mute);
   for (const [k, v] of Object.entries(opts.local || {})) w.localStorage.setItem(k, v);
   P.w = w;

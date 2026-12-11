@@ -9,7 +9,6 @@ The page's labels are Italian:
 | the speaker (left of «parla»: lit when the replies are spoken, dim and struck through when not) | the agent's replies spoken to you, or only written |
 | «invia» | send |
 | «azzera» (↺) | clear the session's context |
-| «filtro» (sound bars) | the noise filter: lit on, dim and struck through off, yellow wanted but not running |
 | «notifiche» | notifications |
 | the bell (in the agents list: lit on, dim and struck through when silenced) | that agent's notifications to you |
 | «ascolto», «sento…», «risposta», «muto» | listening, hearing speech, a reply playing, muted |
@@ -30,7 +29,7 @@ instead of throwing it away.
 **Mute.** «muto», beside «parla», keeps the microphone open and throws away what it hears: nothing is
 recorded or sent, nothing stops a reply, and the replies play as while listening. A sentence being said
 is dropped. Back on, it listens at once, with a new noise floor. The level bar stays flat meanwhile. The
-browser remembers it, as «filtro». It differs from «pausa», which closes the microphone: on iOS the next
+browser remembers it. It differs from «pausa», which closes the microphone: on iOS the next
 «parla» may ask for the microphone again once a minute has passed.
 
 **Speech.** The speaker button, left of «parla», says whether the agent's replies are spoken to you: off, the page
@@ -44,9 +43,9 @@ piper nor the faster machine. The session knows too: each message's line carries
 SIMD and plain, and its BSD licence in `web/rnnoise/`) before the detector and the recording. The page asks
 for a 48 kHz AudioContext, RNNoise's rate, and the browser resamples the microphone. RNNoise also gives
 each frame a voice probability: the page counts the **voiced** ms of each utterance, and sends them with the
-ms over its level gate, `POST api/audio?speech=<ms>&voiced=<ms>`, kept in the inbox JSON. The header's
-filter button turns it off and on, remembered by the browser. A browser without AudioWorklet, without
-WebAssembly in it, or not at 48 kHz gets the raw microphone, and the trace says why (`rnn off: …`).
+ms over its level gate, `POST api/audio?speech=<ms>&voiced=<ms>`, kept in the inbox JSON. It is always on: a
+browser without AudioWorklet, without WebAssembly in it, or not at 48 kHz gets the raw microphone, and the
+trace says why (`rnn off: …`).
 Through RNNoise the detector wants 15 dB over the noise floor (`RNN_OVER_DB`), 10 without it (`OVER_DB`):
 the floor drops, and voices behind would trigger. Whisper's stock phrases are handled by `voce-watch`
 ([reference](reference.md#binvoce-watch-agent)).
@@ -129,7 +128,7 @@ player, only its thin line). Scrolled back to the end, or by ↓, they come up w
 bar at the bottom, while the box has the focus or the keyboard is up, while a reply or files wait to be sent, while
 «ON AIR» is on, and while permission requests show. The messages on screen never move for the bar.
 
-**Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓, «filtro») leaves the
+**Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓) leaves the
 keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
 ⌘/Ctrl+Enter from a real keyboard, and the line breaks reach the session.
 
@@ -203,7 +202,6 @@ user only.
   clock and how long until then, its label and the start of its prompt on one line; a tap on a task shows those 200
   characters whole, with its cron, zone and id. The full prompt stays on the host. It follows every new state, and
   the clock.
-- **The filter** (sound bars): RNNoise on or off, above.
 - **«azzera»** (↺) asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
   `claude-watchdog@<instance>.service`, which clears the session at the end of its turn. At most one per
   minute.
@@ -229,7 +227,7 @@ has one line per reply, `push <agent>: <owner> <send|here|off|front>, …` (`?` 
 
 **Trace.** The page posts its microphone, utterance, upload and playback events to `api/trace`, and the
 server logs them: names and numbers, never words. Read them with `docker logs voce | grep page:`. Among
-them: `rnn ready simd=0|1 clock=perf|date` (RNNoise loaded), `mic open … rnn=0|1`, `filtro 0|1`, `mute 0|1` (`mute 1 kept` at load), every 5 s
+them: `rnn ready simd=0|1 clock=perf|date` (RNNoise loaded), `mic open … rnn=0|1`, `mute 0|1` (`mute 1 kept` at load), every 5 s
 `lvl floor= peak= … rnn=<mean>/<max>` (dB, and RNNoise's ms per 10 ms frame: near 10 it cannot keep up),
 `utt end ms= speech= voiced= bytes=`, `play start s= fetch=` and `play end|timeout|hidden|stop=<why> ms= peak=`, both
 ending `ctx= clock= mic= muted= as=` (the context's state and time, the microphone, «muto», under which `peak` stays

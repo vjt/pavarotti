@@ -41,9 +41,9 @@
      text sat in it. The header starts under it, where cicchetto's header sits (a Safari tab has no band). */
   @media (display-mode: standalone) { body { padding-top: calc(env(safe-area-inset-top) + 2rem); } }
   /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps its room on a 375 px phone next to ⚠, the
-     bars and the two buttons */
+     bars and ↺ */
   header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
-  /* one row on a phone: the avatar and the name, the bars stacked, the two buttons; the title gives way first. The
+  /* one row on a phone: the avatar and the name, the bars stacked, ↺; the title gives way first. The
      sparkles, the status and the model go on the line under it */
   #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
   #tools { display: flex; gap: .3rem; }
@@ -56,7 +56,7 @@
   #unread { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); cursor: pointer; }
   #unread[hidden], #avatar[hidden] { display: none; }
   /* a line of its own under the title row: the sparkles while the session or its subagents work, the status (an error is
-     read whole, never cut by the bar), and at its right end, under the two buttons, the model. It is as tall as the
+     read whole, never cut by the bar), and at its right end, under ↺, the model. It is as tall as the
      sparkles whether they show or not: nothing moves when they come and go */
   #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; --l2: 2.3rem; min-height: var(--l2); }
   #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; cursor: pointer; }
@@ -182,15 +182,10 @@
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
   header button.icon { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; }
   header button.icon svg { width: 1.3rem; height: 1.3rem; }
-  /* A control is lit while its feature is on (the microphone heard, the replies spoken, the noise filter): tinted, its
-     icon and border in the accent. Off it is plain and dim, its icon struck through: never red. */
-  #mute:not([aria-pressed="true"]):not(:disabled), #speak:not([aria-pressed="true"]), #nr:not(.off):not(.na),
-  #pop .bell:not([aria-pressed="true"]) {
+  /* A control is lit while its feature is on (the microphone heard, the replies spoken, an agent's notifications):
+     tinted, its icon and border in the accent. Off it is plain and dim, its icon struck through: never red. */
+  #mute:not([aria-pressed="true"]):not(:disabled), #speak:not([aria-pressed="true"]), #pop .bell:not([aria-pressed="true"]) {
     background: var(--it); background: color-mix(in srgb, var(--on) 22%, var(--it)); border-color: var(--on); color: var(--on); }
-  /* «filtro»: on (lit), off (dim, struck through), wanted but not running here (yellow) */
-  #nr.off { color: var(--dim); }
-  #nr.na { color: #d9a400; }
-  #nr:not(.off) .slash { display: none; }
   #clear[hidden] { display: none; }  /* a viewer's page */
   .msg a { color: inherit; text-decoration: underline; }
   /* the messages, then the bar (footer, its last part): no padding under, the bar is the end */
@@ -506,9 +501,7 @@
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span><small id="daypct"></small></span></span></button><div id="tools"><button id="nr" class="icon" type="button"
-    aria-label="filtro"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
-    stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/><path class="slash" d="M3 3l18 18"/></svg></button><button
+    id="daybar"></span></span><small id="daypct"></small></span></span></button><div id="tools"><button
     id="clear" class="icon" type="button" aria-label="azzera" title="azzera"><svg viewBox="0 0 24 24" aria-hidden="true"
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path
     d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>
