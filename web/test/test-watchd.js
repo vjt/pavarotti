@@ -1,5 +1,5 @@
-// the session's watches and scheduled tasks (claude-watchd, the state's `watchd`): the counter left of the model, the
-// panel with its two tabs. usage: bun test-watchd.js <app.js> <index.html> (times on the clock of the process, any TZ)
+// the session's watches and scheduled tasks (claude-watchd, the state's `watchd`): the counter at the second line's end,
+// the panel with its two tabs. usage: bun test-watchd.js <app.js> <index.html> (times on the clock of the process, any TZ)
 const { page: open, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
 let pass = 0, fail = 0;
@@ -42,8 +42,7 @@ const WD = (o = {}) => ({ watches: WATCHES(), tasks: TASKS(), more: 0, ...o });
   const wd = P.$("wd");
 
   // A: where it sits; an older watcher (no watchd) shows nothing
-  check("A the counter is on the second line, just left of the model",
-    wd.parentElement.id === "line2" && wd.nextElementSibling && wd.nextElementSibling.id === "model");
+  check("A the counter is on the second line, at its end", wd.parentElement.id === "line2" && !wd.nextElementSibling);
   P.ev(BASE());
   check("A no watchd: hidden", wd.hidden);
 

@@ -319,7 +319,7 @@ log.addEventListener("dblclick", (ev) => {
 // it closes. One at a time.
 const MENU_GAP = 8, MENU_EDGE = 8;  // px: from the finger's point to the card, from the room's edges to the card
 // where a tap leaves #pop open: the card itself and what opens it
-const POP_KEEP = "#pop, #session, #model, #wd, #day, #title, #avatar, #unread, #busy, #status";
+const POP_KEEP = "#pop, #session, #wd, #day, #title, #avatar, #unread, #busy, #status";
 let menu = null;  // {el: the bubble, dx, dy: the point tapped, in it, drop: the tap took the focus from the box, at: where}
 let tapBox = false, tapSel = false, tapClosed = null;  // at this tap's start: the box focused, words selected, the bubble whose menu it closed
 let tapPop = false;  // at this tap's start: it is the tap that closes #pop, so it does nothing else (no bubble's menu under it)
@@ -951,7 +951,7 @@ async function load() {
     const h = await r.json();
     if (a !== cur.id) return trace(`load stale a=${a} cur=${cur.id}`);
     trace(`load ok a=${a} n=${h.entries.length} agents=${(h.agents || []).length}`);
-    if (h.me) { me = h.me; $("clear").hidden = !mayAct(); speakOn = me.speak !== false; showSpeak(); }
+    if (h.me) { me = h.me; speakOn = me.speak !== false; showSpeak(); }
     if (h.agents) showAgents(h.agents);
     if (h.state) showState(h.state);
     for (const e of h.entries) {
@@ -1508,13 +1508,12 @@ function showState(s) {
   bar.classList.toggle("full", s.used > CTX_BAD);
   $("ctx").title = `contesto ${ktok(s.used)} token`;
   $("pct").textContent = ktok(s.used);
-  $("model").textContent = modelName(s.model);
-  $("model").classList.toggle("pick", models().length > 0 && mayAct());
-  $("session").hidden = $("model").hidden = false;
+  $("session").hidden = false;
   glyphs($("busy"), counts(s));
   showBudget(s.budget);
   showWatchd(s.watchd);
-  if (pop === "state" || (pop === "watchd" && s.watchd)) openPop(pop);
+  // the agents' list shows the state of the one in front: its glyphs, its model
+  if (pop === "state" || pop === "agents" || (pop === "watchd" && s.watchd)) openPop(pop);
 }
 
 // The subscription's budget, for an agent that has it (claude-tgbot's usage.py, through the watcher): ⚠ left of the
@@ -1583,9 +1582,9 @@ function para(text, dim) {
   return p;
 }
 
-// #pop, under the header: the session's state (a tap on the bar), or the models to switch it to (a tap on the
-// model's name, when its agent has a list). A tap anywhere else closes it. Open on the state, it follows the
-// clock and every new state.
+// #pop, under the header: the state (a tap on the bar or the glyphs), the agents (a tap on the name), the models to switch
+// the agent in front to (a tap on its model, in the agents' list, when it has a list), the watches. A tap anywhere else
+// closes it. Open on the state, it follows the clock and every new state.
 // It is never taller than the room it has (sizePop): longer, it scrolls in itself.
 let pop = null, popTick = null, popHeld = false, popTouch = false;
 function openPop(kind) {
@@ -1778,7 +1777,7 @@ function weekChart(c, at) {
 
 const WATCH_WORD = { up: "attivo", restarting: "riparte", dead: "fermo" };
 const WATCH_DOT = { up: "🟢", restarting: "🟡", dead: "🔴" };
-// On the header's second line, left of the model: 👁 the watches, ⏰ the scheduled tasks. A watch not up shows as
+// At the right end of the header's second line: 👁 the watches, ⏰ the scheduled tasks. A watch not up shows as
 // up/all, yellow while it restarts, red once given up. Hidden without them (an older watcher or claude-watchd).
 function showWatchd(w) {
   const el = $("wd"), ws = (w && w.watches) || [], tasks = w ? w.tasks.length + (w.more || 0) : 0;
@@ -1871,7 +1870,8 @@ function modelChoice() {
 }
 
 // The watcher types `/model <name>` into the session's terminal, only when the session is idle with nothing typed,
-// and answers with an event `model`. The header's model is the last reply's: it changes with the next one.
+// and answers with an event `model`. The model shown (the agents' list, the state panel) is the last reply's: it
+// changes with the next one.
 async function setModel(name) {
   closePop();
   const r = await fetch(at("api/model"), { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1916,9 +1916,11 @@ function showAgents(list) {
   if (met.length) try { localStorage.setItem("voce-seen", JSON.stringify(seen)); } catch { /* for this page only */ }
   renderAgents();
 }
-// the name is dotted (it can be switched) only when the link opens another agent, as the model's
+// The name opens the list when there is something to do in it: another agent to put in front, or, for whoever may act,
+// the agent's context to clear and its model to switch (a link of one agent too). Then it is dotted.
+const listed = () => agents.length > 0 && (others().length > 0 || mayAct());
 function renderAgents() {
-  $("title").classList.toggle("pick", others().length > 0);
+  $("title").classList.toggle("pick", listed());
   $("unread").hidden = !others().some(isUnread);
   $("plock").hidden = !others().some((a) => a.perms > 0);  // another agent waits on a permission (an admin's page)
   if (pop === "agents") openPop("agents");
@@ -1927,12 +1929,16 @@ function peer(p) {
   const a = agents.find((x) => x.id === p.id);
   if (a) { Object.assign(a, p); renderAgents(); }
 }
-// A row per agent, in the server's order: the agent (a button that puts it in front; the one in front is framed, and is
-// no button) and its bell, lit while its replies come to this person's devices as notifications, struck through when
-// not. The server keeps that, per person and agent (api/notify); a silenced agent still has its dot here.
+// A row per agent, in the server's order: the agent (a button that puts it in front; the one in front is framed, is no
+// button, and shows the session's own state, which no `peer` brings for it: its glyphs as the header's, its model under
+// its name, which no `peer` carries for the others either); ↺, for whoever may act, which clears that agent's context;
+// its bell, lit while its replies come to this person's devices as notifications, struck through when not. The server
+// keeps that, per person and agent (api/notify); a silenced agent still has its dot here.
 const BELL = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'
   + ' stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>'
   + '<path class="slash" d="M3 3l18 18"/></svg>';
+const CLEAR = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+  + ' stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
 function agentChoice() {
   return agents.map((a) => {
     const row = document.createElement("div"), here = a.id === cur.id, off = a.notify === false;
@@ -1944,8 +1950,11 @@ function agentChoice() {
       b.onclick = () => switchTo(a.id);
     }
     if (a.icon) b.append(Object.assign(document.createElement("img"), { src: at("icon-180.png", a.id), alt: "" }));
-    b.append(Object.assign(document.createElement("span"), { textContent: a.title }),
-             glyphs(document.createElement("span"), { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
+    const name = Object.assign(document.createElement("span"), { className: "name" });
+    name.append(Object.assign(document.createElement("span"), { textContent: a.title }));
+    if (here && sess) name.append(modelLine());
+    b.append(name, glyphs(document.createElement("span"), here && sess ? counts(sess)
+      : { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
     if (a.perms > 0) b.append(Object.assign(document.createElement("i"), { className: "lock", textContent: `🔐${a.perms}`, title: "richieste di permesso" }));
     const bell = Object.assign(document.createElement("button"), { type: "button", className: "bell", title: `notifiche: ${off ? "no" : "sì"}` });
@@ -1953,9 +1962,41 @@ function agentChoice() {
     bell.setAttribute("aria-label", `notifiche di ${a.title} silenziate`);
     bell.setAttribute("aria-pressed", off);
     bell.onclick = () => setNotify(a.id, off);
-    row.append(b, bell);
+    row.append(b);
+    if (mayAct()) {
+      const clear = Object.assign(document.createElement("button"), { type: "button", className: "clear", title: "azzera" });
+      clear.innerHTML = CLEAR;  // a constant of this file
+      clear.setAttribute("aria-label", `azzera ${a.title}`);
+      clear.onclick = () => clearAgent(a);
+      row.append(clear);
+    }
+    row.append(bell);
     return row;
   });
+}
+// the model of the agent in front, under its name: a tap lists the models it can be switched to, when it has a list
+// and this person may act (dotted then); else only words
+function modelLine() {
+  const pick = models().length > 0 && mayAct(), m = document.createElement(pick ? "button" : "span");
+  m.className = pick ? "model pick" : "model";
+  m.textContent = modelName(sess.model);
+  if (pick) {
+    m.type = "button";
+    m.onclick = () => togglePop("models");
+  }
+  return m;
+}
+// Clearing an agent's context, the one in front or another, under its own path (the server checks the cookie and the
+// role for that agent): asked once more, as it cannot be undone. The watcher clears the session at the end of its turn.
+async function clearAgent(a) {
+  if (!confirm(`Il contesto di ${a.title} si azzera. Continuo?`)) return;
+  closePop();
+  const r = await fetch(at("api/clear", a.id), { method: "POST" }).catch(() => null);
+  trace(`clear ${a.id} ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) conv(`clear di ${a.title} chiesto`);
+  else if (r && r.status === 429) conv(`clear di ${a.title} già chiesto da meno di un minuto`, true);
+  else if (r && r.status === 401) unauthorized();
+  else conv(`clear di ${a.title} non chiesto: errore`, true);
 }
 async function setNotify(id, on) {
   const r = await fetch(at("api/notify", id), { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1969,7 +2010,7 @@ async function setNotify(id, on) {
   } else if (r && r.status === 401) unauthorized();
   else conv("notifiche: non cambiate, errore", true);
 }
-function pickAgent() { if (others().length) togglePop("agents"); }
+function pickAgent() { if (listed()) togglePop("agents"); }
 $("title").onclick = $("unread").onclick = $("plock").onclick = pickAgent;
 if ($("avatar")) $("avatar").onclick = pickAgent;
 
@@ -2013,7 +2054,7 @@ function switchTo(id) {
   atEnd = true;
   showDown();
   sess = null;
-  $("session").hidden = $("model").hidden = $("busy").hidden = $("wd").hidden = true;
+  $("session").hidden = $("busy").hidden = $("wd").hidden = true;
   if (pop === "watchd") closePop();
   if (viewer.open) viewer.close();
   showBudget(null);
@@ -3084,22 +3125,11 @@ document.addEventListener("touchmove", (ev) => {
 
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
 $("busy").onclick = $("status").onclick = () => togglePop("state");  // and the second line: ✨/⏳/💤, «pausa»…
-$("model").onclick = () => { if (models().length && mayAct()) togglePop("models"); };
 $("wd").onclick = () => togglePop("watchd");
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {
   if (pop && !ev.target.closest(POP_KEEP)) closePop();
 });
-
-$("clear").onclick = async () => {
-  if (!confirm(`Il contesto di ${cur.title} si azzera. Continuo?`)) return;
-  const r = await fetch(at("api/clear"), { method: "POST" }).catch(() => null);
-  trace(`clear ${r ? r.status : "fail"}`);
-  if (r && r.status === 202) conv("clear chiesto");
-  else if (r && r.status === 429) conv("clear già chiesto da meno di un minuto", true);
-  else if (r && r.status === 401) unauthorized();
-  else conv("clear non chiesto: errore", true);
-};
 
 // «parla» means talk: a «muto» kept from before is lifted with it
 $("toggle").onclick = () => {
