@@ -250,8 +250,8 @@ const route = async (url, opt, P) => {
   tap(card("f6"));
   await settle();
   await settle();
-  check("without the key (401): the viewer closes, the page asks for the link", !isOpen() && $("status").textContent.includes("serve il link con la chiave"),
-        $("status").textContent);
+  check("without the key (401): the viewer closes, the page asks for the link", !isOpen() && $("status").title.includes("serve il link con la chiave"),
+        $("status").title);
   S.status = 200;
 
   // the touch guard leaves the viewer's own scroll and pinch alone

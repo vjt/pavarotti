@@ -144,13 +144,19 @@ addEventListener("error", (ev) => trace(`error ${ev.message} ${String(ev.filenam
     + ` standalone=${navigator.standalone ? 1 : 0} paudio=${document.getElementById("paudio") ? 1 : 0}`);
 })().catch((e) => trace(`nav ? ${e}`));
 
-// ---- status line: «microphone · conversation»
-
+// ---- status: «microphone · conversation». By the name, the microphone's state as a glyph, ❗ on its corner while what
+// last happened to the conversation is an error (index.html, #status.bad); the words, whole, in its label and on the first
+// line of the state panel (a tap on the glyph opens it). ⏸, 🎙 and 🗣 with VS16, as 👁 (showWatchd): alone they are text
+// glyphs by default.
+const MIC = { pausa: "⏸\uFE0F", "…": "🎙\uFE0F", muto: "🙉", "sento…": "🗣\uFE0F", risposta: "🔊", ascolto: "👂" };
+const micWord = () => (!st.on ? "pausa" : !st.live ? "…" : st.muted ? "muto" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto");
+const statusText = () => (st.conv ? `${micWord()} · ${st.conv}` : micWord());
 function render() {
-  const mic = !st.on ? "pausa" : !st.live ? "…" : st.muted ? "muto" : st.utt ? "sento…" : st.speaking ? "risposta" : "ascolto";
   const s = $("status");
-  s.textContent = st.conv ? `${mic} · ${st.conv}` : mic;
+  s.textContent = MIC[micWord()];
   s.classList.toggle("bad", st.bad);
+  s.title = statusText();
+  s.setAttribute("aria-label", s.title);
 }
 function conv(text, bad = false) { st.conv = text; st.bad = bad; render(); }
 
@@ -1517,7 +1523,7 @@ function showState(s) {
 }
 
 // The subscription's budget, for an agent that has it (claude-tgbot's usage.py, through the watcher): ⚠ left of the
-// context bar when the verdict is at risk (yellow), over or the tokens gone (red); at the end of the status line, a
+// context bar when the verdict is at risk (yellow), over or the tokens gone (red); under the context bar, a
 // bar of today's spend against today's budget, or of the week's percent against its line when today is not known
 // (an older watcher sends neither). Both dim when the newest sample is older than BUDGET_OLD s.
 const BUDGET_OLD = 1800;
@@ -1622,19 +1628,31 @@ const redraw = () => { popHeld = false; openPop(pop); };  // a tap's own change,
 function closePop() { pop = null; $("pop").hidden = true; clearInterval(popTick); }
 const togglePop = (kind) => (pop === kind ? closePop() : openPop(kind));
 
-// The state, in blocks: what the session does (the verb of Claude Code's spinner, read from its pane, and its activity
-// as each subagent's), its context (a dot in the bar's colour), its subagents (one block each, running then finished),
-// the subscription's budget.
+// The state, in blocks: the status, whole (the microphone, what last happened to the conversation: red when it went
+// wrong), before the session's state is known too; what the session does (the verb of Claude Code's spinner, read from
+// its pane, and its activity as each subagent's), its context (a dot in the bar's colour), its subagents (one block
+// each, running then finished), the subscription's budget.
 function stateLines() {
-  const s = sess, out = [];
+  const s = sess, out = [para(`${MIC[micWord()]} ${statusText()}`)];
+  if (st.bad) out[0].className = "bad";
+  if (s) out.push(...sessionLines(s));
+  if (isAdmin()) {  // the session's permissions: an admin's page only
+    const box = document.createElement("section");
+    box.append(pbtn("permessi della sessione", openSettings, "perm"));
+    out.push(box);
+  }
+  return out;
+}
+function sessionLines(s) {
+  const out = [], own = document.createElement("section");
   // the session's own state only, its glyph the header's: its subagents are in their block below
   const busy = Boolean(s.work || s.busy);
   const first = para([busy ? " lavorando" : " in attesa", busy && s.work && s.work.what, busy && s.work && `da ${ago(s.work.since)}`]
     .filter(Boolean).join(" · "));
   first.prepend(glyphs(document.createElement("span"), { busy, bg: s.bg || 0 }));
-  out.push(first, ...actLines(s, busy).map((l) => para(l, true)));
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
-  out.push(para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
+  own.append(first, ...actLines(s, busy).map((l) => para(l, true)), para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
+  out.push(own);
   const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
   if (subs.length || done.length) {
     const box = document.createElement("section"), c = counts(s), idle = subs.filter((a) => a.wait && !a.bg).length;
@@ -1649,11 +1667,6 @@ function stateLines() {
     out.push(box);
   }
   if (s.budget) out.push(budgetBlock(s.budget));
-  if (isAdmin()) {  // the session's permissions: an admin's page only
-    const box = document.createElement("section");
-    box.append(pbtn("permessi della sessione", openSettings, "perm"));
-    out.push(box);
-  }
   return out;
 }
 // What an agent does, the session and each subagent alike (the watcher's activity), a line each: its last tool call, a
@@ -1777,14 +1790,14 @@ function weekChart(c, at) {
 
 const WATCH_WORD = { up: "attivo", restarting: "riparte", dead: "fermo" };
 const WATCH_DOT = { up: "🟢", restarting: "🟡", dead: "🔴" };
-// At the right end of the header's second line: 👁 the watches, ⏰ the scheduled tasks. A watch not up shows as
+// At the header's right end, right of the bars: 👁 the watches over ⏰ the scheduled tasks. A watch not up shows as
 // up/all, yellow while it restarts, red once given up. Hidden without them (an older watcher or claude-watchd).
 function showWatchd(w) {
   const el = $("wd"), ws = (w && w.watches) || [], tasks = w ? w.tasks.length + (w.more || 0) : 0;
   el.hidden = !ws.length && !tasks;
   if (el.hidden) { if (pop === "watchd") closePop(); return; }
   const up = ws.filter((x) => x.state === "up").length;
-  // side by side on one row, 👁 then ⏰, small text. The icons are the bars' (i.ico, one size). 👁 with VS16 (U+FE0F):
+  // one over the other, 👁 then ⏰, small text. The icons are the bars' (i.ico, one size). 👁 with VS16 (U+FE0F):
   // U+1F441 alone is text by default, and where a text font has it that font draws it, narrower and in the text's
   // colour; with VS16 it is the emoji, as ⏰, 🧠 and 🧾 are without it
   const item = (icon, text, cls) => {
@@ -3124,7 +3137,7 @@ document.addEventListener("touchmove", (ev) => {
 }, { passive: false });
 
 $("session").onclick = () => togglePop("state");  // the budget bar is inside it
-$("busy").onclick = $("status").onclick = () => togglePop("state");  // and the second line: ✨/⏳/💤, «pausa»…
+$("busy").onclick = $("status").onclick = () => togglePop("state");  // and the glyphs by the name: ✨/⏳/💤, 👂, ⏸…
 $("wd").onclick = () => togglePop("watchd");
 // pointerdown, not click: iOS sends no click to the document from a tap on plain text
 document.addEventListener("pointerdown", (ev) => {

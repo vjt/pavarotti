@@ -1,5 +1,5 @@
-// the session's watches and scheduled tasks (claude-watchd, the state's `watchd`): the counter at the second line's end,
-// the panel with its two tabs. usage: bun test-watchd.js <app.js> <index.html> (times on the clock of the process, any TZ)
+// the session's watches and scheduled tasks (claude-watchd, the state's `watchd`): the counter right of the bars, the
+// panel with its two tabs. usage: bun test-watchd.js <app.js> <index.html> (times on the clock of the process, any TZ)
 const { page: open, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
 let pass = 0, fail = 0;
@@ -42,7 +42,9 @@ const WD = (o = {}) => ({ watches: WATCHES(), tasks: TASKS(), more: 0, ...o });
   const wd = P.$("wd");
 
   // A: where it sits; an older watcher (no watchd) shows nothing
-  check("A the counter is on the second line, at its end", wd.parentElement.id === "line2" && !wd.nextElementSibling);
+  check("A the counter is in the header's one row, just right of the bars, its last control",
+    wd.parentElement.tagName === "HEADER" && wd.previousElementSibling && wd.previousElementSibling.id === "session"
+    && wd.nextElementSibling && wd.nextElementSibling.id === "pop");
   P.ev(BASE());
   check("A no watchd: hidden", wd.hidden);
 
@@ -50,11 +52,12 @@ const WD = (o = {}) => ({ watches: WATCHES(), tasks: TASKS(), more: 0, ...o });
   P.ev(BASE({ watchd: WD() }));
   check("B all up, two tasks: one item each", !wd.hidden && wd.textContent === "👁\uFE0F\u202f2⏰\u202f2" && wd.children.length === 2, wd.textContent);
   const tone = () => wd.firstChild.className;
-  // one row, 👁 then ⏰: the items side by side (the rule a flex row: no flex-direction, so no column), in that order; the
-  // eye the emoji (VS16), never the text glyph; each icon the bars' i.ico
+  // one over the other, 👁 then ⏰, as the bars: a column, its items at its left edge, the bars' gap and lines; the eye
+  // the emoji (VS16), never the text glyph; each icon the bars' i.ico
   const css = [...P.d.querySelectorAll("style")].map((x) => x.textContent).join("\n"), rule = (css.match(/#wd \{[^}]*\}/) || [""])[0];
-  check("B one row: #wd a flex row, items centred, the header's gap between them",
-    /display: flex;/.test(rule) && !/flex-direction/.test(rule) && /align-items: center;/.test(rule) && /gap: \.35rem;/.test(rule), rule);
+  check("B a column: #wd a flex column, items at its left, the bars' gap and line height",
+    /display: flex; flex-direction: column;/.test(rule) && /align-items: flex-start;/.test(rule) && /gap: \.2rem;/.test(rule)
+    && /line-height: var\(--bline\);/.test(rule) && /#meters \{[^}]*gap: \.2rem;/.test(css), rule);
   check("B 👁 first, ⏰ second, both i.ico", [...wd.children].map((c) => c.firstChild.textContent).join(" ") === "👁\uFE0F ⏰"
     && [...wd.children].every((c) => c.firstChild.tagName === "I" && c.firstChild.className === "ico"), wd.innerHTML);
   check("B no colour while all are up", tone() === "", tone());
@@ -161,8 +164,9 @@ const WD = (o = {}) => ({ watches: WATCHES(), tasks: TASKS(), more: 0, ...o });
   // H: the state panel is as before
   P.ev(BASE({ watchd: WD() }));
   P.tap(P.$("session"));
-  check("H the bar still opens the state panel", !P.pop.hidden && P.pop.className === "state" && /^💤 in attesa/.test(P.pop.firstChild.textContent),
-    P.pop.className);
+  check("H the bar still opens the state panel: the status, then the session's block", !P.pop.hidden && P.pop.className === "state"
+    && P.pop.firstChild.textContent === `${P.$("status").textContent} ${P.$("status").title}`
+    && /^💤 in attesa/.test(P.pop.querySelector(":scope > section").textContent), P.pop.className);
   P.ev(BASE({ watchd: WD() }));
   check("H a state does not turn it into the watches'", P.pop.className === "state");
 

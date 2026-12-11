@@ -93,7 +93,7 @@ const wait = (id) => ({ status: 202, body: { id, taken: true } });
   await sleep(10);
   check("asked the server: POST api/replay/r1, then again after its 202", P.asked.length === 2 && P.asked.every((a) => a.id === "r1" && a.method === "POST"),
         JSON.stringify(P.asked));
-  check("… «preparo la voce…» meanwhile", $("status").textContent.includes("preparo la voce"), $("status").textContent);
+  check("… «preparo la voce…» meanwhile", $("status").title.includes("preparo la voce"), $("status").title);
   release();
   await sleep(40);
   const t1 = P.traces.slice(n);
@@ -129,8 +129,8 @@ const wait = (id) => ({ status: 202, body: { id, taken: true } });
   n = P.traces.length;
   item("ascolta").click();
   await sleep(20);
-  check("not made: said, traced, nothing plays", $("status").textContent.includes("voce non pronta: no watcher took it")
-        && P.traces.slice(n).some((t) => /^replay id=r3 fail status=503 ms=\d+$/.test(t)) && P.ctx.sources.length === 2, $("status").textContent);
+  check("not made: said, traced, nothing plays", $("status").title.includes("voce non pronta: no watcher took it")
+        && P.traces.slice(n).some((t) => /^replay id=r3 fail status=503 ms=\d+$/.test(t)) && P.ctx.sources.length === 2, $("status").title);
   // two taps: the earlier one's voice, coming late, is dropped
   let late;
   P.answers.r1 = [{ ...kept("r1"), gate: new Promise((r) => { late = r; }) }];

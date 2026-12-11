@@ -40,46 +40,46 @@
      page whatever it shows: it fades out about 100 CSS px down, 38 under a 62 px status bar, and the header
      text sat in it. The header starts under it, where cicchetto's header sits (a Safari tab has no band). */
   @media (display-mode: standalone) { body { padding-top: calc(env(safe-area-inset-top) + 2rem); } }
-  /* the gaps and the sides are tight: the avatar is 2rem, and the name keeps its room on a 375 px phone next to ⚠ and the
-     bars */
-  header { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
-  /* one row on a phone: the avatar and the name, the bars stacked; the title gives way first. The sparkles, the status
-     and the watches go on the line under it */
-  #who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
+  /* One row, on a 375 px phone too: the avatar; the name, the microphone's state, the agent's (the sparkles), the dot
+     and 🔐; ⚠ and the two bars stacked; the watches over the scheduled tasks. The gaps and the sides are tight, and the
+     name gives way first. The row is as tall as the bars stacked (--hrow: two lines of their .8rem text at the body's
+     1.4, and the .2rem between them), the tallest thing in it, whether they, the glyphs or the avatar show or not:
+     nothing moves when they come and go */
+  header { position: relative; display: flex; align-items: center; gap: .35rem; padding: .6rem .75rem; border-bottom: 1px solid var(--line);
+           --bline: calc(1.4 * .8rem); --hrow: calc(2 * var(--bline) + .2rem); }
+  #who { flex: 1 1 0; min-width: 0; min-height: var(--hrow); display: flex; align-items: center; gap: .3rem; line-height: 1.2; }
   #daypct { font-size: 1em; }  /* the session button sets the size: as the 347k by the context bar */
-  #name { display: flex; align-items: center; gap: .3rem; max-width: 100%; min-width: 0; }
-  header h1 { font-size: 1.1rem; margin: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header h1 { min-width: 0; font-size: 1.1rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #avatar { width: 2rem; height: 2rem; border-radius: 50%; }
   /* the name opens the agents' list when it has something in it to do (another agent, or the agent's context to clear
      and its model to switch): dotted; a dot when another agent replied */
   header h1.pick { text-decoration: underline dotted; text-underline-offset: .2em; cursor: pointer; }
   #unread { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--send); cursor: pointer; }
   #unread[hidden], #avatar[hidden] { display: none; }
-  /* a line of its own under the title row: the sparkles while the session or its subagents work, the status (an error is
-     read whole, never cut by the bar), and at its right end the watches. It is as tall as the
-     sparkles whether they show or not: nothing moves when they come and go */
-  #line2 { order: 1; flex: 1 0 100%; display: flex; align-items: center; gap: .5rem; --l2: 2.3rem; min-height: var(--l2); }
-  #status { flex: 1; min-width: 0; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere; cursor: pointer; }
-  #status.bad { color: var(--bad); }
-  /* an agent's state, the same everywhere: a big ✨ while the session works, a smaller, fainter one with the count while
+  /* the microphone's state, a glyph (app.js, MIC), with ❗ on its corner while an error waits to be read: a badge, over
+     the glyph and the gap after it, so that nothing moves when it comes and goes. The words, whole, are in its label and
+     on the first line of the panel a tap opens */
+  #status { position: relative; flex: none; font-size: 1.1rem; line-height: 1; cursor: pointer; }
+  #status.bad::after { content: "❗"; position: absolute; top: -.3em; right: -.25em; font-size: .6em; }
+  /* an agent's state, the same everywhere: a ✨ while the session works, a smaller, fainter one with the count while
      its subagents do, both when both, 💤 when nothing works; the sparkles twinkle, still for whoever asked the system for
-     less motion */
+     less motion. In the header they share the row with the name: the name's size, so that at their most (✨, ✨n, ⏳n),
+     with the bars and the counter, the name keeps a letter on a 375 px phone; larger in the agents' list (below) */
   /* each glyph (its <i>) moves inside its own box; the count beside it, and whatever follows, never do */
   .busy { display: inline-flex; align-items: center; gap: .2rem; flex: none; line-height: 1; }
   #busy { cursor: pointer; }  /* a tap opens the panel, as the bar */
-  .busy .spark, .busy .hour, .busy .zz { display: inline-flex; align-items: flex-start; font-size: 2rem; }
+  .busy .spark, .busy .hour, .busy .zz { display: inline-flex; align-items: flex-start; font-size: 1.1rem; }
   .busy i { display: inline-block; font-style: normal; }
   .busy .spark i { animation: twinkle 1.8s ease-in-out infinite; }
-  .busy .spark.small { font-size: 1.25rem; opacity: .8; }
+  .busy .spark.small { font-size: .85rem; opacity: .8; }
   .busy .spark.small i { animation-duration: 2.6s; animation-delay: -1.1s; }
   .busy b { font: 700 .85rem/1 system-ui, sans-serif; color: var(--fg); margin-left: .1rem; }
   @keyframes twinkle { 0%, 100% { transform: scale(.82) rotate(-10deg); opacity: .6; } 50% { transform: scale(1.08) rotate(8deg); opacity: 1; } }
   /* ⏳: waiting on background work, with how many; it turns over, slowly */
-  .busy .hour { font-size: 1.75rem; }
   .busy .hour i { animation: turn 4s ease-in-out infinite; }
-  .busy .hour.small { font-size: 1.15rem; opacity: .8; }
+  .busy .hour.small { font-size: .85rem; opacity: .8; }
   @keyframes turn { 0%, 40% { transform: rotate(0); } 50%, 90% { transform: rotate(180deg); } 100% { transform: rotate(360deg); } }
-  .busy .zz { font-size: 1.5rem; }
+  .busy .zz { font-size: 1rem; }
   @media (prefers-reduced-motion: reduce) { .busy i { animation: none; } }
   /* the panel's first line: the same glyphs, at its text's size */
   #pop p .busy { vertical-align: -.1em; }
@@ -87,14 +87,14 @@
   #pop p .busy .spark.small, #pop p .busy .hour.small { font-size: .9em; }
   #busy[hidden], #session[hidden], #wd[hidden], #warn[hidden], #day[hidden] { display: none; }
   #session { display: flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--dim); white-space: nowrap; }
-  /* the watches and the scheduled tasks, at the line's right end, side by side on one row, 👁 then ⏰, apart by the header's own
-     gap; their icons the bars' (i.ico): the watches yellow while one restarts, red once one is given up. A thumb's box, at
-     least 44 px a side, that takes no height from the line: it reaches over the line's top and bottom, into the header's
-     row gap and padding, and over the gaps either side up to its neighbours; square, as a tap meets it (a rounded corner
-     is no target) */
-  #wd { flex: none; align-self: stretch; display: flex; justify-content: center; align-items: center; gap: .35rem;
-        min-width: 2.75rem; margin: calc((var(--l2) - 2.75rem) / 2) -.5rem; padding: 0 .5rem; border-radius: 0; color: var(--dim);
-        font-size: .72rem; line-height: 1.15; white-space: nowrap; }
+  /* the watches and the scheduled tasks, right of the bars, one over the other as the bars are, on lines of theirs: 👁
+     by 🧠, ⏰ by 🧾. Their icons the bars' (i.ico): the watches yellow while one restarts, red once one is given up. A
+     thumb's box, at least 44 px a side, that takes no height from the row: it reaches over the row's top and bottom into
+     the header's padding, left over the gap up to the bars, right into the header's padding; square, as a tap meets it
+     (a rounded corner is no target) */
+  #wd { flex: none; align-self: stretch; display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+        gap: .2rem; min-width: 2.75rem; margin: calc((var(--hrow) - 2.75rem) / 2) -.5rem calc((var(--hrow) - 2.75rem) / 2) -.35rem;
+        padding: 0 .5rem 0 .35rem; border-radius: 0; color: var(--dim); font-size: .72rem; line-height: var(--bline); white-space: nowrap; }
   #wd .warn { color: #d9a400; }
   #wd .bad { color: var(--bad); }
   /* the bars and the counter look as text; a tap on them opens #pop */
@@ -106,7 +106,8 @@
          box-shadow: 0 .3rem 1rem #0004; overflow-y: auto; overscroll-behavior: contain; }
   #pop p { margin: .2rem 0; overflow-wrap: anywhere; }
   #pop p.dim { color: var(--dim); margin-top: 0; }
-  /* the state panel's blocks: the subagents, the budget, each under a rule */
+  #pop p.bad { color: var(--bad); }  /* the status, when it says what went wrong */
+  /* the state panel's blocks, under the status: the session, its subagents, the budget, each under a rule */
   #pop section { margin-top: .45rem; padding-top: .3rem; border-top: 1px solid var(--line); }
   /* a subagent: its description and its line together, indented with a rule at the left; finished ones fainter */
   #pop .sub { margin: .3rem 0 0 .2rem; padding: .05rem 0 .05rem .55rem; border-left: 2px solid var(--dim); }
@@ -491,14 +492,14 @@
 </style>
 </head>
 <body>
-<header>{{avatar}}<div id="who"><div id="name"><h1 id="title">{{title}}</h1><span id="unread" hidden
-    aria-label="risposte nuove"></span><span id="plock" hidden aria-label="richieste di permesso">🔐</span></div></div><div id="line2"><span id="busy" class="busy" hidden role="img"></span><span
-    id="status">…</span><button id="wd" class="bare" type="button" hidden></button></div>
+<header>{{avatar}}<div id="who"><h1 id="title">{{title}}</h1><span id="status" role="img"></span><span id="busy" class="busy"
+    hidden role="img"></span><span id="unread" hidden aria-label="risposte nuove"></span><span id="plock" hidden
+    aria-label="richieste di permesso">🔐</span></div>
   <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
     id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span><small id="daypct"></small></span></span></button>
+    id="daybar"></span></span><small id="daypct"></small></span></span></button><button id="wd" class="bare" type="button" hidden></button>
   <div id="pop" hidden></div></header>
 <!-- the messages, then the bar: the log's last part, carried by its scroll (app.js, room); not read out as they are -->
 <main id="log" aria-live="polite"><footer aria-live="off">

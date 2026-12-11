@@ -82,9 +82,9 @@ let P;
   await sleep(10);
   check("share traced", P.has(/^share text ok chars=7$/));
   shareFails = Object.assign(new Error("annullato"), { name: "AbortError" });
-  const statusBefore = $("status").textContent;
+  const statusBefore = $("status").title;
   tap(words("u1")); btn("u1", "condividi").click(); await sleep(10);
-  check("share cancelled: silent", $("status").textContent === statusBefore && P.has(/^share text AbortError$/), $("status").textContent);
+  check("share cancelled: silent", $("status").title === statusBefore && P.has(/^share text AbortError$/), $("status").title);
   shareFails = null;
   // rispondi
   tap(words("u2"));
@@ -136,7 +136,7 @@ let P;
   // the clipboard refuses
   copyFails = Object.assign(new Error("no"), { name: "NotAllowedError" });
   tap(words("u1")); btn("u1", "copia").click(); await sleep(10);
-  check("clipboard refused: said, traced, no ✓", /copia non riuscita/.test($("status").textContent) && P.has(/^copy NotAllowedError$/) && btn("u1", "copia"), $("status").textContent);
+  check("clipboard refused: said, traced, no ✓", /copia non riuscita/.test($("status").title) && P.has(/^copy NotAllowedError$/) && btn("u1", "copia"), $("status").title);
   copyFails = null;
   tap($("log"));
   // keyboard: a tap on «copia» while typing leaves the box focused

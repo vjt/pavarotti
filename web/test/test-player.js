@@ -186,11 +186,11 @@ const bubble = (P, id) => P.w.document.querySelector(`#log .msg[data-id="${id}"]
   a.refuse = true;
   $("pplay").click(); $("pplay").click();
   await sleep(10);
-  check("a start the browser refuses: the status says to tap ▶, traced", P.has(/^media play NotAllowedError$/) && $("status").textContent.includes("tocca ▶"));
+  check("a start the browser refuses: the status says to tap ▶, traced", P.has(/^media play NotAllowedError$/) && $("status").title.includes("tocca ▶"));
   a.refuse = false;
   a.dispatchEvent(new P.w.Event("error"));
   await sleep(1);
-  check("an error of the track: the status says which", $("status").textContent.includes("audio non riprodotto: brano uno.MP3") && P.has(/^media error/));
+  check("an error of the track: the status says which", $("status").title.includes("audio non riprodotto: brano uno.MP3") && P.has(/^media error/));
   // switching agent: the bar plays on
   $("pplay").click();
   P.w.switchTo("ops");
@@ -206,7 +206,7 @@ const bubble = (P, id) => P.w.document.querySelector(`#log .msg[data-id="${id}"]
   await sleep(60);
   check("back on the first agent: no chip lit", chips().length === 3 && chips().every((b) => !b.classList.contains("cur")), chips().length);
   a.dispatchEvent(new P.w.Event("error"));
-  check("closed: an error event says nothing", !$("status").textContent.includes("audio non riprodotto"));
+  check("closed: an error event says nothing", !$("status").title.includes("audio non riprodotto"));
   MSx.handlers.play();
   check("closed: lock screen ▶ starts nothing", a.paused);
   chipOf("r2").click();

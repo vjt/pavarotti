@@ -85,7 +85,7 @@ let P;
   let copied = null;
   Object.defineProperty(P.w.navigator, "clipboard", { value: { writeText: async (t) => { copied = t; } }, configurable: true });
   bub("f1").querySelector(".share").click(); await sleep(30);
-  check("no sheet: the address copied, said", copied === "https://x/a/notes/api/file/20261205T100000000-aaaaaaaa.mp3" && /link copiato/.test($("status").textContent));
+  check("no sheet: the address copied, said", copied === "https://x/a/notes/api/file/20261205T100000000-aaaaaaaa.mp3" && /link copiato/.test($("status").title));
   console.log(`${pass}/${pass + fail}`);
   process.exit(fail ? 1 : 0);
 })();

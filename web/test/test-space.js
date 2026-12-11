@@ -225,14 +225,16 @@ const media = (P) => {
   // K: the traces
   check("K every trace numbers only", bars().every((x) => /^bar (pin|free) why=(size|focus|kbd|reply|attach|mic|asks) carry=[\d.]+$/.test(x)), bars().join(" / "));
 
-  // L: the watchd counter's icons are the bars' (i.ico, one rule) and its box a thumb's (the CSS; chr-wd.py measures it)
+  // L: the watchd counter's icons are the bars' (i.ico, one rule) and its box a thumb's (the CSS; chr-header.py measures it)
   P.es.emit("agent", { used: 1000, window: 1e6, model: "claude-opus-5-5", busy: false,
                        watchd: { watches: [{ name: "w", state: "up", since: 1, lines: 0, restarts: 0 }], tasks: [], more: 0 } });
   await sleep(5);
   check("L the counter's icons are i.ico, as the bars'", [...$("wd").querySelectorAll("i")].every((i) => i.className === "ico") && $("wd").querySelectorAll("i.ico").length === 1
         && $("wd").textContent === "👁\uFE0F\u202f1", $("wd").innerHTML);
-  check("L its box: 2.75rem wide at least, as tall over the line's 2.3rem, square", /#line2 \{[^}]*--l2: 2\.3rem; min-height: var\(--l2\);/.test(css)
-        && /#wd \{[^}]*min-width: 2\.75rem; margin: calc\(\(var\(--l2\) - 2\.75rem\) \/ 2\) -\.5rem; padding: 0 \.5rem; border-radius: 0;/.test(css));
+  check("L its box: 2.75rem wide at least, as tall over the row's --hrow, over the gap left to the bars, square",
+        /header \{[^}]*--bline: calc\(1\.4 \* \.8rem\); --hrow: calc\(2 \* var\(--bline\) \+ \.2rem\);/.test(css)
+        && /#who \{[^}]*min-height: var\(--hrow\);/.test(css) && /header \{[^}]* gap: \.35rem;/.test(css)
+        && /#wd \{[^}]*min-width: 2\.75rem; margin: calc\(\(var\(--hrow\) - 2\.75rem\) \/ 2\) -\.5rem calc\(\(var\(--hrow\) - 2\.75rem\) \/ 2\) -\.35rem;\s*padding: 0 \.5rem 0 \.35rem; border-radius: 0;/.test(css));
   // M: the footer's sizes (vjt: ▶ at 44, the sign and its buttons a bit lower, the clip as «invia»)
   check("M one row height for the footer's controls: --row, the box's line", /footer \{[^}]*--row: calc\(2\.55em \+ 2px\);/.test(css)
         && /#mic \{[^}]*height: var\(--row\);/.test(css) && /form button \{[^}]*width: var\(--row\); height: var\(--row\);/.test(css)

@@ -25,8 +25,9 @@ const BASE = { used: 1000, window: 200000, model: "claude-opus-5-5" };
   const P = page(appPath, htmlPath);
   await sleep(30);
   const d = P.w.document, $ = (id) => d.getElementById(id), pop = $("pop");
-  // the session's lines: the panel's own paragraphs, its first (the glyph and the status) and the context's left out
-  const session = () => [...pop.children].filter((e) => e.tagName === "P").map((p) => p.textContent.trim())
+  // the session's lines: its block's paragraphs (the first block, after the page's status), its first (the glyph and the
+  // state) and the context's left out
+  const session = () => [...pop.querySelector(":scope > section").children].filter((e) => e.tagName === "P").map((p) => p.textContent.trim())
     .filter((t, i) => i > 0 && !/contesto/.test(t));
   const subs = () => {
     const lines = {};
