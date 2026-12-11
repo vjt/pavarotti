@@ -138,6 +138,14 @@ addEventListener("error", (ev) => trace(`error ${ev.message} ${String(ev.filenam
 // its own cache, and the stale page dated 12-07 on 12-08 and ≤12-06 since 12-10: more than one stored page, so more
 // than one store, or address. inst= is an id this store's localStorage keeps from its first launch (new=1 that launch):
 // a stale launch's inst never seen on a launch that fetched the page = a Home-screen app nobody opens cold.
+// navids (12-11): which index.html the page is, to the commit: the count and the first 8 hex of the sha256 of its element
+// ids, sorted and joined by ",", the avatar left out (the server adds it), taken before this script makes any. vjt has one
+// Home-screen icon, so one store: a page older than every fetch of it since is not the HTTP cache's latest copy.
+const navIds = [...document.querySelectorAll("[id]")].map((e) => e.id).filter((i) => i !== "avatar").sort();
+(async () => {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(navIds.join(","))));
+  trace(`navids n=${navIds.length} h=${[...d].slice(0, 4).map((b) => b.toString(16).padStart(2, "0")).join("")}`);
+})().catch((e) => trace(`navids ? ${e}`));
 (async () => {
   const n = performance.getEntriesByType("navigation")[0] || {}, p = new URLSearchParams(location.search);
   const q = [...p.keys()].join(","), t = p.get("t");
