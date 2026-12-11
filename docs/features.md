@@ -11,10 +11,10 @@
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
   library, camera, files, paste), and files from the session back to the phone. Links in any message; audio files
   and links play in a player bar over the buttons, videos in native players; pictures full screen, zoomable, browsable.
-- **The session's status** in the header: context size in tokens, model, ✨ while it or its subagents work (💤 when
-  idle), and a panel
-  with what it is doing, its subagents and the subscription's budget. Switch its model from a list, or clear
-  its context.
+- **The session's status** in the header, one row: context size in tokens, ✨ while it or its subagents work (💤 when
+  idle), the microphone's state as a glyph, and a panel
+  with what it is doing, its subagents and the subscription's budget. In the agents list, its model, switched from a
+  list, and ↺ to clear any agent's context.
 - **The session's permissions**, for admins: its `.claude/settings.local.json` read and edited from the page (the
   rules by list, a builder that checks them with Claude Code's own grammar, the whole file as JSON), saved by the host
   only over the version read, the replaced one kept and one tap away. [More](permissions.md).

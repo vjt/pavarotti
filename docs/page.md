@@ -8,10 +8,11 @@ The page's labels are Italian:
 | «muto» (microphone: lit while it hears, dim and struck through when muted) | mute |
 | the speaker (left of «parla»: lit when the replies are spoken, dim and struck through when not) | the agent's replies spoken to you, or only written |
 | «invia» | send |
-| «azzera» (↺) | clear the session's context |
+| «azzera» (↺, in the agents list) | clear that agent's context |
 | «notifiche» | notifications |
 | the bell (in the agents list: lit on, dim and struck through when silenced) | that agent's notifications to you |
-| «ascolto», «sento…», «risposta», «muto» | listening, hearing speech, a reply playing, muted |
+| by the name: ⏸️ «pausa», 🎙️ «…», 👂 «ascolto», 🗣️ «sento…», 🔊 «risposta», 🙉 «muto» | paused, opening the microphone, listening, hearing speech, a reply playing, muted; the words on the state panel's first line |
+| ❗ on that glyph's corner | the last thing that happened went wrong: the panel's first line says what, in red |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
 | «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
 | 🔐 cards over the buttons (an admin's page): «sì», «sempre», «no», «sempre =» | a permission request of the session: yes this once, always (store the rule shown, editable), no; see [permission requests](permission-requests.md) |
@@ -148,15 +149,18 @@ the server writes the name and role into the message and its history entry, neve
 agent that several people talk to, the bubbles of the others carry their name on top, live and in the history.
 The agent's replies go to everybody's page.
 
-**Agents.** A tap on the name (dotted when the link opens more than one agent) lists the agents the link opens,
-with their avatar, their state (✨ or 💤, as the header's), and a dot for a reply not seen yet; the same dot shows by the name.
-The one in front is framed. Each row ends with a bell: lit while that agent's replies come to this person's phones as
-notifications, struck through when silenced (kept by the server, per person and agent, `notify.json`); a silenced agent
-still gets its dot. A tap on another agent
+**Agents.** A tap on the name or the avatar lists the agents the link opens, with their avatar, their state (✨ or 💤,
+as the header's), and a dot for a reply not seen yet; the same dot shows by the name. The one in front is framed, with
+its model under its name (the others' state, from the server, has no model). Each row ends with ↺ «azzera», for
+anyone but a viewer, and a bell: ↺ asks for confirmation, then clears that agent's context (below); the bell is lit
+while that agent's replies come to this person's phones as notifications, struck through when silenced (kept by the
+server, per person and agent, `notify.json`); a silenced agent still gets its dot. The name is dotted, and opens the
+list, when there is something to do in it: another agent, or ↺ and the model for anyone but a viewer, on a link of one
+agent too. A tap on another agent
 puts it in front, in place: its history, status bar, panel, models and budget replace the others'. Only the agent
 in front gets what the microphone hears and speaks its replies; a sentence being said at the switch goes to the
 agent it was said to, a reply playing stops. The page opens on the agent that was in front last time (kept by the
-browser), or on the one of a notification it was opened from. A link of one agent gets no list. The server sends
+browser), or on the one of a notification it was opened from. The server sends
 the page what it shows of the others (`peer` events on its stream: busy, newest reply), for the agents of its
 user only.
 
@@ -168,41 +172,47 @@ user only.
 
 - **The bar**: the context of the last reply, in tokens («122k»), whatever the window: what counts is its
   size. Full at 400k, green under 200k, yellow to 300k, red over (`CTX_*` in `app.js`).
-- **The model**: the model of the last reply, on the line under the header's first row, at its right end, under
-  the two buttons.
-- **The state**, at the start of that line, before the status words («pausa», «muto», «risposta»…): a big ✨ while
-  the session works; else a big ⏳ with the count of the background work it waits on (commands run in the background,
-  Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨ with how many work, ⏳ with how
-  many wait on background work of their own. The same glyphs in the agents list; in the panel, the session's on its
-  first line (the session's own state only) and each subagent's on its block, with its count of background jobs. A
-  tap on them, or on the status words after them, opens the panel, as on the bar. Only the glyph moves, inside its own
-  box: its count and what follows stay put. The sparkles twinkle, still with reduced motion; the
-  line keeps their height, so nothing moves when they come and go. The first row keeps only the avatar, the name, the
-  bars and the buttons, so the name has its room on a 375 px phone.
-- **A tap on the bar** opens a panel, in blocks: working (✨, with the spinner's verb and since when) or idle
-  (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
+- **One row**, on a 375 px phone too: the avatar; the name, the microphone's state and the session's, the dot and 🔐;
+  ⚠ and the two bars; the watches over the scheduled tasks. The name gives way first. The row is as tall as the two
+  bars stacked, whatever shows in it, so nothing moves when the glyphs come and go.
+- **The microphone's state**, right of the name, a glyph: ⏸️ «pausa», 🎙️ while the microphone opens, 👂 «ascolto»,
+  🗣️ «sento…», 🔊 «risposta», 🙉 «muto». ❗ on its corner when the last thing that happened went wrong. Its words, and
+  what last happened to the conversation («inviato», «trascrivo…», an error whole), are in its label and on the
+  first line of the panel a tap on it opens, red for an error.
+- **The state**, after it: ✨ while the session works; else ⏳ with the count of the background work it waits on
+  (commands run in the background, Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨
+  with how many work, ⏳ with how many wait on background work of their own. The same glyphs, larger, in the agents
+  list; in the panel, the session's on its block's first line (the session's own state only) and each subagent's on
+  its block, with its count of background jobs. A tap on them opens the panel, as on the bar. Only the glyph moves,
+  inside its own box: its count and what follows stay put. The sparkles twinkle, still with reduced motion.
+- **The model**: the model of the last reply, in the agents list under the name of the agent in front, and in the
+  panel by the context.
+- **A tap on the bar** opens a panel, in blocks: the status, whole (above); working (✨, with the spinner's verb and
+  since when) or idle (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
   (description, then model, start, last tool and when), the running ones and those finished in the last 10
   minutes; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
   hour, against the budget line), the reset under it, then the rest of claude-tgbot's `/bolletta` lines
   (today's share, when the tokens run out at this pace if they do before the reset, Anthropic's status), with
   the age of its sample.
 - **The budget, drawn** (same agents): ⚠ left of the bar when the verdict is at risk (yellow), over or the
-  tokens gone (red); at the end of the status line, today's spend against today's budget (the week against
+  tokens gone (red); under the context bar, 🧾 today's spend against today's budget (the week against
   its line when there is no sample near midnight), in the verdict's colour; both dim when the sample is over
   30 minutes old. A tap on it opens the panel too.
-- **A tap on the model** (dotted underline when the agent has a list) lists the models from `voce-agent
-  models`. `voce-watch` types `/model <name>` into the session's pane only when the session is idle and its
-  input box is on screen and empty. The page then shows Claude Code's answer, or why nothing was typed.
-- **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): left of the model, side by
-  side on one row, small, their icons the size of the bars' 🧠 and 🧾, 👁 how many watches the session has and ⏰ how many
-  tasks it has planned; a tap anywhere in a box at least 44 px a side round them opens the panel. A watch that is not up
+- **A tap on the model** in the agents list (dotted underline when the agent has a list, and not for a viewer) lists
+  the models from `voce-agent models`. `voce-watch` types `/model <name>` into the session's pane only when the
+  session is idle and its input box is on screen and empty. The page then says Claude Code's answer, or why nothing
+  was typed, in the status (above).
+- **The watches and the scheduled tasks** (claude-watchd 0.6, through `voce-watch`): right of the bars, one over
+  the other, 👁 by 🧠 and ⏰ by 🧾, small, their icons the size of the bars', 👁 how many watches the session has and
+  ⏰ how many tasks it has planned; a tap anywhere in a box at least 44 px a side round them opens the panel. A watch that is not up
   turns the first into up/all, yellow while it restarts, red once claude-watchd has given up on it. A tap opens a
   panel with two tabs: «osservati», each watch with its state and since when, the lines it handed on, when the last
   came and its restarts; «pianificati», each task soonest first, 🔁 cron or ⏱ once, when it fires next on the phone's
   clock and how long until then, its label and the start of its prompt on one line; a tap on a task shows those 200
   characters whole, with its cron, zone and id. The full prompt stays on the host. It follows every new state, and
   the clock.
-- **«azzera»** (↺) asks for confirmation, then `voce-watch` sends SIGUSR1 to the user unit
+- **«azzera»** (↺, on each row of the agents list, for anyone but a viewer) asks for confirmation, then that agent's
+  `voce-watch` sends SIGUSR1 to the user unit
   `claude-watchdog@<instance>.service`, which clears the session at the end of its turn. At most one per
   minute.
 
