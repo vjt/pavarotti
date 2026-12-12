@@ -26,5 +26,7 @@ STT_IMAGE=${STT_IMAGE:-voice-whisper-vulkan}
 STT_DOCKER_ARGS=${STT_DOCKER_ARGS:---device /dev/dri}
 STT_MODEL=${STT_MODEL:-large-v3-turbo}
 EOF
+  # STT_GPU_PCI in this machine's environment: the remote's GPU for whisper, when it has two (see bin/stt).
+  [ -z "${STT_GPU_PCI:-}" ] || ssh "$host" "echo 'STT_GPU_PCI=\${STT_GPU_PCI:-$STT_GPU_PCI}' >> '$dir/voice.env'"
 fi
 ssh "$host" "cd '$dir' && DOCKER='$docker' ./setup.sh"

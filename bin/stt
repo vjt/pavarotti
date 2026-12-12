@@ -34,8 +34,16 @@ echo "stt: local" >&2
 dir=$(dirname "$in"); base=$(basename "$in")
 model=ggml-${STT_MODEL:-small}.bin
 # STT_IMAGE / STT_DOCKER_ARGS: a GPU build on a machine that has one, e.g. voice-whisper-vulkan + "--device /dev/dri".
-# shellcheck disable=SC2086 # STT_DOCKER_ARGS is a list of docker flags
-${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" ${STT_DOCKER_ARGS:-} -v "$V/models:/m:ro" -v "$dir:/in:ro" "${STT_IMAGE:-voice-whisper}" bash -c '
+# STT_GPU_PCI (e.g. 0000:03:00.0), on a machine with two GPUs: only that card's render node goes in the container,
+# in place of STT_DOCKER_ARGS, so Vulkan sees that one card (whisper takes Vulkan device 0, and RADV may list the
+# iGPU first). Resolved at every run: the renderD numbers can change across boots.
+dargs=${STT_DOCKER_ARGS:-}
+if [ -n "${STT_GPU_PCI:-}" ]; then
+  if r=$(readlink -e "/dev/dri/by-path/pci-$STT_GPU_PCI-render"); then dargs="--device $r"
+  else echo "stt: no GPU at $STT_GPU_PCI, STT_DOCKER_ARGS as is" >&2; fi
+fi
+# shellcheck disable=SC2086 # dargs is a list of docker flags
+${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" $dargs -v "$V/models:/m:ro" -v "$dir:/in:ro" "${STT_IMAGE:-voice-whisper}" bash -c '
   w() { whisper-cli -m "/m/$1" -f /tmp/a.wav -l "$2" -t "$3" -nt "${@:4}"; }
   ffmpeg -nostdin -loglevel error -y -i "/in/$4" -ar 16000 -ac 1 /tmp/a.wav || exit
   case $2 in

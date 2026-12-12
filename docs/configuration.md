@@ -14,6 +14,7 @@ call, such as `STT_LANG`, which `voce-watch` sets.
 | `STT_THREADS` | `4` | |
 | `STT_IMAGE` | `voice-whisper` | `voice-whisper-vulkan` for the GPU build |
 | `STT_DOCKER_ARGS` | — | extra `docker run` flags, e.g. `--device /dev/dri` for the GPU build |
+| `STT_GPU_PCI` | — | on a machine with two GPUs, the PCI address of the one whisper uses (e.g. `0000:03:00.0`): only its render node goes in the container, in place of `STT_DOCKER_ARGS` |
 | `WHISPER_GPU` | — | `vulkan`: `setup.sh` also builds `voice-whisper-vulkan` |
 | `TTS_VOICE` | `it_IT-paola-medium` | `piper-voices/$TTS_VOICE.onnx`, fetched by `setup.sh` from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) |
 | `TTS_VOICE_REMOTE` | `TTS_VOICE` | the voice when the remote synthesizes (a `-high` one, too slow locally) |
