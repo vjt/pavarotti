@@ -460,9 +460,9 @@
   #plock { font-size: .8rem; cursor: pointer; }
   #plock[hidden] { display: none; }
   #pop .agent .lock { font-style: normal; font-size: .8rem; }
-  #asks { display: flex; flex-direction: column; gap: .4rem; max-height: calc(var(--app-h, 100dvh) * .45); overflow-y: auto;
+  #asks, #dlgs { display: flex; flex-direction: column; gap: .4rem; max-height: calc(var(--app-h, 100dvh) * .45); overflow-y: auto;
           overscroll-behavior: contain; }
-  #asks[hidden] { display: none; }
+  #asks[hidden], #dlgs[hidden] { display: none; }
   .ask { border: 1px solid #d9a400; border-radius: .7rem; background: var(--it); padding: .45rem .6rem; font-size: .9rem; }
   .ask p { margin: .15rem 0; overflow-wrap: anywhere; }
   .ask .ah span { color: var(--dim); font-size: .8rem; }
@@ -489,6 +489,23 @@
   .ask .as { font-size: .8rem; color: var(--dim); }
   .ask .as.err { color: var(--bad); }
   .ask .as:empty { display: none; }
+  /* a dialog of the session's terminal (an admin's page): its lines as on screen, a button per option, one under the
+     other (a label can be long) */
+  .dlg .ab { flex-direction: column; }
+  .dlg .ab button { text-align: left; padding: .35rem .7rem; }
+  /* stopped with Esc: the banner over the buttons, «Ripristina» on an admin's page */
+  #halt { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; border: 1px solid var(--bad); border-radius: .7rem;
+          background: var(--it); padding: .45rem .6rem; font-size: .9rem; }
+  #halt[hidden] { display: none; }
+  #halttext { flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere; }
+  #unstop { min-height: 2.6rem; padding: .2rem .9rem; font: inherit; font-size: .95rem; border: 1px solid var(--bad); border-radius: .55rem;
+            background: var(--bad); color: #fff; touch-action: manipulation; }
+  #unstop[hidden] { display: none; }
+  #unstop:disabled { opacity: .45; }
+  #haltnote { flex: 1 0 100%; margin: 0; font-size: .8rem; color: var(--dim); }
+  #haltnote.err { color: var(--bad); }
+  #haltnote:empty { display: none; }
+  #pop .agent .halted { font-style: normal; font-size: .8rem; }
 </style>
 </head>
 <body>
@@ -504,8 +521,12 @@
 <!-- the messages, then the bar: the log's last part, carried by its scroll (app.js, room); not read out as they are -->
 <main id="log" aria-live="polite"><footer aria-live="off">
   <div id="level"><div id="meter"></div></div>
+  <!-- the session stopped with Esc: its lines held, «Ripristina» for an admin (app.js, «stopped with Esc») -->
+  <div id="halt" hidden><p id="halttext"></p><button id="unstop" type="button" hidden>Ripristina</button><p id="haltnote"></p></div>
   <!-- the session's permission requests, an admin's page only (app.js, «permission requests») -->
   <div id="asks" hidden></div>
+  <!-- the dialogs open in the session's terminal, an admin's page only (app.js, «dialogs») -->
+  <div id="dlgs" hidden></div>
   <button id="down" type="button" hidden aria-label="alla fine"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"
       stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
   <div id="player" hidden><button id="pplay" type="button" aria-label="riproduci"><svg viewBox="0 0 24 24" aria-hidden="true"

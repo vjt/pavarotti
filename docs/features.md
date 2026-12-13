@@ -21,6 +21,10 @@
 - **Permission requests**, for admins: what a session asks through claude-tgbot's hooks, as a card on the page (the
   command, path or address; the rule «always» would store, editable and checked) with yes / always / no, a second
   answerer beside Telegram, pushed when no page is open, and how each ended. [More](permission-requests.md).
+- **An Esc is not the end of the conversation**: a session stopped with Esc holds what is said to it, and the page says
+  so (a banner, the messages «in attesa», a push), until someone types in its terminal or an admin taps «Ripristina»,
+  which has claude-watchdog type a line there. **The terminal's own dialogs** (folder trust, MCP servers, …), from
+  claude-watchdog, as cards for admins, answered with a tap.
 - **Web Push** of a reply to the phones of each person who has no page open, on any agent, and a bell per agent
   to silence its notifications; the count of unread replies as the app icon's badge.
 - **Noise suppression** (RNNoise, in the page) before the detector, wherever the browser can run it.

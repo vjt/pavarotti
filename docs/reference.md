@@ -97,6 +97,14 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
   `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)) and `perm` (an admin's
   page answers a permission request: `bin/voce-perm answer`, see [permission requests](permission-requests.md)). Of
   these, only a failed clear prints a line.
+- A `<time>-<req>-unstop.request` or `<time>-<req>-dialog.request` file is an admin's page asking claude-watchdog, the
+  one thing that types into the session's pane: «Ripristina» after an Esc, or an option of a dialog open in the terminal.
+  The watcher runs `claude-watchdog request --instance <the agent's watchdog> '{"kind":"unstop","by":"<name>"}'` (or
+  `{"kind":"answer","dialog":"<id>","choice":<n>,"by":"<name>"}`) in the background, and posts its answer, `{ok, why}`,
+  to the page (`voce-say --request-done`), never to stdout. Not from an admin, or older than 2 minutes: refused, the
+  watchdog never asked. `VOCE_WATCHDOG` names another command. Not `.json` either, for the same reason as `.replay`.
+- Each stdout line's message id (`-` for a line of no message) goes to `<data>/<agent>/handed.ids`, the last 1000 kept:
+  after an Esc, claude-watchd holds a watch's newest lines, so the messages held are the last `held[$WATCHD]` of them.
 - A `<time>-<id>.replay` file is a page's «ascolta» on reply `<id>`, never spoken: `voce-say --voice <id>` makes its
   voice in the background, one at a time, and posts it for that page, `stt.log` says how. Not a `.json`, which a watcher from before
   would hand to the session as a message: that one skips it, and the page hears that no watcher took it.
@@ -135,6 +143,11 @@ The session's state is collected from these places:
   and when the last came; each scheduled task, soonest first, with its id, label, at or cron, zone, next time and the
   first line of its prompt cut at 200 characters. That part of the state stays under 8 KB: the tasks that come last
   are left out (`more` counts them). Nothing of what the watches print is in the file.
+- **Stopped with Esc**: from the same file. After an Esc the engine refuses every prompt that is not a person's until
+  someone types in the terminal, and claude-watchd holds the watches' lines: its `problems.submit` reads `refused: the
+  session was stopped …` and its `held` counts the lines by watch. While so, the state has `stopped {held, since,
+  ids}`: the lines held by watch, since when (the file's time when the watcher first read it so), and the messages of
+  this page among them (`handed.ids`). The page shows the banner and those messages as «in attesa».
 
 The state is posted when it changes, and once a minute anyway. Nothing else of the transcript leaves the
 host. Without a transcript directory there is no status. The pane is found only through `WATCHD_DIR`, and
@@ -158,6 +171,10 @@ voce-say --voice <id>                          (the watcher) «ascolta» on a re
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
 voce-say --settings < json, --settings-done < json   (the watcher) the session's settings file, how a save went
 voce-say --perms < json, --perm-answer < json        (the watcher) the permission requests, how an answer went
+voce-say --dialog < json                       a dialog open in the session's terminal, claude-watchdog's `dialog` event
+                                               ({id, title, lines, options: [{n, label}]}): an admin's card and a push
+voce-say --dialog-gone <id>                    claude-watchdog's `dialog-gone`: that card goes
+voce-say --request-done < json                 (the watcher) {req, ok, why?}: claude-watchdog's answer to a page's request
 ```
 
 No `sent` line means the reply did not go out, and the exit status is non-zero. A failed voice leaves the
@@ -207,12 +224,15 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
   - `api/settings` (the session's `.claude/settings.local.json`, read and saved), `api/rules` (Claude Code's verdict on
-    rules, from claude-tgbot's `ccrules.py`, mounted read-only: 503 without it) and `api/perms`, `api/perm` (its
-    permission requests) want, on top of that, the user's role to be `admin`: 403 for anyone else. Their events
-    (`settings`, `settings-done`, `perms`, `perm-done`, `perm-answer`) go only to admins' event streams, a request's
-    push only to admins' devices, the requests' count in `peer` and `agents` only to admins' pages.
+    rules, from claude-tgbot's `ccrules.py`, mounted read-only: 503 without it), `api/perms`, `api/perm` (its
+    permission requests), `api/unstop` («Ripristina») and `api/dialog-answer` (a dialog's option) want, on top of that,
+    the user's role to be `admin`: 403 for anyone else. Their events (`settings`, `settings-done`, `perms`, `perm-done`,
+    `perm-answer`, `dialogs`, `request-done`) go only to admins' event streams, a request's or a dialog's push only to
+    admins' devices, their counts in `peer` and `agents` only to admins' pages. The stop (the state's `stopped`) is
+    everyone's: its push goes to the agent's people as a reply does.
   - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/state`,
-    `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`, `api/replay-failed`) needs
+    `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`, `api/replay-failed`,
+    `api/dialog`, `api/dialog-gone`, `api/request-done`) needs
     `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
     from an address in `VOCE_REPLY_FROM`.
   - Logs never carry the query string, so the token never reaches them.
@@ -246,5 +266,7 @@ icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-ag
   settings/        the versions of the session's settings.local.json replaced by saves from the page (the newest 20)
   settings.log     one line per such save: who, when, counts of rules added and removed, key names
   perms.log        one line per permission request answered from the page: who, when, the tool, the choice, the rules
+  dialogs.json     the dialogs open in the session's terminal, as claude-watchdog reported them, until they go
+  handed.ids       voce-watch's: each line it handed the session, its message's id or -, the last 1000
   avatar.jpg, icon-*.png   the Home-screen icon
 ```

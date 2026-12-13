@@ -180,7 +180,9 @@ function conv(text, bad = false) { st.conv = text; st.bad = bad; render(); }
 
 function stamp(m) {
   const t = new Date(m.e.time).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
-  const state = m.e.who === "user" && m.state ? ` · ${m.state === "risposta" ? "risposto" : m.state}`
+  // handed to the session but held by claude-watchd while it is stopped with Esc (halt, below): waiting, not received
+  const s = m.state !== "risposta" && halt.ids.has(m.e.id) ? "in attesa" : m.state;
+  const state = m.e.who === "user" && s ? ` · ${s === "risposta" ? "risposto" : s}`
     : m.cut ? " · interrotta" : "";
   m.el.querySelector("small").textContent = t + state;
 }
@@ -223,12 +225,12 @@ $("down").onclick = () => {
 // end of the messages, one movement, the browser's own, through the finger and the momentum alike; and the browser
 // holds what stays of it at the screen's bottom (position: sticky). What stays: its top down to the player (the level
 // line alone without a player); all of it while it must stay: the box focused or the keyboard up, a reply or files
-// waiting, the microphone on air (its sign must be seen), permission requests shown. Each of those calls room() when it
+// waiting, the microphone on air (its sign must be seen), permission requests, dialogs or the stop shown. Each of those calls room() when it
 // changes, and so does any change of the bar's size: room() sets --carry, what the scroll may take away. The log never
 // changes size for the bar, so nothing on screen moves.
 const footer = document.querySelector("footer");
 const stays = () => document.activeElement === $("text") || kbdPx > 0 || replying !== null || attached.length > 0 || st.on
-  || !$("asks").hidden;
+  || !$("asks").hidden || !$("halt").hidden || !$("dlgs").hidden;
 const dec = (x) => (Math.round(x * 10) / 10).toString();
 let pinned = null;
 function room(why) {
@@ -1013,6 +1015,9 @@ function connect() {
   es.addEventListener("perms", (ev) => showAsks(JSON.parse(ev.data).pending));
   es.addEventListener("perm-done", (ev) => { const d = JSON.parse(ev.data); askEnded(d.id, d); });
   es.addEventListener("perm-answer", (ev) => askAnswered(JSON.parse(ev.data)));
+  // an admin's page only: the dialogs open in the session's terminal, how a request from here to claude-watchdog went
+  es.addEventListener("dialogs", (ev) => showDialogs(JSON.parse(ev.data).dialogs));
+  es.addEventListener("request-done", (ev) => requestDone(JSON.parse(ev.data)));
   es.addEventListener("voice", (ev) => {
     const v = JSON.parse(ev.data);
     const m = msgs.get(v.id);
@@ -1534,6 +1539,7 @@ function showState(s) {
   glyphs($("busy"), counts(s));
   showBudget(s.budget);
   showWatchd(s.watchd);
+  showHalt(s.stopped);
   // the agents' list shows the state of the one in front: its glyphs, its model
   if (pop === "state" || pop === "agents" || (pop === "watchd" && s.watchd)) openPop(pop);
 }
@@ -1951,9 +1957,11 @@ const listed = () => agents.length > 0 && (others().length > 0 || mayAct());
 function renderAgents() {
   $("title").classList.toggle("pick", listed());
   $("unread").hidden = !others().some(isUnread);
-  $("plock").hidden = !others().some((a) => a.perms > 0);  // another agent waits on a permission (an admin's page)
+  $("plock").hidden = !others().some((a) => waits(a) > 0);  // another agent waits on a permission or a dialog (an admin's page)
   if (pop === "agents") openPop("agents");
 }
+// what an agent waits on an admin for: its permission requests and the dialogs open in its terminal
+const waits = (a) => (a.perms || 0) + (a.dialogs || 0);
 function peer(p) {
   const a = agents.find((x) => x.id === p.id);
   if (a) { Object.assign(a, p); renderAgents(); }
@@ -1985,7 +1993,10 @@ function agentChoice() {
     b.append(name, glyphs(document.createElement("span"), here && sess ? counts(sess)
       : { busy: a.busy, bg: a.bg || 0, subs: a.subs || 0, wait: a.wait || 0 }));
     if (isUnread(a)) b.append(Object.assign(document.createElement("i"), { className: "dot", title: "risposta nuova" }));
-    if (a.perms > 0) b.append(Object.assign(document.createElement("i"), { className: "lock", textContent: `🔐${a.perms}`, title: "richieste di permesso" }));
+    if (here ? sess && sess.stopped : a.stopped) b.append(Object.assign(document.createElement("i"), { className: "halted", textContent: "⏸\uFE0F",
+      title: "fermata con Esc" }));
+    if (waits(a) > 0) b.append(Object.assign(document.createElement("i"), { className: "lock", textContent: `🔐${waits(a)}`,
+      title: "richieste di permesso e finestre di dialogo" }));
     const bell = Object.assign(document.createElement("button"), { type: "button", className: "bell", title: `notifiche: ${off ? "no" : "sì"}` });
     bell.innerHTML = BELL;  // a constant of this file
     bell.setAttribute("aria-label", `notifiche di ${a.title} silenziate`);
@@ -2065,6 +2076,7 @@ function switchTo(id) {
   closePop();
   closeSettings();
   clearAsks();
+  clearDialogs();
   const a = agents.find((x) => x.id === id);
   if (!a || id === cur.id) return;
   trace(`switch to=${id}`);
@@ -2083,6 +2095,7 @@ function switchTo(id) {
   atEnd = true;
   showDown();
   sess = null;
+  showHalt(null);
   $("session").hidden = $("busy").hidden = $("wd").hidden = true;
   if (pop === "watchd") closePop();
   if (viewer.open) viewer.close();
@@ -2746,6 +2759,7 @@ function showAsks(list) {
   box.replaceChildren(...[...asks.cards.values()].map((c) => c.el));
   box.hidden = !asks.cards.size;
   room("asks");
+  showDlgs();
   trace(`perms n=${list.length}`);
 }
 function askCard(p) {
@@ -2904,6 +2918,163 @@ function clearAsks() {
   $("asks").replaceChildren();
   $("asks").hidden = true;
   room("asks");
+  showDlgs();
+}
+
+// ---- stopped with Esc: an Esc in the session's terminal is a choice, and after it the engine refuses every prompt that is
+// not a person's, so claude-watchd holds the lines of the watches (these messages among them) until someone types there.
+// The watcher reads it in claude-watchd's state file (the state's `stopped` {held, since, ids}). A banner over the buttons,
+// for everyone: «Sessione fermata con Esc · N messaggi in attesa», by watch; on an admin's page with «Ripristina», which asks
+// claude-watchdog (through the watcher) to type a line into the pane under its guards: a person's input, which ends the
+// Stop; the lines go in at the end of that turn. Nothing restores it but that tap. The messages of this page among the lines
+// held (`ids`) say «in attesa» in place of «ricevuto» until they go in.
+const halt = { on: null, ids: new Set(), req: null };  // the state's stopped; its messages held; the request asked from here
+function showHalt(s) {
+  const ids = new Set((s && s.ids) || []), box = $("halt");
+  const moved = ids.size !== halt.ids.size || [...ids].some((i) => !halt.ids.has(i));
+  halt.on = s || null;
+  halt.ids = ids;
+  if (moved) for (const m of msgs.values()) stamp(m);
+  if (!s) {
+    if (box.hidden) return;
+    box.hidden = true;
+    halt.req = null;
+    haltNote("");
+    room("halt");
+    return trace("stop off");
+  }
+  const held = Object.entries(s.held || {}).filter(([, n]) => n > 0), n = held.reduce((x, [, k]) => x + k, 0);
+  $("halttext").textContent = `Sessione fermata con Esc · ${plural(n, "messaggio", "messaggi")} in attesa`
+    + (held.length ? ` (${held.map(([w, k]) => `${k} ${w}`).join(", ")})` : "");
+  $("halttext").title = `dalle ${hhmm(s.since)}`;
+  $("unstop").hidden = !isAdmin();
+  $("unstop").disabled = Boolean(halt.req);
+  if (!box.hidden) return;
+  box.hidden = false;
+  room("halt");
+  trace(`stop held=${n} mine=${ids.size}`);
+}
+function haltNote(text, bad = false) {
+  $("haltnote").textContent = text;
+  $("haltnote").className = bad ? "err" : "";
+}
+async function askRestore() {
+  if (!isAdmin() || halt.req || !halt.on) return;
+  const a = cur.id;
+  halt.req = "…";
+  $("unstop").disabled = true;
+  haltNote("ripristino…");
+  const r = await fetch(at("api/unstop"), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    .catch(() => null);
+  if (a !== cur.id) return;
+  const j = r ? await r.json().catch(() => ({})) : {};
+  trace(`unstop ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) { halt.req = j.req; return; }
+  halt.req = null;
+  $("unstop").disabled = false;
+  if (r && r.status === 401) return unauthorized();
+  haltNote(r && r.status === 409 ? "non è più fermata" : `non chiesto: ${r ? (j.error || `HTTP ${r.status}`) : "rete"}`, !(r && r.status === 409));
+}
+$("unstop").onclick = askRestore;
+// claude-watchdog's answer to a request from this page (the watcher's api/request-done): «Ripristina» or a dialog's option
+function requestDone(r) {
+  if (r.kind === "dialog") return dialogDone(r);
+  if (!r.req || r.req !== halt.req) return;  // another page's
+  halt.req = null;
+  $("unstop").disabled = false;
+  trace(`unstop done ok=${r.ok ? 1 : 0}`);
+  haltNote(r.ok ? "ripristinata: i messaggi entrano a fine turno" : `non ripristinata: ${r.why || "?"}`, !r.ok);
+}
+
+// ---- dialogs open in the session's terminal (claude-watchdog's `dialog` events, through voce-say): an admin's page only. Each
+// is a card over the buttons, its lines as the screen has them and a button per option; a tap asks claude-watchdog (through
+// the watcher) to press that option's key, which it does only while the same dialog is on screen. Hidden while a permission
+// request waits: that one is the hook's own dialog, and its card, above, answers it with more. A dialog that went (answered
+// here or in the pane) says how for a moment, then goes.
+const dlgs = { list: [], cards: new Map() };  // on screen, as the server has them; id → card
+function showDialogs(list) {
+  if (!isAdmin()) return;
+  dlgs.list = list;
+  const now = new Set(list.map((d) => d.id));
+  for (const c of dlgs.cards.values()) if (!now.has(c.d.id) && !c.gone) dialogGone(c);
+  for (const d of list) if (!dlgs.cards.has(d.id)) dlgs.cards.set(d.id, dialogCard(d));
+  $("dlgs").replaceChildren(...[...dlgs.cards.values()].map((c) => c.el));
+  showDlgs();
+  trace(`dialogs n=${list.length}`);
+}
+function showDlgs() {
+  const box = $("dlgs"), hide = !dlgs.cards.size || asks.list.length > 0;
+  if (box.hidden === hide) return;
+  box.hidden = hide;
+  room("dialogs");
+}
+function dialogCard(d) {
+  const el = document.createElement("div"), c = { d, el, gone: false, req: null, t: 0 };
+  el.className = "ask dlg";
+  el.dataset.id = d.id;
+  const head = Object.assign(document.createElement("p"), { className: "ah" });
+  head.append(Object.assign(document.createElement("b"), { textContent: `❓ ${d.title || "finestra di dialogo"}` }),
+              Object.assign(document.createElement("span"), { textContent: " · nel terminale" }));
+  el.append(head);
+  if (d.lines.length) el.append(Object.assign(document.createElement("pre"), { className: "aw", textContent: d.lines.join("\n") }));
+  const row = Object.assign(document.createElement("div"), { className: "ab" });
+  c.btns = d.options.map((o) => {
+    const b = pbtn(`${o.n}. ${o.label}`, () => dialogAnswer(c, o.n));
+    b.dataset.n = o.n;
+    row.append(b);
+    return b;
+  });
+  c.status = Object.assign(document.createElement("p"), { className: "as" });
+  el.append(row, c.status);
+  return c;
+}
+function dialogStatus(c, text, bad = false) {
+  c.status.textContent = text;
+  c.status.className = `as${bad ? " err" : ""}`;
+  for (const b of c.btns) b.disabled = c.gone || Boolean(c.req);
+}
+async function dialogAnswer(c, n) {
+  if (c.gone || c.req) return;
+  const a = cur.id;
+  c.req = "…";
+  dialogStatus(c, "invio…");
+  const r = await fetch(at("api/dialog-answer"), { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: c.d.id, choice: n }) }).catch(() => null);
+  if (a !== cur.id) return;
+  const j = r ? await r.json().catch(() => ({})) : {};
+  trace(`dialog answer ${n} ${r ? r.status : "fail"}`);
+  if (r && r.status === 202) { c.req = j.req; return dialogStatus(c, `inviato: ${n}, lo preme il watchdog`); }
+  c.req = null;
+  if (r && r.status === 409) return dialogGone(c, "non più a schermo");
+  if (r && r.status === 401) unauthorized();
+  dialogStatus(c, `non inviato: ${r ? (j.error || `HTTP ${r.status}`) : "rete"}`, true);
+}
+function dialogDone(r) {
+  const c = [...dlgs.cards.values()].find((x) => x.req === r.req);
+  if (!c) return;  // another page's
+  c.req = null;
+  trace(`dialog done ok=${r.ok ? 1 : 0}`);
+  if (r.ok) return dialogGone(c, "risposto");
+  if (r.why === "stale") return dialogGone(c, "non più a schermo");
+  dialogStatus(c, `non risposto: ${r.why || "?"}`, true);
+}
+// gone from the screen (the watchdog's answer to this page, or the server's list without it): how, for a moment
+function dialogGone(c, text = "chiusa") {
+  const first = !c.gone;
+  c.gone = true;
+  dialogStatus(c, text);
+  if (!first) return;
+  c.t = setTimeout(() => {
+    dlgs.cards.delete(c.d.id);
+    c.el.remove();
+    showDlgs();
+  }, ASK_GONE_MS);
+}
+function clearDialogs() {
+  for (const c of dlgs.cards.values()) clearTimeout(c.t);
+  dlgs.list = []; dlgs.cards.clear();
+  $("dlgs").replaceChildren();
+  showDlgs();
 }
 
 // ---- pictures: a tap on one opens it full screen (#viewer, a <dialog>), with the browser's own pinch zoom: the page's

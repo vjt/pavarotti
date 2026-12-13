@@ -6,8 +6,9 @@ self.addEventListener("activate", (ev) => ev.waitUntil(self.clients.claim()));
 
 // A reply that came while no page had its agent in front: {title, body, agent} from the server. Every push shows a
 // notification, even a malformed one: iOS takes the subscription away from a page whose pushes show nothing. A push
-// with a tag (a permission request, perm-<id>: an admin's) replaces the notification with that tag, quietly (how the
-// request ended), and is no reply: the badge stays.
+// with a tag (a permission request, perm-<id>, or a dialog of the terminal, dialog-<id>: an admin's; the session stopped
+// with Esc, stop-<agent>) replaces the notification with that tag, quietly (how it ended), and is no reply: the badge
+// stays.
 self.addEventListener("push", (ev) => {
   let m = {};
   try { m = ev.data.json() || {}; } catch { /* the default text */ }

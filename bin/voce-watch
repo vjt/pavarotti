@@ -50,6 +50,18 @@
 #                                    does (via pavarotti), only for a request still pending; the outcome goes to the page
 #                                    (voce-say --perm-answer), never to stdout. Not from an admin, or older than 2 min:
 #                                    refused.
+# <time>-<req>-unstop.request: {unstop: true, req, from, role, time}   an admin's page taps «Ripristina» on the session
+#                                    stopped with Esc: `claude-watchdog request --instance <inst> '{"kind":"unstop","by":
+#                                    "<from>"}'`, <inst> the agent's `watchdog` (as clear), in the background. The daemon types
+#                                    a line into the pane under its guards, or says why not (a draft, a dialog, a turn running);
+#                                    its answer {ok, why} goes to the page (voce-say --request-done), never to stdout. Not from
+#                                    an admin, or older than 2 min: refused, the watchdog never asked. Nothing else restores it.
+# <time>-<req>-dialog.request: {dialog: {id, choice}, req, from, role, time}   an admin's page picks option <choice> of a
+#                                    dialog open in the session's terminal (claude-watchdog's `dialog` event, voce-say
+#                                    --dialog): `claude-watchdog request --instance <inst> '{"kind":"answer","dialog":"<id>",
+#                                    "choice":<choice>,"by":"<from>"}'` (the daemon checks the dialog on screen is still <id>),
+#                                    as above. Neither is a .json: a watcher from before them would have handed them to the
+#                                    session as a MSG, and skips them. VOCE_WATCHDOG: the command (default claude-watchdog).
 # <time>-<id>.replay: {replay: "<id>", time}   a page's «ascolta» on reply <id>, never spoken (speech off): `voce-say
 #                                    --voice <id>` synthesizes it (bin/tts, the voices the reply was sent with) and posts
 #                                    it for the pages waiting, in the background (never holds up a message); the outcome
@@ -71,6 +83,10 @@
 #   over the transcript's, since when and the spinner's text (work);
 # - its subagents (sub_entry below), and the models it may be switched to;
 # - its watches and scheduled tasks (watchd_state below), from claude-watchd's state file, when it runs this as a watch;
+# - stopped {held, since, ids} while claude-watchd's prompts are refused because the session was stopped with Esc (its state
+#   file's problems.submit starts with STOPPED below, stop_state): the lines it holds, by watch (its `held`); since when
+#   (epoch s: the state file's time when this watcher first read it so); ids, the messages of this page among the lines
+#   held, the last held[$WATCHD] lines this watcher handed on (handed.ids, below). Gone as soon as the refusal is;
 # - the subscription's budget, when the agent has `budget` in agents.json (voce-agent budget) and VOCE_BUDGET
 #   (the environment, else VOCE_ENV's file) is a command printing {at, level, lines, week?, today?, chart?}: claude-tgbot's
 #   `python3 <claude-tgbot>/usage.py <its consumer dir>`, run every BUDGET_EVERY s. It reads that bridge's own
@@ -79,7 +95,9 @@
 # STT_LANG defaults to it,en here (bin/stt alone defaults to it): whisper forced to one language translates
 # speech in another into it. STT time, audio length and where it ran (remote/local) go to <agent>/stt.log: never the words.
 # stdout is the session's: only MSG, IMG, FILE and VOCE-WATCH-ERROR lines; split at spaces up to the first ",
-# whose JSON string runs to the end of the line. The page shows «ricevuto» when the .json
+# whose JSON string runs to the end of the line. Each one's message id (- for none) goes to <agent>/handed.ids (tell; the
+# last 1000 kept at start): claude-watchd hands a watch's lines on in order and all at once, so those it holds are the
+# last held[$WATCHD] of them. The page shows «ricevuto» when the .json
 # is gone. Files already there at start go first, oldest first (names sort by time). A file that does not
 # parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
 #
@@ -101,6 +119,10 @@ if [[ -n ${VOCE_TRANSCRIPTS:-} ]]; then PROJ=$VOCE_TRANSCRIPTS
 elif [[ -n ${WATCHD_DIR:-} ]]; then PROJ="$HOME/.claude/projects/$(sed 's/[^A-Za-z0-9]/-/g' <<<"$WATCHD_DIR")"
 else PROJ=; fi
 WSTATE=${WATCHD_STATE:-}  # claude-watchd's state file of this session: its watches and its schedule
+HANDED="$DATA/handed.ids"
+# claude-watchd's refusal of a prompt after an Esc (its problems.submit, the engine's words after `refused: `)
+STOPPED='refused: the session was stopped'
+WATCHDOG=${VOCE_WATCHDOG:-claude-watchdog}
 LAST_CLEAR=0
 SETTINGS_EVERY=1
 LAST_MODEL=0
@@ -134,8 +156,21 @@ if [[ ! -d $INBOX ]]; then
   echo "VOCE-WATCH-ERROR no inbox dir $INBOX"
   exit 1
 fi
+# handed.ids, its last 1000 lines (the server takes 50 ids of messages held)
+if [[ -f $HANDED ]] && (( $(wc -l < "$HANDED") > 1000 )); then
+  tail -n 1000 "$HANDED" > "$HANDED.new" && mv -f -- "$HANDED.new" "$HANDED"
+fi
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+# A line for the session (stdout: every line goes through here), and its message's id in handed.ids, - for a line that is
+# no message's (VOCE-WATCH-ERROR).
+tell() {
+  local kind id rest
+  printf '%s\n' "$1"
+  read -r kind id rest <<<"$1"
+  [[ $kind =~ ^(MSG|IMG|FILE)$ && $id =~ ^[0-9a-f]{8}$ ]] || id=-
+  printf '%s\n' "$id" >> "$HANDED"
+}
 # Background work a transcript (the session's or a subagent's) started and has not seen end: how many. Measured on
 # Claude Code's transcripts: a start is a tool result that begins with the harness's own words (the same words quoted
 # elsewhere do not count); an end is that task's <task-notification>, whatever its status (completed, failed, killed,
@@ -237,13 +272,13 @@ bad() {
   local f=$1 name=${1##*/}
   mv -f -- "$f" "$INBOX/.bad-$name"
   [[ -f ${f%.json}.wav ]] && mv -f -- "${f%.json}.wav" "$INBOX/.bad-${name%.json}.wav"
-  echo "VOCE-WATCH-ERROR $2 $name, kept as .bad-$name"
+  tell "VOCE-WATCH-ERROR $2 $name, kept as .bad-$name"
 }
 
 text_msg() {
   local f=$1 line
   if line=$(jq -er "$WHO"' "MSG \(.id | tostring)\(who) \(.text | tojson)"' "$f" 2>/dev/null); then
-    printf '%s\n' "$line"
+    tell "$line"
     rm -f -- "$f"
   else
     bad "$f" "unreadable message"
@@ -251,7 +286,7 @@ text_msg() {
 }
 
 audio_msg() {
-  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms
+  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms line
   id=$(jq -er '.id | tostring' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
   [[ -f $wav ]] || { bad "$f" "audio message without its .wav"; return; }
   audio_ms=$(( ($(stat -c %s "$wav") - 44) / 32 ))   # 16 kHz, 16-bit, mono
@@ -279,15 +314,15 @@ audio_msg() {
        elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
     | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
   [[ $noise == true* ]] && text=
-  [[ -n $text ]] && jq -r --arg t "$text" "$WHO"' "MSG \(.id | tostring)\(who) \($t | tojson)"' "$f"
-  heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || echo "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
+  [[ -n $text ]] && line=$(jq -er --arg t "$text" "$WHO"' "MSG \(.id | tostring)\(who) \($t | tojson)"' "$f") && tell "$line"
+  heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || tell "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
   rm -f -- "$f" "$wav"
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
 }
 
 # An image (IMG, in images/) or any other file (FILE, in files/): the line names where it stays, only the .json goes.
 kept_msg() {
-  local f=$1 kind=$2 tag name p
+  local f=$1 kind=$2 tag name p line
   [[ $kind == image ]] && tag=IMG || tag=FILE
   name=$(jq -er --arg k "$kind" '.[$k]' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
   p="$DATA/${kind}s/$name"
@@ -296,7 +331,8 @@ kept_msg() {
     return
   fi
   if [[ $p == *.heic ]] && magick "$p" -quality 90 "${p%.heic}.jpg" 2>/dev/null; then p=${p%.heic}.jpg; fi
-  if jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null; then
+  if line=$(jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null); then
+    tell "$line"
     rm -f -- "$f"
   else
     bad "$f" "unreadable message"
@@ -335,7 +371,7 @@ clear_session() {
     log "clear: SIGUSR1 to claude-watchdog@$inst"
   else
     log "clear: FAILED for claude-watchdog@$inst"
-    echo "VOCE-WATCH-ERROR the page asked to clear the context, and SIGUSR1 to claude-watchdog@$inst failed"
+    tell "VOCE-WATCH-ERROR the page asked to clear the context, and SIGUSR1 to claude-watchdog@$inst failed"
   fi
 }
 
@@ -429,6 +465,17 @@ watchd_state() {
      more: 0} | fit' "$WSTATE" 2>/dev/null
 }
 
+# The session stopped with Esc, from the same file: {held, mine} while its problems.submit starts with STOPPED (claude-watchd
+# then holds its lines until a person's input clears the Stop): held, the lines it holds by watch (names cut at 64, 32
+# watches at most, as the server takes them); mine, this watch's ($WATCHD). Nothing while it is not stopped.
+stop_state() {
+  jq -c --arg w "${WATCHD:-}" --arg p "$STOPPED" 'select(.problems.submit | strings | startswith($p))
+    | (.held | objects // {}) as $h
+    | {held: ($h | to_entries | map(select(.value | type == "number" and . >= 0) | {key: .key[:64], value: (.value | floor)})
+              | .[:32] | from_entries),
+       mine: ($h[$w] | numbers // 0 | floor)}' "$WSTATE" 2>/dev/null
+}
+
 # The budget as VOCE_BUDGET prints it, checked; nothing when the agent has it off or there is no command.
 budget() {
   [[ -n $BUDGET ]] && jq -e --arg a "$AGENT" 'any(.agents[]?; .id == $a and .budget == true)' "$AGENTS" >/dev/null 2>&1 || return
@@ -444,6 +491,7 @@ budget() {
 state_loop() {
   local f key last="" st="" ac="" list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
   local wk="" wd="" wkey  # claude-watchd's state file: read again only when a new one was renamed into place
+  local sp="" so="" since=0 mine ids  # stopped with Esc: as the file says, as posted, since when this watcher saw it
   local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
@@ -473,18 +521,28 @@ state_loop() {
     fi
     if [[ -n $WSTATE ]]; then
       wkey=$(stat -c '%i %.9Y %s' "$WSTATE" 2>/dev/null)
-      [[ $wkey != "$wk" ]] && { wk=$wkey; wd=$(watchd_state); }
+      [[ $wkey != "$wk" ]] && { wk=$wkey; wd=$(watchd_state); sp=$(stop_state); }
+    fi
+    # stopped: since the first state file this watcher read so (its time), and this page's messages among the lines held,
+    # the last held[$WATCHD] it handed on (handed.ids; a VOCE-WATCH-ERROR line is held as well, and names none)
+    if [[ -n $sp ]]; then
+      (( since )) || since=$(stat -c %Y "$WSTATE" 2>/dev/null) || since=$EPOCHSECONDS
+      mine=$(jq -r '.mine' <<<"$sp")
+      ids=$( (( mine > 0 )) && tail -n "$mine" "$HANDED" 2>/dev/null | grep -xE '[0-9a-f]{8}' | tail -n 50)
+      so=$(jq -c --argjson since "$since" --arg ids "$ids" '{held, since: $since, ids: ($ids | split("\n") | map(select(. != "")))}' <<<"$sp")
+    else
+      since=0 so=""
     fi
     ps=$(pane_state)
     (( EPOCHSECONDS - bat >= BUDGET_EVERY )) && { bat=$EPOCHSECONDS; bu=$(budget); }
     (( EPOCHSECONDS - at >= 60 )) && posted="" seen=""  # once a minute anyway: a restarted server knows nothing
     # the same inputs make the same state (the spinner's seconds aside): composed only when one changed
-    in="$st $ac $sa ${ps%,\"took\":*} $bu $wd"
+    in="$st $ac $sa ${ps%,\"took\":*} $bu $wd $so"
     [[ $in == "$seen" ]] && { sleep 3; continue; }
     seen=$in
     # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
     # a subagent last wrote change on their own, so the latter counts by 15 s
-    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --arg ac "$ac" \
+    { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --arg ac "$ac" --arg so "$so" \
         --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" "$ACT"'
       ($ps | fromjson? // null) as $p
       | ($st | fromjson) + ($ac | fromjson? // null | if . then act + {busy} else {} end) + ($sa | fromjson? // {})
@@ -494,6 +552,7 @@ state_loop() {
                   | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]{0,55}\\z"))][:8]}
       + ($bu | fromjson? // null | if . then {budget: .} else {} end)
       + ($wd | fromjson? // null | if . then {watchd: .} else {} end)
+      + ($so | fromjson? // null | if . then {stopped: .} else {} end)
       | ., (del(.work.since) | .used = (.used / 1000 | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
            | tojson)' 2>/dev/null)
     if [[ -n $full && $short != "$posted" ]]; then
@@ -578,6 +637,51 @@ perm_msg() {
   jq -c --arg req "$req" '. + {req: $req}' <<<"$r" | "${SAY[@]}" --perm-answer >/dev/null 2>&1 || log "perm: the page was not told"
 }
 
+# An admin's page asks claude-watchdog, the one thing that types into the session's pane (under its guards, its own pane
+# lookup, no race with its clears): «Ripristina» after an Esc (unstop) or a dialog's option (answer). Its `request`, in the
+# background: it waits on the daemon's poll, and never holds up a message. Its answer goes to the page, never to stdout.
+request_msg() {
+  local f=$1 req fresh role by kind body="" r=""
+  req=$(jq -r '.req // ""' "$f" 2>/dev/null)
+  fresh=$(jq -r '(.time | fromdateiso8601) > (now - 120)' "$f" 2>/dev/null)
+  role=$(jq -r '.role // ""' "$f" 2>/dev/null)
+  by=$(jq -r '.from // "?"' "$f" 2>/dev/null)
+  kind=$(jq -r 'if .unstop == true then "unstop" elif (.dialog | type) == "object" then "dialog" else "" end' "$f" 2>/dev/null)
+  if [[ ! $req =~ ^[0-9a-f]{8}$ ]]; then rm -f -- "$f"; log "request: no request id, dropped"; return; fi
+  if [[ $fresh != true ]]; then r='{"ok":false,"why":"the request is older than 2 minutes"}'
+  elif [[ $role != admin ]]; then r='{"ok":false,"why":"admins only"}'
+  elif [[ $kind == unstop ]]; then body=$(jq -nc --arg by "$by" '{kind: "unstop", by: $by}')
+  elif [[ $kind == dialog ]]; then
+    body=$(jq -c --arg by "$by" '.dialog | select((.id | type) == "string" and (.choice | type) == "number")
+                                 | {kind: "answer", dialog: .id, choice: (.choice | floor), by: $by}' "$f" 2>/dev/null)
+  fi
+  rm -f -- "$f"
+  [[ -n $r || -n $body ]] || r='{"ok":false,"why":"not a request"}'
+  if [[ -n $r ]]; then request_done "$req" "${kind:-request}" "$r"; return; fi
+  watchdog_request "$req" "$kind" "$body" </dev/null >/dev/null 2>&1 &
+}
+
+# `claude-watchdog request --instance <the agent's watchdog> <json>`: one JSON line {ok, why}; exit 0 done, 2 refused or busy,
+# 1 an error or no answer. Its answer, as it says it, to the page.
+watchdog_request() {
+  local req=$1 kind=$2 body=$3 inst out rc r=""
+  inst=$(jq -r --arg a "$AGENT" '.agents[]? | select(.id == $a) | .watchdog // empty' "$AGENTS" 2>/dev/null)
+  if [[ ! $inst =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]]; then
+    r='{"ok":false,"why":"no watchdog for this agent (voce-agent watchdog)"}'
+  else
+    out=$("$WATCHDOG" request --instance "$inst" "$body" 2>/dev/null); rc=$?
+    r=$(jq -Rc 'fromjson? | select(type == "object" and (.ok | type) == "boolean") | {ok, why: (.why // "" | tostring)}' <<<"$out" 2>/dev/null | tail -n1)
+    [[ -n $r ]] || r=$(jq -nc --arg rc "$rc" '{ok: false, why: "claude-watchdog request: no answer (exit \($rc))"}')
+  fi
+  request_done "$req" "$kind" "$r"
+}
+
+request_done() {  # <req> <kind> <{ok, why}>: the log and the page
+  log "$2: $1 $(jq -r 'if .ok then "done" else "refused: \(.why)" end' <<<"$3" 2>/dev/null)"
+  jq -c --arg req "$1" '{req: $req, ok} + ((.why | strings | select(. != "") | {why: .[:300]}) // {})' <<<"$3" |
+    "${SAY[@]}" --request-done >/dev/null 2>&1 || log "$2: the page was not told"
+}
+
 model() {
   local f=$1 name fresh
   name=$(jq -r '.model' "$f" 2>/dev/null)
@@ -645,6 +749,7 @@ emit() {
   name=${f##*/}
   [[ $name != .* && -f $f ]] || return 0
   if [[ $name == *.replay ]]; then replay_msg "$f"; return; fi
+  if [[ $name == *.request ]]; then request_msg "$f"; return; fi
   [[ $name == *.json ]] || return 0
   kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
                  elif (.settings | type) == "object" then "settings" elif (.perm | type) == "object" then "perm"
@@ -687,9 +792,9 @@ INW_CHILD=$INW_PID
 while IFS= read -r l <&3; do
   [[ $l == "Watches established." ]] && break
 done
-for f in "$INBOX"/*.json "$INBOX"/*.replay; do emit "$f"; done
+for f in "$INBOX"/*.json "$INBOX"/*.replay "$INBOX"/*.request; do emit "$f"; done
 while IFS= read -r name <&3; do
   emit "$INBOX/$name"
 done
-echo "VOCE-WATCH-ERROR inotifywait ended"
+tell "VOCE-WATCH-ERROR inotifywait ended"
 exit 1

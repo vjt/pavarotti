@@ -57,14 +57,38 @@ Under /a/<id>/:
                                  its user opens, this one included (the page's switcher; notify: this person's
                                  choice, api/notify), and `me` {name, role, speak}
     POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, models?,
-                     budget?, watchd?}   reply side:
+                     budget?, watchd?, stopped?}   reply side:
                                  the session's context fill, model, whether it is working (and since when, at
                                  what), what it does (activity_ok: its last tool call, the background work it
                                  waits on), its running subagents (each with its own, and wait) and just
                                  finished ones, the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
                                  its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
-                                 the pages (event `agent`, and on connect)
+                                 the pages (event `agent`, and on connect). stopped {held, since, ids}: the session was
+                                 stopped with Esc and claude-watchd holds its lines (stopped_ok): the page's banner, and
+                                 its messages `ids` shown as waiting. The first state that has it is pushed to the
+                                 agent's people (tag stop-<agent>), the first without it replaces that notification
+    POST api/unstop  {}          an admin's page: «Ripristina», the session stopped with Esc is to be restored (only while
+                                 the state says stopped: 409 otherwise) → a <time>-<req>-unstop.request file in the inbox
+                                 {unstop: true, req, from, role, time}: the watcher asks claude-watchdog (its `request`
+                                 unstop, which types a line into the pane under its guards) → 202 {req}. The outcome comes
+                                 back by api/request-done. Never done by anything but this tap
+    POST api/dialog  {id, title?, lines, options: [{n, label}]}   reply side (bin/voce-say --dialog, from claude-watchdog's
+                                 `dialog` event): a dialog open in the session's terminal, kept until it goes → the admins'
+                                 pages, event `dialogs` {dialogs} (and on connect), a card with a button per option; a new one
+                                 is pushed to the admins (tag dialog-<id>), unless a permission request is pending (its card
+                                 shows that one). Kept in dialogs.json
+    POST api/dialog-gone  {id}   reply side (voce-say --dialog-gone): it left the screen → the admins' pages; a pushed one's
+                                 notification replaced
+    POST api/dialog-answer  {id, choice}   an admin's page picks option `choice` (an `n` of its options) of a dialog still
+                                 shown (409 otherwise) → a <time>-<req>-dialog.request file in the inbox {dialog: {id,
+                                 choice}, req, from, role, time}: the watcher asks claude-watchdog (its `request` answer,
+                                 which checks the dialog on screen is still that one) → 202 {req}
+    POST api/request-done  {req, ok, why?}   reply side: how a request of the two above went (claude-watchdog's answer) →
+                                 the admins' pages, event `request-done` {req, ok, why, kind, id?}. A dialog answered, or
+                                 found gone (why "stale"), is dropped
+                                 The .request files are not .json: a watcher from before them would hand them to the
+                                 session as a MSG, and skips them
     POST api/clear               page: the session's context is to be cleared → a {clear: true} file in
                                  the inbox, for the watcher; at most one every CLEAR_EVERY seconds. Not
                                  for a viewer (403), nor api/model
@@ -259,7 +283,7 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
 STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "models",
-              "budget", "watchd")
+              "budget", "watchd", "stopped")
 # Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
 # push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
 MAX_STATE = 16384
@@ -289,6 +313,13 @@ PERM_ID = re.compile(r"[0-9a-f]{16}")
 PERM_CHOICES = ("y", "a", "n")
 PERM_KEEP = 50  # requests remembered after they ended (to say how), and outcomes kept for a page
 MAX_PERMS_BODY = 256 * 1024
+# A dialog open in the session's terminal (claude-watchdog's `dialog` event): its id, the hash of its text, goes back to
+# the watchdog in an answer. The dialogs kept, oldest dropped (one that never said it went: a watchdog that died)
+DIALOG_ID = re.compile(r"[A-Za-z0-9_:+=-]{1,128}")
+MAX_DIALOGS = 8
+# claude-watchdog requests asked from the pages (unstop, a dialog's answer): what each one was, until its outcome comes
+REQ_KEEP = 50
+MSG_ID = re.compile(r"[0-9a-f]{8}")  # a message's id (Hub.say)
 
 
 def now():
@@ -488,6 +519,35 @@ def perms_ok(m):
         return False
 
 
+def stopped_ok(s):
+    """The session stopped with Esc, as the watcher reads it in claude-watchd's state file: the lines held, by watch
+    {<watch>: n}; since when (epoch s); ids, this page's messages among them."""
+    return (isinstance(s["held"], dict) and len(s["held"]) <= 32
+            and all(isinstance(k, str) and 0 < len(k) <= 64 and type(v) is int and v >= 0 for k, v in s["held"].items())
+            and type(s["since"]) is int and s["since"] >= 0
+            and (s.get("ids") is None or isinstance(s["ids"], list) and len(s["ids"]) <= 50
+                 and all(isinstance(i, str) and MSG_ID.fullmatch(i) for i in s["ids"])))
+
+
+def dialog_of(d):
+    """A dialog as claude-watchdog reports it (its `dialog` event, through voce-say --dialog), checked and kept as
+    {id, title, lines, options: [{n, label}]}: its id (the hash of its text), title, lines (the question and the options,
+    as on screen) and options (n: the key that picks it); None if it is not one."""
+    def text(x, n):
+        return isinstance(x, str) and len(x) <= n
+    try:
+        title = d.get("title") or ""
+        ok = (isinstance(d["id"], str) and DIALOG_ID.fullmatch(d["id"]) and text(title, 300)
+              and isinstance(d["lines"], list) and len(d["lines"]) <= 200 and all(text(x, 1000) for x in d["lines"])
+              and isinstance(d["options"], list) and 0 < len(d["options"]) <= 20
+              and all(type(o["n"]) is int and 0 <= o["n"] <= 99 and text(o["label"], 200) for o in d["options"])
+              and len({o["n"] for o in d["options"]}) == len(d["options"]))
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return {"id": d["id"], "title": title, "lines": d["lines"],
+            "options": [{"n": o["n"], "label": o["label"]} for o in d["options"]]} if ok else None
+
+
 def activity_ok(a):
     """What an agent does, the session's and each subagent's alike: its last tool call (tool, when it was made tat,
     run while it runs) and the background work it waits on (bg counting it, waits naming the oldest three)."""
@@ -524,6 +584,7 @@ def state_ok(st):
                              for k in ("week", "today") for x in (st["budget"].get(k) or {}).values())
                      and (st["budget"].get("chart") is None or chart_ok(st["budget"]["chart"])))
                 and (st.get("watchd") is None or watchd_ok(st["watchd"]))
+                and (st.get("stopped") is None or stopped_ok(st["stopped"]))
                 and wire(st) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False
@@ -591,7 +652,18 @@ class Hub:
         self.perm_seen = {}
         self.perm_done = []
         self.perm_pushed = set()
-        self.admin_peeks = set()  # the peeks of admins' pages: they get `perms` in `peer`
+        self.admin_peeks = set()  # the peeks of admins' pages: they get `perms` and `dialogs` in `peer`
+        # the dialogs open in the session's terminal (claude-watchdog's, through voce-say), id → dialog, oldest first, kept
+        # in dialogs.json (a restarted server still shows them): for the admins' pages; the ones pushed
+        self.dialogs_file = os.path.join(data, "dialogs.json")
+        try:
+            kept = [d for d in map(dialog_of, json.loads(read_file(self.dialogs_file) or b"[]")) if d]
+        except (ValueError, TypeError):
+            kept = []
+        self.dialogs = {d["id"]: d for d in kept}
+        self.dialog_pushed = set()
+        self.requests = {}  # the requests for claude-watchdog asked from a page, req → {kind, id?}, until their outcome
+        self.stop_pushed = False  # the stop's notification went out: the state without it replaces it
         self.push_file = os.path.join(data, "push.json")
         self.subs = json.loads(read_file(self.push_file) or b"[]")
         try:
@@ -670,6 +742,55 @@ class Hub:
             self._broadcast("perm-answer", r, admins=True)
             return len(self.admins)
 
+    def ask(self, sender, kind, body):
+        """A request for claude-watchdog from an admin's page, for the watcher: a <time>-<req>-<kind>.request file, {<kind>:
+        body, req, from, role, time} (kind unstop, body true; kind dialog, body {id, choice}). Never a .json: a watcher
+        from before these would hand it to the session as a MSG; it skips it."""
+        req = secrets.token_hex(4)
+        with self.lock:
+            self.requests[req] = {"kind": kind, **({"id": body["id"]} if kind == "dialog" else {})}
+            while len(self.requests) > REQ_KEEP:
+                self.requests.pop(next(iter(self.requests)))
+            write_atomic(self._name(f"{req}-{kind}.request"),
+                         json.dumps({kind: body, "req": req, "from": sender["from"], "role": sender["role"], "time": now()},
+                                    ensure_ascii=False))
+        return req
+
+    def request_done(self, r):
+        """How a request went (the watcher, claude-watchdog's answer): the admins' pages get it with what it was (kind, the
+        dialog's id). A dialog answered, or no longer on screen (stale), is dropped: returned, for its notification."""
+        with self.lock:
+            res = {**r, **self.requests.pop(r["req"], {"kind": None})}
+            self._broadcast("request-done", res, admins=True)  # first: the card says how, then it goes
+            gone = self._drop_dialog(res["id"]) if res["kind"] == "dialog" and (r["ok"] or r.get("why") == "stale") else None
+            return res, gone
+
+    def set_dialog(self, d):
+        """A dialog on the session's screen: kept, the admins' pages told. True if it is new."""
+        with self.lock:
+            new = d["id"] not in self.dialogs
+            self.dialogs[d["id"]] = d
+            while len(self.dialogs) > MAX_DIALOGS:
+                self.dialog_pushed.discard(self.dialogs.pop(next(iter(self.dialogs)))["id"])
+            self._dialogs_changed()
+            return new
+
+    def drop_dialog(self, did):
+        with self.lock:
+            return self._drop_dialog(did)
+
+    def _drop_dialog(self, did):
+        """A dialog gone from the screen (under the lock): the one dropped, or None."""
+        d = self.dialogs.pop(did, None)
+        if d:
+            self._dialogs_changed()
+        return d
+
+    def _dialogs_changed(self):
+        write_atomic(self.dialogs_file, json.dumps(list(self.dialogs.values()), ensure_ascii=False))
+        self._broadcast("dialogs", {"dialogs": list(self.dialogs.values())}, admins=True)
+        self._tell_peeks()
+
     def settings_ask(self, sender, body):
         """A write of the settings file, for the watcher: {settings: {base, text|restore}, req, from, role, time}."""
         req = secrets.token_hex(4)
@@ -681,20 +802,21 @@ class Hub:
 
     def peer(self):
         """What a page showing another agent knows of this one: whether it works, the background work it waits on,
-        how many of its subagents work and how many wait on theirs, the time of its newest reply."""
+        how many of its subagents work and how many wait on theirs, the time of its newest reply, whether it was stopped
+        with Esc."""
         st = self.state or {}
         subs = [s for s in st.get("subs") or [] if isinstance(s, dict)]
         return {"id": self.id, "busy": bool(st.get("busy")), "bg": st.get("bg") or 0,
                 "subs": sum(not s.get("wait") for s in subs), "wait": sum(bool(s.get("wait") and s.get("bg")) for s in subs),
-                "last": self.last}
+                "last": self.last, "stopped": bool(st.get("stopped"))}
 
     def _peer_for(self, q, p):
-        """`peer` for one peeking stream: an admin's also gets how many permission requests wait."""
-        return {**p, "perms": len(self.perms or [])} if q in self.admin_peeks else p
+        """`peer` for one peeking stream: an admin's also gets how many permission requests and dialogs wait."""
+        return {**p, "perms": len(self.perms or []), "dialogs": len(self.dialogs)} if q in self.admin_peeks else p
 
     def _tell_peeks(self, reply=False):
         p = self.peer()
-        told = (p, len(self.perms or []))
+        told = (p, len(self.perms or []), len(self.dialogs))
         if reply or told != self.told:  # the watcher posts its state every minute: told only when it changes
             self.told = told
             for q in self.peeks:
@@ -871,11 +993,14 @@ class Hub:
             return len(self.pages)
 
     def set_state(self, state):
+        """The session's state, from the watcher. Returns (pages, stop): stop "stopped" when this state is the first that
+        says the session was stopped with Esc, "restored" when it is the first since that says it no longer is, else None."""
         with self.lock:
+            was, now_ = bool((self.state or {}).get("stopped")), bool(state.get("stopped"))
             self.state = state
             self._broadcast("agent", state)
             self._tell_peeks()
-            return len(self.pages)
+            return len(self.pages), "stopped" if now_ and not was else "restored" if was and not now_ else None
 
     def reply(self, text, re, kept=None, tts=None):
         entry = {"id": secrets.token_hex(4), "time": now(), "who": "claude", "text": text}
@@ -934,6 +1059,7 @@ class Hub:
                     q.put(f"event: settings\ndata: {json.dumps(self.settings_meta(self.settings))}\n\n".encode())
                 if self.perms is not None:
                     q.put(f"event: perms\ndata: {json.dumps({'pending': self.perms}, ensure_ascii=False)}\n\n".encode())
+                q.put(f"event: dialogs\ndata: {json.dumps({'dialogs': list(self.dialogs.values())}, ensure_ascii=False)}\n\n".encode())
             return q
 
     def leave(self, q):
@@ -1068,7 +1194,7 @@ class Push:
     def send(self, hub, title, text, here, owners=None, tag=None):
         """A reply of the hub's agent to the devices Hub.push_to says (here: the people with a voce page open). Each
         device's verdict goes to the log, by its owner (? for none). owners: only these people's devices (a permission
-        request: the admins); tag: the notification's, which a later push with the same one replaces."""
+        request, a dialog: the admins); tag: the notification's, which a later push with the same one replaces."""
         subs = [(s, v) for s, v in hub.push_to(here) if owners is None or s.get("owner") in owners]
         if not subs:
             return
@@ -1238,6 +1364,35 @@ class Handler(BaseHTTPRequestHandler):
         """A reply as a notification, on the devices Push.send picks: never to a person with a voce page open."""
         if self.server.push:
             self.server.push.send(hub, agent["title"], text, self.server.agents.here())
+
+    @staticmethod
+    def dialog_what(d):
+        """A dialog in a notification: its title, else its first line."""
+        return " ".join((d["title"] or next((x for x in d["lines"] if x.strip()), "") or "una finestra di dialogo").split())
+
+    def dialog_ended(self, agent, hub, d, how):
+        """A dialog gone: its notification, if one was pushed, says so (the same tag replaces it)."""
+        if d["id"] in hub.dialog_pushed:
+            hub.dialog_pushed.discard(d["id"])
+            if self.server.push:
+                self.server.push.send(hub, agent["title"], f"❓ {self.dialog_what(d)}: {how}", self.server.agents.here(),
+                                      self.admin_names(agent), f"dialog-{d['id']}")
+
+    def stop_changed(self, agent, hub, stop, stopped):
+        """The session stopped with Esc (the first state that says so): pushed to its people, as a reply is, the lines
+        waiting counted; restored: that notification replaced (the same tag)."""
+        held = (stopped or {}).get("held") or {}
+        log(f"{self.client_address[0]} {agent['id']} {stop}" + (f" held {' '.join(f'{k}={v}' for k, v in held.items())}" if held else ""))
+        if not self.server.push:
+            return
+        n, tag = sum(held.values()), f"stop-{agent['id']}"
+        if stop == "stopped":
+            hub.stop_pushed = True
+            self.server.push.send(hub, agent["title"], f"⏸ sessione fermata con Esc: {n} {'messaggio' if n == 1 else 'messaggi'} in attesa",
+                                  self.server.agents.here(), tag=tag)
+        elif hub.stop_pushed:
+            hub.stop_pushed = False
+            self.server.push.send(hub, agent["title"], "▶ sessione ripristinata", self.server.agents.here(), tag=tag)
 
     def opens(self, agent):
         """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
@@ -1429,7 +1584,8 @@ class Handler(BaseHTTPRequestHandler):
             me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
             agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer(),
                        "notify": h.chose("notify", me["from"]),
-                       **({"perms": len(h.perms or [])} if me["role"] == "admin" else {})} for a, h in hubs]
+                       **({"perms": len(h.perms or []), "dialogs": len(h.dialogs)} if me["role"] == "admin" else {})}
+                      for a, h in hubs]
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
                                    "state": hub.state, "entries": hub.snapshot(), "agents": agents,
                                    "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
@@ -1618,6 +1774,30 @@ class Handler(BaseHTTPRequestHandler):
             req = hub.perm_ask(self.sender(agent), {"id": pid, "choice": choice, **({"rules": rules} if rules else {})})
             log(f"{self.client_address[0]} {agent['id']} perm {pid} {choice}{' edited' if rules else ''} asked {req} by {self.sender(agent)['from']}")
             return self.send(202, {"req": req})
+        if path in ("api/unstop", "api/dialog-answer"):
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            if not self.admin_ok(agent):
+                return self.fail(403, "admins only")
+            obj, err = self.body()
+            if obj is None:
+                return self.fail(400, err)
+            who = self.sender(agent)
+            if path == "api/unstop":
+                if not (hub.state or {}).get("stopped"):  # also: no watcher that knows the stop, none that would ask
+                    return self.fail(409, "not stopped")
+                req = hub.ask(who, "unstop", True)
+                log(f"{self.client_address[0]} {agent['id']} unstop asked {req} by {who['from']}")
+                return self.send(202, {"req": req})
+            did, choice = obj.get("id"), obj.get("choice")
+            d = hub.dialogs.get(did) if isinstance(did, str) else None
+            if not d:
+                return self.fail(409, "not on screen: answered elsewhere, or gone")
+            if type(choice) is not int or all(o["n"] != choice for o in d["options"]):
+                return self.fail(400, "choice: the n of one of its options")
+            req = hub.ask(who, "dialog", {"id": did, "choice": choice})
+            log(f"{self.client_address[0]} {agent['id']} dialog {did[:16]} {choice} asked {req} by {who['from']}")
+            return self.send(202, {"req": req})
         if path == "api/trace":
             # the page's microphone and playback events, to the log: what the phone does is otherwise
             # invisible. Event names and numbers only, never what was said.
@@ -1648,7 +1828,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"id": m[1], "url": f"api/voice/{m[1]}", "cached": how == "cached", "bytes": size, "ms": ms})
         m = VOICE_PATH.fullmatch(path)
         if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done", "api/settings-file",
-                              "api/settings-done", "api/perms", "api/perm-answer", "api/replay-failed")):
+                              "api/settings-done", "api/perms", "api/perm-answer", "api/replay-failed", "api/dialog",
+                              "api/dialog-gone", "api/request-done")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -1705,6 +1886,39 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"{self.client_address[0]} {agent['id']} perm {e['id']} ended: {e['choice'] or '-'} {e['where']}")
             return self.send(200, {"pages": len(hub.admins), "new": len(new), "ended": len(ended)})
         obj, err = self.body()
+        if path == "api/dialog":
+            d = dialog_of(obj) if obj else None
+            if not d:
+                return self.fail(400, err or "id, title, lines, options [{n, label}]")
+            new = hub.set_dialog(d)
+            # a permission request pending: its card and its notification show this dialog already (the hook's own)
+            pushed = new and self.server.push and not hub.perms
+            if pushed:
+                hub.dialog_pushed.add(d["id"])
+                self.server.push.send(hub, agent["title"], f"❓ {self.dialog_what(d)}", self.server.agents.here(),
+                                      self.admin_names(agent), f"dialog-{d['id']}")
+            log(f"{self.client_address[0]} {agent['id']} dialog {d['id'][:16]} {'new' if new else 'again'}"
+                f" options={len(d['options'])}{' pushed' if pushed else ''}")
+            return self.send(200, {"pages": len(hub.admins), "new": new})
+        if path == "api/dialog-gone":
+            did = obj.get("id") if obj else None
+            if not (isinstance(did, str) and DIALOG_ID.fullmatch(did)):
+                return self.fail(400, err or "id")
+            d = hub.drop_dialog(did)
+            if d:
+                self.dialog_ended(agent, hub, d, "chiusa")
+            log(f"{self.client_address[0]} {agent['id']} dialog {did[:16]} gone{'' if d else ' (not shown)'}")
+            return self.send(200, {"pages": len(hub.admins), "known": d is not None})
+        if path == "api/request-done":
+            if not (obj and isinstance(obj.get("req"), str) and REQ_ID.fullmatch(obj["req"]) and type(obj.get("ok")) is bool
+                    and (obj.get("why") is None or isinstance(obj["why"], str) and len(obj["why"]) <= 300)):
+                return self.fail(400, err or "req, ok, why")
+            res, gone = hub.request_done({k: obj[k] for k in ("req", "ok", "why") if obj.get(k) is not None})
+            if gone:
+                self.dialog_ended(agent, hub, gone, "risposta" if res["ok"] else "chiusa")
+            log(f"{self.client_address[0]} {agent['id']} request {res['req']} {res['kind'] or '?'}"
+                f" {'done' if res['ok'] else 'refused: ' + res.get('why', '')}")
+            return self.send(200, {"pages": len(hub.admins)})
         if path == "api/perm-answer":
             if not (obj and isinstance(obj.get("req"), str) and REQ_ID.fullmatch(obj["req"]) and type(obj.get("ok")) is bool
                     and (obj.get("error") is None or isinstance(obj["error"], str) and len(obj["error"]) <= 300)):
@@ -1728,8 +1942,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/state":
             st = {k: obj[k] for k in STATE_KEYS if k in obj} if obj else {}
             if not state_ok(st):
-                return self.fail(400, err or "used, window, model, busy; work, subs, done, models, budget, watchd")
-            return self.send(200, {"pages": hub.set_state(st)})
+                return self.fail(400, err or "used, window, model, busy; work, subs, done, models, budget, watchd, stopped")
+            pages, stop = hub.set_state(st)
+            if stop:
+                self.stop_changed(agent, hub, stop, st.get("stopped"))
+            return self.send(200, {"pages": pages})
         if path == "api/model-done":
             res = {k: obj.get(k) for k in ("name", "result", "line")} if obj else {}
             if not (isinstance(res.get("name"), str) and len(res["name"]) <= 64 and res.get("result") in MODEL_RESULTS

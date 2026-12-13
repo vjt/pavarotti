@@ -15,6 +15,10 @@ The page's labels are Italian:
 | ❗ on that glyph's corner | the last thing that happened went wrong: the panel's first line says what, in red |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
 | «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
+| «in attesa» | handed on, but held: the session was stopped with Esc |
+| «Sessione fermata con Esc · N messaggi in attesa (3 voce, 1 tg)», «Ripristina» (an admin's page) | an Esc in the session's terminal: until someone types there, every line of its watches waits, counted by watch. «Ripristina» has claude-watchdog type a line in the pane, which a person's input is: the lines go in at the end of that turn. Nothing else restores it. «ripristinata», or why not (a draft in the box, a dialog, a turn running) |
+| ❓ cards over the buttons (an admin's page): «1. …», «2. …» | a dialog open in the session's terminal, its lines as on screen and a button per option: claude-watchdog presses that key if the same dialog is still there. Hidden while a permission request waits (its 🔐 card is that dialog). «risposto», «non più a schermo», «chiusa» |
+| ⏸️ in the agents list | that agent was stopped with Esc |
 | 🔐 cards over the buttons (an admin's page): «sì», «sempre», «no», «sempre =» | a permission request of the session: yes this once, always (store the rule shown, editable), no; see [permission requests](permission-requests.md) |
 | «permessi della sessione» (an admin's status panel) | the session's `.claude/settings.local.json`: «consenti» allow, «chiedi» ask, «nega» deny, «altro» the mode and extra folders, «versioni» the replaced versions, «modifica» / «+ aggiungi regola» a rule edited in place, «salva» / «annulla» / «ripristina» save, drop the changes, put one back; see [permissions](permissions.md) |
 
@@ -127,7 +131,7 @@ up, the box and the buttons over it go down with the messages, in the same movem
 conversation gets their room; the player stops at the bottom and stays there, whole, over the messages (without a
 player, only its thin line). Scrolled back to the end, or by ↓, they come up with the messages. They stay, all of the
 bar at the bottom, while the box has the focus or the keyboard is up, while a reply or files wait to be sent, while
-«ON AIR» is on, and while permission requests show. The messages on screen never move for the bar.
+«ON AIR» is on, and while permission requests, dialogs or a stop show. The messages on screen never move for the bar.
 
 **Typing.** A tap on the controls by the box (the speaker, «ON AIR», «muto», «invia», ✕, ↓) leaves the
 keyboard up: they never take the focus from the box. The box grows with its lines, up to four. Return makes a new line. «invia» sends, as does
