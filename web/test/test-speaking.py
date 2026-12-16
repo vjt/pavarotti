@@ -1,4 +1,5 @@
-# What a person says, cut by the page at every pause and at its cap, handed to the session whole; and what the session read.
+# What a person says, cut by the page at every pause and at its cap: one message on the page, handed to the session whole,
+# with a SPEAKING line while it is held; and what the session read.
 # web/server.py in this process (plain HTTP on localhost), bin/voce-watch and bin/voce-say copied next to a stub bin/stt
 # (the words are the WAV's bytes after its header; it waits while stub/hold is there), on throwaway data. Fake people
 # (alice admin, bob publisher). The pages are this script: an event stream with its page id, api/speaking, api/audio.
@@ -149,14 +150,21 @@ sttlog = lambda: open(os.path.join(data, "notes", "stt.log")).read() if os.path.
 lines = lambda: open(wout_path).read().splitlines()
 
 
-def heard(mid):
-    """The watcher is done with spoken message `mid` (its words on the page, its files gone, what it holds looked at)."""
-    until(lambda: f" id={mid} " in sttlog())
+def heard(mid, n=1):
+    """The watcher is done with `n` pieces of spoken message `mid` (their words on the page, their files gone, what it
+    holds looked at)."""
+    until(lambda: sttlog().count(f" id={mid} where=") >= n)
     time.sleep(0.6)
 
 
+def line(kind, mid, who, text=None, extra=""):
+    """A line of the watcher's: MSG with its words, SPEAKING without."""
+    who = {"alice": "FROM=alice ROLE=admin", "bob": "FROM=bob ROLE=publisher"}[who]
+    return f"{kind} {mid} {who} SPEAK=1{extra}" + ("" if text is None else f" {json.dumps(text)}")
+
+
 env = {k: v for k, v in os.environ.items() if k not in ("WATCHD_DIR", "WATCHD_STATE", "VOCE_TRANSCRIPTS", "VOCE_BUDGET")}
-watch = subprocess.Popen(["bash", os.path.join(pav, "bin", "voce-watch"), "notes"], stdout=open(wout_path, "w"),
+watch = subprocess.Popen(["bash", os.path.join(pav, "bin", "voce-watch"), "notes", "--speaking"], stdout=open(wout_path, "w"),
                          stderr=open(werr_path, "a"), start_new_session=True,  # stdout alone is the session's
                          env=dict(env, VOCE_DATA_DIR=data, VOCE_ENV=envf, STUB_DIR=stub, STT_LANG="it"))
 
@@ -167,72 +175,87 @@ check("no cookie: 401", req("POST", "api/speaking", {"on": True, "p": P1})[0] ==
 check("not a boolean, not a page id: 400", req("POST", "api/speaking", {"on": 1, "p": P1}, cookie=A)[0] == 400
       and req("POST", "api/speaking", {"on": True, "p": "zz"}, cookie=A)[0] == 400)
 alice = Page(A, P1)
+talks = lambda: [d for e, d in alice.ev if e == "speaking"]
+check("a page that connects is told who speaks: nobody", until(lambda: talks() == [[]]), talks())
 check("another person with that page's id: 409", req("POST", "api/speaking", {"on": True, "p": P1}, cookie=B)[0] == 409)
-check("on: 200, speaking.json names her", alice.speak(True) == 200 and speaking() == ["alice"], speaking())
+check("on: 200, speaking.json names her, and the pages are told", alice.speak(True) == 200 and speaking() == ["alice"]
+      and until(lambda: talks()[1:] == [["alice"]]), (speaking(), talks()))
 check("off: nobody, and a .quiet the watcher takes", alice.speak(False) == 200 and speaking() == []
+      and until(lambda: talks()[2:] == [[]])
       and until(lambda: not glob.glob(os.path.join(inbox, "*.quiet"))) and watch.poll() is None, os.listdir(inbox))
 
 # ---- nobody speaks: a spoken message goes as it comes
 a1 = audio("ciao come stai", A)
-check("not speaking: its MSG line, as ever", until(lambda: lines() == [f'MSG {a1} FROM=alice ROLE=admin SPEAK=1 "ciao come stai"']), lines())
+check("not speaking: its MSG line, as ever, and no SPEAKING", until(lambda: lines() == [line("MSG", a1, "alice", "ciao come stai")]), lines())
 check("its words on the page", until(lambda: ("heard", {"id": a1, "text": "ciao come stai"}) in alice.ev))
+check("open until it went: ricevuto then, not before", entry(a1)["open"] is False
+      and until(lambda: ("status", {"id": a1, "state": "ricevuto", "open": False}) in alice.ev)
+      and [d for e, d in alice.ev if e == "msg" and d["id"] == a1][0]["open"] is True, entry(a1))
 
-# ---- she speaks on: what she said waits, and goes whole when she stops
+# ---- she speaks on: what she said is one message, waits, and goes whole when she stops
 alice.speak(True)
 a2 = audio("prima parte", A)
 heard(a2)
-check("speaking: the words on the page, nothing to the session", ("heard", {"id": a2, "text": "prima parte"}) in alice.ev
-      and len(lines()) == 1, lines())
+check("speaking: the words on the page, and the session told she speaks", ("heard", {"id": a2, "text": "prima parte"}) in alice.ev
+      and lines()[1:] == [line("SPEAKING", a2, "alice")] and entry(a2)["open"], lines())
 a3 = audio("seconda parte", A)
-heard(a3)
-check("still speaking: still nothing", len(lines()) == 1, lines())
-alice.speak(False)
-check("she stops: ONE line, the id of the last, the words joined",
-      until(lambda: lines()[1:] == [f'MSG {a3} FROM=alice ROLE=admin SPEAK=1 "prima parte seconda parte"']), lines())
-check("the server knows the first went inside the last", until(lambda: entry(a2).get("into") == a3) and "into" not in entry(a3)
-      and "into" not in entry(a1), entry(a2))
+check("the next piece is the same message: its id, no other entry, no other msg", a3 == a2
+      and len([1 for e, d in alice.ev if e == "msg" and d["id"] == a2]) == 1 and len([1 for e in hub.snapshot() if e["who"] == "user"]) == 2)
+heard(a2, 2)
+check("still speaking: its words added on the page, nothing more to the session",
+      ("heard", {"id": a2, "text": "prima parte seconda parte"}) in alice.ev and len(lines()) == 2, lines())
 p = say("--pending")
-check("--pending: the two as one line, as the session got them", f'MSG {a3} FROM=alice ROLE=admin SPEAK=1 "prima parte seconda parte"'
-      in p.stdout.splitlines() and f"MSG {a2} " not in p.stdout and f"MSG {a1} " in p.stdout, p.stdout + p.stderr)
-say("--state", stdin=json.dumps({"used": 1, "window": 10, "model": "m", "busy": True,
-                                 "stopped": {"held": {"voce": 1}, "since": 1, "ids": [a3]}}))
-check("stopped with Esc, that line held: both messages wait", hub.state["stopped"]["ids"] == [a2, a3], hub.state.get("stopped"))
-say("--state", stdin=json.dumps({"used": 1, "window": 10, "model": "m", "busy": True}))
+check("--pending: not what is still being said", f"MSG {a2} " not in p.stdout and f"MSG {a1} " in p.stdout, p.stdout + p.stderr)
+r = say("--seen", stdin=line("SPEAKING", a2, "alice") + "\n")
+check("--seen on its SPEAKING line: noticed, not read", r.stdout.strip() == "seen ids=0 speaking=1 pages=1"
+      and until(lambda: ("status", {"id": a2, "noticed": entry(a2)["noticed"]}) in alice.ev) and "seen" not in entry(a2), r.stdout + r.stderr)
+r = say("--no-voice", stdin="a tutti")
+check("a reply to all answers what the session got, not what is still being said", r.returncode == 0 and entry(a1)["answered"]
+      and not entry(a2)["answered"], r.stdout + r.stderr)
+alice.speak(False)
+check("she stops: ONE line, its id, the words joined",
+      until(lambda: lines()[2:] == [line("MSG", a2, "alice", "prima parte seconda parte")]), lines())
+check("no longer open: ricevuto", until(lambda: ("status", {"id": a2, "state": "ricevuto", "open": False}) in alice.ev)
+      and entry(a2)["open"] is False and entry(a2)["text"] == "prima parte seconda parte", entry(a2))
+p = say("--pending")
+check("--pending: one line, as the session got it", line("MSG", a2, "alice", "prima parte seconda parte") in p.stdout.splitlines(),
+      p.stdout + p.stderr)
 
 # ---- the session read it (a watch's `seen` command), then answers it
-r = say("--seen", stdin=f'MSG {a3} FROM=alice ROLE=admin SPEAK=1 "prima parte seconda parte"\n')
-check("--seen: the line's id, the pages", r.stdout.strip() == "seen ids=1 pages=1", r.stdout + r.stderr)
-read = [d for e, d in alice.ev if e == "status" and d["state"] == "letto"]
-check("letto, with the time, on both; not on the one never read", sorted(d["id"] for d in read) == sorted([a2, a3])
-      and all(d["seen"] == entry(d["id"])["seen"] for d in read) and "seen" not in entry(a1), read)
+r = say("--seen", stdin=line("MSG", a2, "alice", "prima parte seconda parte") + "\n")
+check("--seen: the line's id, the pages", r.stdout.strip() == "seen ids=1 speaking=0 pages=1", r.stdout + r.stderr)
+read = [d for e, d in alice.ev if e == "status" and d.get("state") == "letto"]
+check("letto, with the time, on it alone", [d["id"] for d in read] == [a2] and read[0]["seen"] == entry(a2)["seen"]
+      and "seen" not in entry(a1), read)
 r = say("--seen", stdin="VOCE-WATCH-ERROR inotifywait ended\n")
-check("--seen with no message's line: nothing asked, fine", r.returncode == 0 and r.stdout.strip() == "seen ids=0 pages=0", r.stdout + r.stderr)
+check("--seen with no message's line: nothing asked, fine", r.returncode == 0 and r.stdout.strip() == "seen ids=0 speaking=0 pages=0",
+      r.stdout + r.stderr)
 n = len(alice.ev)
-r = say("--seen", stdin=f'MSG {a3} FROM=alice ROLE=admin SPEAK=1 "x"\n')
+r = say("--seen", stdin=line("SPEAKING", a2, "alice") + "\n" + line("MSG", a2, "alice", "x") + "\n")
 check("read twice: told once", r.returncode == 0 and not [1 for e, d in alice.ev[n:] if e == "status"])
 check("a page's cookie is not the reply side: 401", req("POST", "api/seen", {"ids": [a1]}, cookie=A)[0] in (401, 403))
-r = say("--re", a3, "--no-voice", stdin="eccomi")
-check("a reply to the line's id answers both, not the other", r.returncode == 0 and entry(a2)["answered"] and entry(a3)["answered"]
-      and not entry(a1)["answered"], r.stdout + r.stderr)
-check("risposta to the pages, for both", sorted(d["id"] for e, d in alice.ev if e == "status" and d["state"] == "risposta") == sorted([a2, a3]))
+r = say("--re", a2, "--no-voice", stdin="eccomi")
+check("a reply to the line's id answers it", r.returncode == 0 and entry(a2)["answered"], r.stdout + r.stderr)
+check("risposta to the pages", a2 in [d["id"] for e, d in alice.ev if e == "status" and d.get("state") == "risposta"])
 
-# ---- another spoken message of the same person already in the inbox: held too, with no page saying so
+# ---- another piece of the same person already in the inbox: held too, with no page saying so
 open(hold, "w").close()
 b1 = audio("uno", B)
 b2 = audio("due", B)
 time.sleep(0.5)
 os.unlink(hold)
-check("two in a row, the second there before the first's words: one line",
-      until(lambda: lines()[2:] == [f'MSG {b2} FROM=bob ROLE=publisher SPEAK=1 "uno due"']), lines())
+check("two in a row, the second there before the first's words: one message, one line after its SPEAKING", b2 == b1
+      and until(lambda: lines()[3:] == [line("SPEAKING", b1, "bob"), line("MSG", b1, "bob", "uno due")]), lines())
 
 # ---- she speaks, he does not: his goes; her page gone mid-sentence: hers goes then
 alice.speak(True)
 a4 = audio("di alice", A)
 heard(a4)
 b3 = audio("di bob", B)
-check("another person's goes at once", until(lambda: lines()[3:] == [f'MSG {b3} FROM=bob ROLE=publisher SPEAK=1 "di bob"']), lines())
+check("another person's goes at once, a message of its own", b3 != b1
+      and until(lambda: lines()[5:] == [line("SPEAKING", a4, "alice"), line("MSG", b3, "bob", "di bob")]), lines())
 alice.close()
-check("her page gone while she spoke: nobody speaks, hers goes", until(lambda: lines()[4:] == [f'MSG {a4} FROM=alice ROLE=admin SPEAK=1 "di alice"'])
+check("her page gone while she spoke: nobody speaks, hers goes", until(lambda: lines()[7:] == [line("MSG", a4, "alice", "di alice")])
       and speaking() == [], lines())
 
 # ---- cut at the cap: the upload itself says she speaks on
@@ -240,28 +263,33 @@ alice = Page(A, P2)
 a5 = audio("i primi trenta secondi", A, f"&more=1&p={P2}")
 check("more=1: speaking, by the upload", until(lambda: speaking() == ["alice"]), speaking())
 heard(a5)
-check("held", len(lines()) == 5, lines())
+check("held, the session told", lines()[8:] == [line("SPEAKING", a5, "alice")], lines())
 alice.speak(True)
 a6 = audio("e il resto", A, f"&re={a1}")
-heard(a6)
+heard(a5, 2)
 alice.speak(False)
-check("the rest, then quiet: one line, RE of the one that answers",
-      until(lambda: lines()[5:] == [f'MSG {a6} FROM=alice ROLE=admin SPEAK=1 RE={a1} "i primi trenta secondi e il resto"']), lines())
+check("the rest, then quiet: one line, RE of the piece that answers", a6 == a5
+      and until(lambda: lines()[9:] == [line("MSG", a5, "alice", "i primi trenta secondi e il resto", f" RE={a1}")])
+      and entry(a5)["reply"]["id"] == a1, lines())
 
-# ---- a noise last: what was held goes by itself; a typed message: what was said goes first
+# ---- a noise last: what was held goes by itself; a noise alone: no line; a typed message: what was said goes first
 open(hold, "w").close()
 a7 = audio("una frase vera", A)
 a8 = audio("Thank you.", A)
 time.sleep(0.5)
 os.unlink(hold)
-check("a noise after it: the sentence alone, under its own id", until(lambda: lines()[6:] == [f'MSG {a7} FROM=alice ROLE=admin SPEAK=1 "una frase vera"'])
-      and until(lambda: ("heard", {"id": a8, "text": ""}) in alice.ev) and "into" not in entry(a7), lines())
+check("a noise after it: the sentence alone", a8 == a7
+      and until(lambda: lines()[10:] == [line("SPEAKING", a7, "alice"), line("MSG", a7, "alice", "una frase vera")])
+      and entry(a7)["text"] == "una frase vera" and until(lambda: f"said id={a7} parts=2\n" in sttlog()), lines())
+n1 = audio("Thank you.", A)
+check("a noise alone: no line, nothing understood, and over", n1 != a7 and until(lambda: f"said id={n1} parts=1 no words" in sttlog())
+      and len(lines()) == 12 and entry(n1)["heard"] and entry(n1)["text"] == "" and entry(n1)["open"] is False, lines())
 alice.speak(True)
 a9 = audio("detto", A)
 heard(a9)
 t1 = req("POST", "api/say", {"text": "scritto"}, cookie=A)[1]["id"]
-check("she types while speaking: what she said first, then what she typed",
-      until(lambda: lines()[7:] == [f'MSG {a9} FROM=alice ROLE=admin SPEAK=1 "detto"', f'MSG {t1} FROM=alice ROLE=admin SPEAK=1 "scritto"']), lines())
+check("she types while speaking: what she said first, then what she typed", a9 != n1 and until(lambda: lines()[12:]
+      == [line("SPEAKING", a9, "alice"), line("MSG", a9, "alice", "detto"), line("MSG", t1, "alice", "scritto")]), lines())
 alice.speak(False)
 time.sleep(1)
 
@@ -284,13 +312,13 @@ open(held, "w").write(json.dumps({"id": "0000abcd", "from": "bob", "role": "publ
 watch = subprocess.Popen(["bash", os.path.join(pav, "bin", "voce-watch"), "notes"], stdout=open(wout_path, "a"),
                          stderr=open(werr_path, "a"), start_new_session=True,
                          env=dict(env, VOCE_DATA_DIR=data, VOCE_ENV=envf, STUB_DIR=stub, STT_LANG="it"))
-check("a watcher that starts with words held: handed on", until(lambda: lines()[9:] == ['MSG 0000abcd FROM=bob ROLE=publisher SPEAK=0 "rimasto"']), lines())
+check("a watcher that starts with words held: handed on", until(lambda: lines()[15:] == ['MSG 0000abcd FROM=bob ROLE=publisher SPEAK=0 "rimasto"']), lines())
 
 # ---- the logs
-check("handed.ids: one id a line handed on", open(os.path.join(data, "notes", "handed.ids")).read().split()
-      == [a1, a3, b2, b3, a4, a6, a7, a9, t1, "0000abcd"])
+check("handed.ids: one id a line handed on, none for a SPEAKING line", open(os.path.join(data, "notes", "handed.ids")).read().split()
+      == [a1, "-", a2, "-", b1, "-", b3, a4, "-", a5, "-", a7, "-", a9, t1, "0000abcd"])
 log = sttlog()
-check("stt.log: how many went in each line, never the words", f"said id={a3} parts=2" in log and f"said id={a1} parts=1" in log
+check("stt.log: how many pieces went in each line, never the words", f"said id={a2} parts=2" in log and f"said id={a1} parts=1" in log
       and "prima" not in log and "scritto" not in log, log)
 check("the server's log has none of the words", "prima" not in open(os.path.join(tmp, "srv.log")).read())
 

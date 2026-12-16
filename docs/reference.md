@@ -73,6 +73,8 @@ IMG <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   an image, kept in
                                         as its JPEG)
 FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/
                                         under the server's name
+SPEAKING <id> FROM=<name> ROLE=<role> SPEAK=1|0   that person is saying spoken message <id>, and goes on: its MSG
+                                        follows. Nothing to answer
 VOCE-WATCH-ERROR <what>                 something the session should know (a file kept as .bad-<name>, ...)
 ```
 
@@ -93,15 +95,20 @@ IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/image
   «Ciao.», «Ok.») go through only when the page heard a short clear phrase: 150 to 1500 ms voiced (300 to
   1500 over the gate without the filter). `stt.log` says `noise=true|kept|false speech= voiced=`.
 - A failed transcription keeps the WAV as `.bad-*` in the inbox.
-- What a person says reaches the session as one line. Each spoken message is transcribed as it comes, its words go to
-  the page, and wait in `<data>/<agent>/held.jsonl` while that person still speaks (`speaking.json`, the server's:
-  `api/speaking`) or another spoken message of theirs is in the inbox. Then one `MSG` goes: the id of the last, the
-  words joined, `RE` of the first that answers a message. `voce-say --merged` has told the server which went inside
-  it: a reply to it answers them all, `--seen` and an Esc count for them all, `--pending` lists them as that line.
-  The watcher looks at what it holds after every file of the inbox, and at its start. The server puts a
-  `<time>-<id>.quiet` file there whenever somebody stops speaking: the page said so, its event stream ended, or the
-  server started with names left from before. So nothing stays held. A typed message, an image or a file of that
-  person sends what is held first. `stt.log` says `said id= parts=` for each line.
+- What a person says is one message: one bubble on the page, one line to the session. The page cuts it into pieces;
+  the server keeps them one message, `open`, and each piece comes to the inbox under its id. Each is transcribed as it
+  comes, its words are added to the message on the page (`voce-say --heard`), and wait in
+  `<data>/<agent>/held.jsonl` while that person still speaks (`speaking.json`, the server's: `api/speaking`) or
+  another piece of theirs is in the inbox. Then `voce-say --said` tells the server the message went (what that person
+  says next is another), and one `MSG` goes: the words joined, `RE` of the first piece that answers a message; none
+  when nothing of it was understood. The watcher looks at what it holds after every file of the inbox, and at its
+  start. The server puts a `<time>-<id>.quiet` file there whenever somebody stops speaking: the page said so, its
+  event stream ended, or the server started with names left from before. So nothing stays held. A typed message, an
+  image or a file of that person sends what is held first. `stt.log` says `said id= parts=` for each message, with
+  `no words` when no line went.
+- `SPEAKING`, with `--speaking` only (a session told what it is), goes once a message: when its first words are transcribed and they are held, because that person
+  speaks on or more of theirs waits. A message that goes at once has none, and noise never makes one. It wakes the
+  session, which answers nothing: with a `seen` command, the page shows 👀 on that message.
 - Marker files in the inbox are handled here: `wake` (runs `bin/wake`), `clear` (SIGUSR1 to the agent's
   claude-watchdog), `model` (types `/model <name>` into the pane) and `settings` (an admin's page edits the session's
   `.claude/settings.local.json`: `bin/voce-settings apply`, see [permissions](permissions.md)) and `perm` (an admin's
@@ -175,10 +182,12 @@ voce-say --no-voice < text                     the text only; without it, `voice
                                                wants the reply spoken (the speaker button): nothing is synthesized
 voce-say --pending                             messages still without a reply, as MSG / IMG / FILE lines
 voce-say --show <id>                           one message of the history: `<id> <who> <time> "<text>"` (a RE= target)
-voce-say --heard <id> < text                   (the watcher) the transcript of a spoken message
-voce-say --merged <id> < ids                   (the watcher) spoken messages <ids> went to the session inside <id>'s line
-voce-say --seen < lines                        a watch's `seen` command in claude-watchd: the MSG / IMG / FILE lines the
-                                               session just read → «letto» on the page: `seen ids=<n> pages=<n>`
+voce-say --heard <id> < text                   (the watcher) the transcript of a piece of spoken message <id>
+voce-say --said <id>                           (the watcher) spoken message <id> went to the session, or nothing of it
+                                               was understood
+voce-say --seen < lines                        a watch's `seen` command in claude-watchd: the lines the session just
+                                               read → «letto» on the page for MSG / IMG / FILE, 👀 for SPEAKING:
+                                               `seen ids=<n> speaking=<n> pages=<n>`
 voce-say --voice <id>                          (the watcher) «ascolta» on a reply never spoken: synthesized now, with the
                                                voices it was sent with, for the page waiting only
 voce-say --state < json, --model-done < json   (the watcher) the session's state, how a model switch went
@@ -243,7 +252,7 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
     `perm-answer`, `dialogs`, `request-done`) go only to admins' event streams, a request's or a dialog's push only to
     admins' devices, their counts in `peer` and `agents` only to admins' pages. The stop (the state's `stopped`) is
     everyone's: its push goes to the agent's people as a reply does.
-  - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/merged`, `api/seen`, `api/state`,
+  - The reply side (`api/reply`, `api/reply-file`, `api/voice/<id>`, `api/heard`, `api/said`, `api/seen`, `api/state`,
     `api/model-done`, `api/settings-file`, `api/settings-done`, `api/perms`, `api/perm-answer`, `api/replay-failed`,
     `api/dialog`, `api/dialog-gone`, `api/request-done`) needs
     `Authorization: Bearer <VOCE_REPLY_TOKEN>`,
@@ -269,10 +278,11 @@ vapid.pem          the Web Push key
 icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-agent user icon), kept
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them. A
-                   message read by the session has `seen`, the time; one that went inside another's line, `into`, its id
+                   message read by the session has `seen`, the time; a spoken one is `open` until the watcher handed
+                   it on, and has `noticed`, the time, once the session read its SPEAKING line
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
   speaking.json    the names of the people who speak now (api/speaking), for voce-watch; [] when the server starts
-  held.jsonl       voce-watch's: the spoken messages understood and not handed to the session yet
+  held.jsonl       voce-watch's: the pieces of spoken messages transcribed and not handed to the session yet
   voice/           each reply's WAV, spoken live or made for «ascolta», removed when the reply leaves the history
   images/ files/   everything sent either way, kept
   push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)

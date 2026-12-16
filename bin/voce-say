@@ -13,18 +13,21 @@
     voce-say --pending               the messages still without a reply, oldest first, one
                                      `MSG <id> FROM=<name> ROLE=<role> SPEAK=0|1 "<text>"`, `IMG <id> FROM=… <path>
                                      "<caption>"` or `FILE …` line each (the watcher's format, FROM/ROLE only on
-                                     messages that have them); a spoken one counts once transcribed, and not when
-                                     nothing was understood; those the watcher handed on as one are one line, as then
+                                     messages that have them); a spoken one counts once the watcher handed it on
+                                     (not while its person still says it), and not when nothing was understood
     voce-say --show <id>             one message of the history, as `<id> <who> <time> "<text>"` (who: claude, or
                                      the sender's name): the one a RE=<id> answers
-    voce-say --heard <id> < text     the watcher: the transcript of spoken message <id>, empty when
-                                     nothing was understood; prints `heard id=<id> pages=<n>`
-    voce-say --merged <id> < ids     the watcher: the spoken messages <ids> went to the session inside <id>'s line, as
-                                     one message: a reply to <id> answers them all; prints `merged id=<id> n=<n>`
+    voce-say --heard <id> < text     the watcher: the transcript of a piece of spoken message <id> (the page cuts what
+                                     a person says, the server keeps it one message), empty when nothing was
+                                     understood: added to its words; prints `heard id=<id> pages=<n>`
+    voce-say --said <id>             the watcher: spoken message <id> went to the session, all of it as one line, or
+                                     nothing of it was understood: what its person says next is another message;
+                                     prints `said id=<id> pages=<n>`
     voce-say --seen < lines          a watch's `seen` command in claude-watchd (.claude/watchd.json: "seen": ["<this>",
-                                     "--agent", "<id>", "--seen"]): the MSG, IMG and FILE lines the session just read,
-                                     on stdin → the page says «letto» on them, and shows the agent at work on its
-                                     answer; prints `seen ids=<n> pages=<n>`
+                                     "--agent", "<id>", "--seen"]): the lines the session just read, on stdin. MSG,
+                                     IMG and FILE → the page says «letto» on them, and shows the agent at work on its
+                                     answer; SPEAKING → 👀 on the message its person is still saying; prints
+                                     `seen ids=<n> speaking=<n> pages=<n>`
     voce-say --voice <id>            the watcher: a page's «ascolta» on reply <id>, never spoken (speech off): its words,
                                      from the history, synthesized now as above, with the voices the reply was sent with
                                      (its `tts`, else bin/tts's own), and posted for the pages waiting on it only:
@@ -187,7 +190,7 @@ def main():
     ap.add_argument("--pending", action="store_true", help="list the messages without a reply")
     ap.add_argument("--show", metavar="ID", help="print one message of the history")
     ap.add_argument("--heard", metavar="ID", help="the transcript (stdin) of spoken message ID")
-    ap.add_argument("--merged", metavar="ID", help="the spoken messages (ids on stdin) handed on inside ID's line")
+    ap.add_argument("--said", metavar="ID", help="spoken message ID was handed on, or nothing of it understood")
     ap.add_argument("--seen", action="store_true", help="the lines (stdin) the session just read")
     ap.add_argument("--voice", metavar="ID", help="synthesize reply ID now, for the page's «ascolta»")
     ap.add_argument("--no-voice", action="store_true", help="send the text only, no audio")
@@ -235,22 +238,21 @@ def main():
         r = call(env, "POST", "dialog-gone", {"id": a.dialog_gone})
         print(f"dialog-gone pages={r['pages']}")
         return
+    if a.said:
+        r = call(env, "POST", "said", {"id": a.said})
+        print(f"said id={r['id']} pages={r['pages']}")
+        return
     if a.pending:
         data = os.path.join(os.environ.get("VOCE_DATA_DIR") or os.path.join(PAV, "web", "data"), a.agent)
-        entries = call(env, "GET", "history")["entries"]
-        for e in entries:
-            if e["who"] != "user" or e.get("answered") or e.get("into"):
+        for e in call(env, "GET", "history")["entries"]:
+            if e["who"] != "user" or e.get("answered") or e.get("open"):
                 continue
-            # the spoken messages that went inside this one's line (the watcher's merge): their words first, as there
-            said = [x for x in entries if x.get("into") == e["id"]] + [e]
-            e = {**e, "text": " ".join(x["text"] for x in said if x.get("text"))}
             caption = json.dumps(e["text"], ensure_ascii=False)
             who = f" FROM={e['from']} ROLE={e['role']}" if e.get("from") and e.get("role") else ""
             if who and isinstance(e.get("speak"), bool):
                 who += f" SPEAK={int(e['speak'])}"
-            re_ = next((x["reply"]["id"] for x in said if isinstance(x.get("reply"), dict)), None)
-            if re_:
-                who += f" RE={re_}"
+            if isinstance(e.get("reply"), dict):
+                who += f" RE={e['reply']['id']}"
             kept = ("IMG", "images", e["image"]) if e.get("image") else ("FILE", "files", e["file"]) if e.get("file") else None
             if kept:  # the path the watcher gave: the JPEG it made of a HEIC
                 p = os.path.join(data, kept[1], kept[2])
@@ -273,14 +275,11 @@ def main():
         r = call(env, "POST", "heard", {"id": a.heard, "text": text})
         print(f"heard id={r['id']} pages={r['pages']}")
         return
-    if a.merged:
-        r = call(env, "POST", "merged", {"id": a.merged, "ids": text.split()})
-        print(f"merged id={a.merged} n={r['merged']}")
-        return
     if a.seen:
         ids = re.findall(r"^(?:MSG|IMG|FILE) ([0-9a-f]{8}) ", text, re.M)
-        r = call(env, "POST", "seen", {"ids": ids[-50:]}) if ids else {"pages": 0}
-        print(f"seen ids={len(ids)} pages={r['pages']}")
+        speaking = re.findall(r"^SPEAKING ([0-9a-f]{8})(?= |$)", text, re.M)
+        r = call(env, "POST", "seen", {"ids": ids[-50:], "speaking": speaking[-50:]}) if ids or speaking else {"pages": 0}
+        print(f"seen ids={len(ids)} speaking={len(speaking)} pages={r['pages']}")
         return
     if a.file:
         r = send_file(env, a.file, text, a.re)

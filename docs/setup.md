@@ -111,7 +111,8 @@ session's working directory:
 ```
 
 `seen` is optional: claude-watchd runs it when the session reads the watch's lines, and the page then says «letto»
-on those messages and shows the agent at work on its answer. Without it the page shows neither.
+on those messages, shows the agent at work on its answer, and 👀 on what you are still saying once the session
+knows. Without it the page shows none of them.
 
 Then tell the session what the lines mean, for example in its `CLAUDE.md`:
 
@@ -124,7 +125,10 @@ markdown):
   ...
   EOF
 A file: voce-say --agent claude --file <path> <<< "caption". Lost track: voce-say --agent claude --pending.
+A line `SPEAKING <id> FROM=<name> ROLE=<role>` says <name> is still speaking: the MSG with the words follows.
+Do not answer it.
 ```
+(the last two lines only for a watch run as `voce-watch <agent> --speaking`).
 
 Optional, per agent:
 

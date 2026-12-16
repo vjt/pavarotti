@@ -20,8 +20,9 @@
 2. `bin/voce-watch <agent>` runs as a *watch* of the session: a background process whose stdout lines
    become prompts. It transcribes the WAV with `bin/stt`, sends the transcript to the page, removes the
    files, and prints one line `MSG <id> "<text>"`. The page tells the server while it hears its person
-   speak, and the line waits until then: what was said in several utterances goes as one line. Typed text,
-   images and files arrive the same way, as `MSG`, `IMG` and `FILE` lines.
+   speak, and the line waits until then: what was said in several utterances is one message, one bubble on
+   the page and one line. While it waits, a line `SPEAKING <id>` tells the session that person speaks. Typed
+   text, images and files arrive the same way, as `MSG`, `IMG` and `FILE` lines.
 3. The session answers with `bin/voce-say --agent <agent> --re <id>`. The text reaches the page at once.
    Then `bin/tts` synthesizes it, `voce-say` posts the audio, and the page plays it through the same
    AudioContext that records. A single audio session records and plays, and the page knows exactly when
@@ -29,7 +30,8 @@
 4. Every 3 s, `voce-watch` reads the end of the session's transcript and its tmux pane, and posts the
    session's state (context size, model, busy, subagents, budget) to the page when it changes.
 5. When the session reads the lines, claude-watchd runs the watch's `seen` command, `voce-say --seen`: the
-   page says «letto» on those messages, and shows «…» in a bubble of the agent's while it works on the answer.
+   page says «letto» on those messages, and shows «…» in a bubble of the agent's while it works on the answer;
+   👀 on a message still being said, once the session read its `SPEAKING` line.
 
 
 ## Measured, and why the host does the speech

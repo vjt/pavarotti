@@ -21,25 +21,34 @@ Under /a/<id>/:
                                  text: "", audio: true, speech?, voiced?} in the inbox: the watcher
                                  transcribes it, then as above → 202 {id}. speech: ms over the page's level
                                  gate; voiced: ms RNNoise took for voice, when it ran. more=1&p=<page>: cut at
-                                 the page's cap while its person went on: speaking, as api/speaking {on: true}
+                                 the page's cap while its person went on: speaking, as api/speaking {on: true}.
+                                 The page cuts what a person says into pieces, and they are ONE message: its entry
+                                 is `open` from the first until the watcher hands it on (api/said), and a piece
+                                 that comes meanwhile is that message's, under its id: no entry, no event
     POST api/speaking  {on, p}   page <p> (the id of its event stream, api/events?p=) hears its person speak to this
                                  agent, or no longer does: a sentence open, or on its way here. Kept by that stream, whose
                                  end ends it: 409 for an `on` without one. The names speaking are speaking.json in the
                                  agent's data, for the watcher, which hands the session nothing of a person's spoken
                                  messages while that person speaks, then all of it as one; each name that leaves it puts
-                                 a <time>-<id>.quiet file in the inbox, at which the watcher looks again
+                                 a <time>-<id>.quiet file in the inbox, at which the watcher looks again. The pages get
+                                 the names too, event `speaking` [<name>, …] (and on connect): an open message says
+                                 «sto inviando» while its person speaks, «inviato per trascrizione» once not
     POST api/image?text=<caption>  (image/*: jpeg, png, gif, webp, heic) page → images/<name>.<ext>, kept,
                                  and <name>.json {id, time, text, image: "<name>.<ext>"} in the inbox
                                  → 202 {id}; GET api/image/<name>.<ext> shows it
     POST api/file?name=<its name>&text=<caption>  (any other file) page → files/<name>.<ext>, kept, and
                                  <name>.json {id, time, text, file: "<name>.<ext>", filename, size} in the inbox
                                  → 202 {id}; GET api/file/<name>.<ext> gives it back
-    POST api/heard  {id, text}   reply side: the transcript of an audio message → the pages
-    POST api/merged  {id, ids}   reply side (the watcher): spoken messages `ids` went to the session inside message
-                                 <id>'s line, as one: each gets `into` <id>, and is read, answered and held with it
-    POST api/seen  {ids}         reply side (bin/voce-say --seen, a watch's `seen` command in claude-watchd): the session
-                                 read these messages → each one not answered gets `seen`, the time, and the pages
-                                 `status` {id, state: "letto", seen}
+    POST api/heard  {id, text}   reply side: the transcript of a piece of spoken message <id>, added to its words → the
+                                 pages, `heard` {id, text}: all of them so far
+    POST api/said  {id}          reply side (the watcher): spoken message <id> went to the session, all its person said
+                                 as one line, or nothing of it was understood: no longer `open`, and what that person
+                                 says next is another message → the pages, `status` {id, state: "ricevuto", open: false}
+    POST api/seen  {ids?, speaking?}   reply side (bin/voce-say --seen, a watch's `seen` command in claude-watchd): the
+                                 session read these messages' lines → each one not answered gets `seen`, the time, and
+                                 the pages `status` {id, state: "letto", seen}. speaking: the messages whose SPEAKING
+                                 line it read (the watcher's: their person speaks on) → `noticed`, the time, and
+                                 `status` {id, noticed}: the page's 👀 on a message still open
     GET  api/events?p=<page>     Server-Sent Events to the agent's open pages: messages and their state;
                                  and `peer` {id, busy, bg, subs, wait, last} for each other agent the user
                                  opens: whether its session works, its background work, how many subagents
@@ -961,14 +970,16 @@ class Hub:
     def say(self, sender, text, wav=None, kept=None, hint=None, reply=None):
         """A message from the page, from `sender` {from, role}: its text, or a WAV to transcribe (text "" until
         /api/heard, `hint` for the watcher next to it), or an image (upload, kind) or a file (upload, ext, its name)
-        with its caption (the upload: upload_file's temporary file); `reply`, a quote(), when it answers another message."""
+        with its caption (the upload: upload_file's temporary file); `reply`, a quote(), when it answers another message.
+        A WAV is a piece of what its person says: one message, `open` from its first piece until the watcher hands it on
+        (said). A piece that comes meanwhile goes to the watcher under that message's id, and is no message of its own."""
         mid = secrets.token_hex(4)
         entry = {"id": mid, "time": now(), "who": "user", "text": text, "answered": False, **sender}
         msg = {"id": mid, "time": entry["time"], "text": text, **sender}
         if reply:
             entry["reply"], msg["re"] = reply, reply["id"]
         if wav is not None:
-            entry.update(audio=True, heard=False)
+            entry.update(audio=True, heard=False, open=True)
             msg.update(hint or {}, audio=True)
         base = self._name(mid)
         # the WAV or the file before the .json, which is what the watcher acts on
@@ -977,10 +988,21 @@ class Hub:
             msg.update(names)
             entry.update(names)
         with self.lock:
+            # what that person is saying: this piece is its, under its id; it answers what its first piece that does, does
+            saying = wav is not None and next((e for e in reversed(self.history)
+                                               if e.get("open") and e.get("from") == sender["from"]), None)
+            if saying:
+                msg["id"] = saying["id"]
+                if reply and "reply" not in saying:
+                    saying["reply"] = reply
+                    self._save()
             if wav is not None:
                 write_atomic(base + ".wav", wav)
             write_atomic(base + ".json", json.dumps(msg, ensure_ascii=False))
-            self.waiting[base + ".json"] = mid
+            if saying:
+                return saying
+            if wav is None:  # «ricevuto» once the watcher took it; a spoken one, once it handed it on (said)
+                self.waiting[base + ".json"] = mid
             self.history.append(entry)
             self._save()
             self._broadcast("msg", entry)
@@ -988,34 +1010,39 @@ class Hub:
         return entry
 
     def heard(self, mid, text):
+        """The words of a piece of spoken message `mid` ("": nothing understood), after those of its pieces before."""
         with self.lock:
             for e in reversed(self.history):
                 if e["id"] == mid and e.get("audio"):
-                    e["text"], e["heard"] = text, True
+                    e["text"], e["heard"] = " ".join(t for t in (e["text"], text) if t), True
                     self._save()
-                    self._broadcast("heard", {"id": mid, "text": text})
+                    self._broadcast("heard", {"id": mid, "text": e["text"]})
                     return len(self.pages)
         return None
 
-    def merged(self, mid, ids):
-        """Spoken messages `ids` went to the session inside message `mid`'s line: `into`, kept. How many it found."""
+    def said(self, mid):
+        """Spoken message `mid` went to the session, or nothing of it was understood: no longer `open`."""
         with self.lock:
-            found = [e for e in self.history if e["id"] in ids and e["id"] != mid and e["who"] == "user"]
-            for e in found:
-                e["into"] = mid
-            if found:
-                self._save()
-            return len(found)
+            for e in reversed(self.history):
+                if e["id"] == mid and e.get("audio"):
+                    e["open"] = False
+                    self._save()
+                    self._broadcast("status", {"id": mid, "state": "ricevuto", "open": False})
+                    return len(self.pages)
+        return None
 
-    def seen(self, ids):
-        """The session read these messages, and those merged into them: `seen`, the time, on each one not answered."""
+    def seen(self, ids, speaking):
+        """The session read the lines of messages `ids`: `seen`, the time, on each one not answered; and the SPEAKING
+        lines of messages `speaking`: `noticed`, the time."""
         with self.lock:
-            t = now()
-            found = [e for e in self.history if e["who"] == "user" and not e.get("answered") and not e.get("seen")
-                     and (e["id"] in ids or e.get("into") in ids)]
-            for e in found:
-                e["seen"] = t
-                self._broadcast("status", {"id": e["id"], "state": "letto", "seen": t})
+            t, found = now(), False
+            for e in self.history:
+                if e["who"] != "user" or e.get("answered"):
+                    continue
+                for key, lines, state in (("seen", ids, {"state": "letto"}), ("noticed", speaking, {})):
+                    if e["id"] in lines and not e.get(key):
+                        e[key], found = t, True
+                        self._broadcast("status", {"id": e["id"], **state, key: t})
             if found:
                 self._save()
             return len(self.pages)
@@ -1041,9 +1068,6 @@ class Hub:
         says the session was stopped with Esc, "restored" when it is the first since that says it no longer is, else None."""
         with self.lock:
             was, now_ = bool((self.state or {}).get("stopped")), bool(state.get("stopped"))
-            held = (state.get("stopped") or {}).get("ids")
-            if held:  # a line held holds what was merged into it
-                state["stopped"]["ids"] = [e["id"] for e in self.history if e.get("into") in held] + held
             self.state = state
             self._broadcast("agent", state)
             self._tell_peeks()
@@ -1059,8 +1083,9 @@ class Hub:
             entry.update(self.store(self._name(entry["id"]), *kept))
         with self.lock:
             answered = []
-            for e in self.history:  # a reply to one message answers it; one without `re` answers them all
-                if e["who"] == "user" and not e.get("answered") and (not re or re in (e["id"], e.get("into"))):
+            # a reply to one message answers it; one without `re` answers them all, but one still being said (open)
+            for e in self.history:
+                if e["who"] == "user" and not e.get("answered") and (e["id"] == re if re else not e.get("open")):
                     e["answered"] = True
                     answered.append(e["id"])
             self.history.append(entry)
@@ -1102,6 +1127,7 @@ class Hub:
                 self.page_ids[q] = page
             if self.state:
                 q.put(f"event: agent\ndata: {json.dumps(self.state)}\n\n".encode())
+            q.put(f"event: speaking\ndata: {json.dumps(self._speakers(), ensure_ascii=False)}\n\n".encode())
             if admin:
                 self.admins.add(q)
                 if self.settings:
@@ -1129,13 +1155,17 @@ class Hub:
                 self._speak(q, on)
             return bool(qs) or not on
 
+    def _speakers(self):
+        return sorted({self.present[s] for s in self.speaking})
+
     def _speak(self, q, on):
-        was = {self.present[s] for s in self.speaking}
+        was = self._speakers()
         (self.speaking.add if on else self.speaking.discard)(q)
-        names = {self.present[s] for s in self.speaking}
+        names = self._speakers()
         if names != was:
-            write_atomic(self.speaking_file, json.dumps(sorted(names), ensure_ascii=False))
-            if was - names:
+            write_atomic(self.speaking_file, json.dumps(names, ensure_ascii=False))
+            self._broadcast("speaking", names)
+            if set(was) - set(names):
                 self._quiet()
 
     def _quiet(self):
@@ -1917,7 +1947,7 @@ class Handler(BaseHTTPRequestHandler):
         m = VOICE_PATH.fullmatch(path)
         if not (m or path in ("api/reply", "api/reply-file", "api/heard", "api/state", "api/model-done", "api/settings-file",
                               "api/settings-done", "api/perms", "api/perm-answer", "api/replay-failed", "api/dialog",
-                              "api/dialog-gone", "api/request-done", "api/seen", "api/merged")):
+                              "api/dialog-gone", "api/request-done", "api/seen", "api/said")):
             return self.fail(404, "not found")
         # the reply side
         if self.peer() not in self.server.reply_from:
@@ -2042,15 +2072,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, err or "name, result, line")
             log(f"{self.client_address[0]} {agent['id']} model {res['name']} {res['result']}")
             return self.send(200, {"pages": hub.model_done(res)})
-        if path in ("api/seen", "api/merged"):
-            ids = obj.get("ids") if obj else None
-            if not (isinstance(ids, list) and 0 < len(ids) <= 50 and all(isinstance(i, str) and MSG_ID.fullmatch(i) for i in ids)):
-                return self.fail(400, err or "ids")
-            if path == "api/seen":
-                return self.send(200, {"pages": hub.seen(ids)})
-            if not (isinstance(obj.get("id"), str) and MSG_ID.fullmatch(obj["id"])):
-                return self.fail(400, "id")
-            return self.send(200, {"merged": hub.merged(obj["id"], ids)})
+        if path == "api/seen":
+            told = [obj.get(k, []) for k in ("ids", "speaking")] if obj else []
+            if not (any(told) and all(isinstance(ids, list) and len(ids) <= 50
+                                      and all(isinstance(i, str) and MSG_ID.fullmatch(i) for i in ids) for ids in told)):
+                return self.fail(400, err or "ids, speaking")
+            return self.send(200, {"pages": hub.seen(*told)})
+        if path == "api/said":
+            mid = obj.get("id") if obj else None
+            if not isinstance(mid, str):
+                return self.fail(400, err or "id")
+            pages = hub.said(mid)
+            if pages is None:
+                return self.fail(404, "no such spoken message")
+            return self.send(200, {"id": mid, "pages": pages})
         if path == "api/heard":
             mid, text = (obj.get("id"), obj.get("text")) if obj else (None, None)
             if not isinstance(mid, str) or not isinstance(text, str) or len(text) > MAX_SAY:

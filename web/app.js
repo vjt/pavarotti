@@ -179,10 +179,18 @@ function conv(text, bad = false) { st.conv = text; st.bad = bad; render(); }
 
 // ---- conversation
 
+// A spoken message is one, whatever the pieces the detector cut it into (the server's: one entry, `open` until the watcher
+// hands it to the session): «sto inviando» while its person speaks (the server's names, event `speaking`), «inviato per
+// trascrizione» once not, all of it at the host; 👀 when the session read the line that says so (the watcher's SPEAKING:
+// `noticed`). Then as any message.
+let speakers = new Set();
 function stamp(m) {
   const t = new Date(m.e.time).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
   // handed to the session but held by claude-watchd while it is stopped with Esc (halt, below): waiting, not received
-  const s = m.state !== "risposta" && halt.ids.has(m.e.id) ? "in attesa" : m.state;
+  const s = m.state !== "risposta" && halt.ids.has(m.e.id) ? "in attesa"
+    : m.e.open && m.state === "inviato"
+      ? (speakers.has(m.e.from) ? "sto inviando" : "inviato per trascrizione") + (m.e.noticed ? " 👀" : "")
+      : m.state;
   const state = m.e.who === "user" && s ? ` · ${s === "risposta" ? "risposto" : s}`
     : m.cut ? " · interrotta" : "";
   m.el.querySelector("small").textContent = t + state;
@@ -764,11 +772,13 @@ function upsert(e, state) {
     m = { e, el, state: e.answered ? "risposta" : e.who === "user" ? "inviato" : "" };
     msgs.set(e.id, m);
     log.insertBefore(el, footer);  // the messages, then the bar
-  } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
-    m.e = { ...m.e, ...e };
+  } else if (e !== m.e && !(m.e.heard && (!e.heard || e.text.length < m.e.text.length))) {
+    m.e = { ...m.e, ...e };  // an older copy never undoes a transcript, which only grows (a piece's words after another's)
   }
-  // a history says what the events it missed would have: answered, read by the session
-  if (!state && m.e.who === "user") state = m.e.answered ? "risposta" : m.e.seen ? "letto" : state;
+  // a history says what the events it missed would have: answered, read by the session, a spoken one handed to it
+  if (!state && m.e.who === "user") {
+    state = m.e.answered ? "risposta" : m.e.seen ? "letto" : m.e.open === false ? "ricevuto" : state;
+  }
   if (m.e.who === "claude" && m.e.time > lastReply) lastReply = m.e.time;
   // the words are drawn again only when they change (a transcript): a selection in them survives a state or a voice
   // coming, and a menu on them closes when they change
@@ -976,8 +986,8 @@ async function sendAudio(wav, ms, q) {
   try {
     const e = await post(`api/audio?${q}`, "audio/wav", wav);
     trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
-    upsert(e, "inviato");
-    if (!msgs.get(e.id).e.heard) conv("trascrivo…");
+    upsert(e, "inviato");  // a piece after the first: the message it is of, there already
+    if (st.conv === "invio…") conv("trascrivo…");  // unless its words came first
   } catch (err) {
     trace(`upload fail ${err.message} bytes=${wav.size} ms=${Math.round(performance.now() - t0)}${err.gone ? ` to=${a}` : ""}`);
     if (err.gone) return;
@@ -1051,19 +1061,26 @@ function connect() {
   es.addEventListener("heard", (ev) => {
     const h = JSON.parse(ev.data);
     const m = msgs.get(h.id);
+    // a piece transcribed: all the words of its message so far, more than before unless nothing of it was understood
+    const got = h.text !== (m ? m.e.text : "");
     if (m) upsert({ ...m.e, text: h.text, heard: true });
     trace(`heard id=${h.id} chars=${h.text.length}`);
     // a spoken message stops the reply once it is words: noise uploads too, and is heard as nothing
-    if (h.text) stopReply("utterance");
-    conv(h.text ? "capito" : "non capito", !h.text);
+    if (got) stopReply("utterance");
+    conv(got ? "capito" : "non capito", !got);
   });
+  // a message's new state, with what changed in its entry (seen, open); or only that (noticed)
   es.addEventListener("status", (ev) => {
-    const s = JSON.parse(ev.data);
-    const m = msgs.get(s.id);
-    if (s.state === "letto") readAt = performance.now();
-    if (m) upsert(s.seen ? { ...m.e, seen: s.seen } : m.e, s.state);
-    if (s.state === "risposta") return;
-    conv(s.state === "inviato" && m && m.e.audio && !m.e.heard ? "trascrivo…" : s.state);
+    const { id, state, ...more } = JSON.parse(ev.data);
+    const m = msgs.get(id);
+    if (state === "letto") readAt = performance.now();
+    if (m) upsert({ ...m.e, ...more }, state);
+    if (!state || state === "risposta") return;
+    conv(state === "inviato" && m && m.e.audio && !m.e.heard ? "trascrivo…" : state);
+  });
+  es.addEventListener("speaking", (ev) => {
+    speakers = new Set(JSON.parse(ev.data));
+    for (const m of msgs.values()) stamp(m);
   });
   // fills in what came while disconnected; the server is told anew whether its person speaks: this stream knows nothing,
   // and one before it, not yet known dead there, may still say so
@@ -2157,6 +2174,7 @@ function switchTo(id) {
   msgs.clear();
   lastReply = "";
   readAt = 0;
+  speakers = new Set();
   log.replaceChildren(footer);  // the bar stays: it is the log's end
   atEnd = true;
   showDown();

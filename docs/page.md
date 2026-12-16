@@ -14,7 +14,9 @@ The page's labels are Italian:
 | by the name: ⏸️ «pausa», 🎙️ «…», 👂 «ascolto», 🗣️ «sento…», 🔊 «risposta», 🙉 «muto» | paused, opening the microphone, listening, hearing speech, a reply playing, muted; the words on the state panel's first line |
 | ❗ on that glyph's corner | the last thing that happened went wrong: the panel's first line says what, in red |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
-| «inviato», «ricevuto», «letto», «risposto» | sent, taken by the host (a spoken one: transcribed), read by the session, answered |
+| «sto inviando», «inviato per trascrizione» (what you say, one bubble) | you speak, its pieces going to the host; you stopped, all of it there, being transcribed |
+| 👀 after either | the session knows you are speaking: it read the line that says so |
+| «inviato», «ricevuto», «letto», «risposto» | sent, taken by the host (a spoken one: transcribed, and handed on), read by the session, answered |
 | «…» in a bubble of the agent's, last in the conversation | the session read a message of yours and works on its answer |
 | «in attesa» | handed on, but held: the session was stopped with Esc |
 | «Sessione fermata con Esc · N messaggi in attesa (3 voce, 1 tg)», «Ripristina» (an admin's page) | an Esc in the session's terminal: until someone types there, every line of its watches waits, counted by watch. «Ripristina» has claude-watchdog type a line in the pane, which a person's input is: the lines go in at the end of that turn. Nothing else restores it. «ripristinata», or why not (a draft in the box, a dialog, a turn running) |
@@ -33,13 +35,19 @@ goes mute, ends, or sends only zeros is opened again, with no tap. «pausa» sen
 instead of throwing it away.
 
 **One message.** The detector cuts what you say at every pause of 0.9 s, and at 30 s (`END_MS`, `MAX_MS`); each
-piece is transcribed by itself, and its words show at once. The session gets them as one message, once you have
-stopped. The page tells the server while it hears you (`POST api/speaking`): a sentence open, one on its way to the
-server, and after one cut at 30 s (sent with `more=1`) until the quiet adds up to a pause. `voce-watch` holds your
-pieces meanwhile, and whenever another of them already waits to be transcribed
+piece is transcribed by itself. They are one message: one bubble, each piece's words added as they come, and one
+line to the session, once you have stopped. The page tells the server while it hears you (`POST api/speaking`): a
+sentence open, one on its way to the server, and after one cut at 30 s (sent with `more=1`) until the quiet adds up
+to a pause. `voce-watch` holds your pieces meanwhile, and whenever another of them already waits to be transcribed
 ([reference](reference.md#binvoce-watch-agent)). A sentence over a reply counts once it stops it. «pausa», «muto»,
 another agent in front and the page closed all end it: what was held goes. Something you type or attach goes at
 once, after what you had said. Nobody else's messages wait for you.
+
+The bubble comes with the first piece and says «sto inviando» while you speak, «inviato per trascrizione» once you
+do not: the host has all of it. A sentence started before the last was transcribed takes it back to «sto inviando».
+«ricevuto» when it went to the session, then as any message. When your first words are transcribed and you go on,
+the session gets a line that says you speak (`SPEAKING`), and 👀 by the state says it read it (the watch's `seen`
+command, as «letto»). A message that goes at once has neither the line nor the 👀.
 
 **The agent at work.** «letto» on a message says the session read it: claude-watchd runs `voce-say --seen` when it
 hands the lines to the model, as the watch's `seen` command ([setup](setup.md)); a watch without one never says

@@ -2,7 +2,8 @@
 // `seen` command) and the «…» bubble of the agent: there with the reading, gone with the reply, an idle state, a stop;
 // never without a reading, never for another person's message. api/speaking: on while a sentence is open and until its
 // upload is there, off after; one cut at its cap goes with more=1 and its person speaks on, until the quiet says not;
-// a noise tells nothing; every stream that opens is told again.
+// a noise tells nothing; every stream that opens is told again. What a person says: one bubble, «sto inviando» while that
+// person speaks (the server's names), «inviato per trascrizione» once not, 👀 when the session knows, «ricevuto» handed on.
 // usage: bun test-typing.js <app.js> <index.html>
 const { page, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
@@ -182,6 +183,46 @@ const talks = (P) => P.urls.filter((u) => u.url === "/a/claude/api/speaking").ma
     P.feed(-60, 30); P.feed(-15, 20); P.feed(-60, 30); await sleep(1200);
     check("an older server (404): the sentence goes, a few tries and no loop", P.posts.length === 1 && talks(P).length <= 4,
       String(talks(P).length));
+  }
+  // ---- what a person says: one bubble, and its state
+  {
+    const P = open();
+    await sleep(40);
+    const said = (id) => P.w.document.querySelector(`.msg[data-id="${id}"] > span`).textContent;
+    const status = () => P.w.document.getElementById("status").title;
+    const spoken = (o = {}) => ({ id: "0000aaaa", time: T(1), who: "user", text: "", audio: true, heard: false, open: true,
+                                  from: "x", role: "admin", answered: false, ...o });
+    P.es.emit("speaking", ["x"]);
+    P.es.emit("msg", spoken());
+    P.es.emit("status", { id: "0000aaaa", state: "inviato" });
+    check("its first piece, its person speaking: «sto inviando», no words yet", small(P, "0000aaaa") === " · sto inviando"
+      && said("0000aaaa") === "…", small(P, "0000aaaa"));
+    P.es.emit("heard", { id: "0000aaaa", text: "prima" });
+    P.es.emit("heard", { id: "0000aaaa", text: "prima seconda" });
+    check("each piece's words in the one bubble", said("0000aaaa") === "prima seconda"
+      && P.w.document.querySelectorAll("#log .msg").length === 1 && /· capito$/.test(status()), `${said("0000aaaa")} ${status()}`);
+    P.es.emit("heard", { id: "0000aaaa", text: "prima seconda" });
+    check("a piece with no words: the bubble as it was, «non capito» on the status line", said("0000aaaa") === "prima seconda"
+      && /· non capito$/.test(status()), status());
+    P.es.emit("msg", spoken({ text: "prima", heard: true }));
+    check("an older copy of it takes no words away", said("0000aaaa") === "prima seconda");
+    P.es.emit("status", { id: "0000aaaa", noticed: T(2) });
+    check("the session read its SPEAKING line: 👀", small(P, "0000aaaa") === " · sto inviando 👀", small(P, "0000aaaa"));
+    P.es.emit("speaking", []);
+    check("its person stopped: «inviato per trascrizione»", small(P, "0000aaaa") === " · inviato per trascrizione 👀", small(P, "0000aaaa"));
+    P.es.emit("speaking", ["bob"]);
+    check("somebody else speaks: not this one's", small(P, "0000aaaa") === " · inviato per trascrizione 👀");
+    P.es.emit("status", { id: "0000aaaa", state: "ricevuto", open: false });
+    check("handed to the session: «ricevuto»", small(P, "0000aaaa") === " · ricevuto", small(P, "0000aaaa"));
+    read(P, "0000aaaa", 3);
+    check("then as any message: «letto»", small(P, "0000aaaa") === " · letto");
+  }
+  {
+    const P = open([{ id: "0000aaaa", time: T(1), who: "user", text: "detto", audio: true, heard: true, open: false, from: "x", answered: false },
+      { id: "0000bbbb", time: T(2), who: "user", text: "sto", audio: true, heard: true, open: true, from: "x", answered: false }]);
+    await sleep(60);
+    check("history: a spoken one handed on, one still being said", small(P, "0000aaaa") === " · ricevuto"
+      && small(P, "0000bbbb") === " · inviato per trascrizione", [small(P, "0000aaaa"), small(P, "0000bbbb")].join("|"));
   }
   console.log(`${pass}/${pass + fail}`);
   process.exit(fail ? 1 : 0);
