@@ -42,8 +42,12 @@ if [ -n "${STT_GPU_PCI:-}" ]; then
   if r=$(readlink -e "/dev/dri/by-path/pci-$STT_GPU_PCI-render"); then dargs="--device $r"
   else echo "stt: no GPU at $STT_GPU_PCI, STT_DOCKER_ARGS as is" >&2; fi
 fi
+# Mesa's shader cache outlives the container: compiled in it, it died with it, and every run compiled whisper's
+# Vulkan pipelines again (R9700, 19 s of speech: 2.1 s instead of 2.6 s end to end).
+mkdir -p "$V/cache/mesa"
 # shellcheck disable=SC2086 # dargs is a list of docker flags
-${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" $dargs -v "$V/models:/m:ro" -v "$dir:/in:ro" "${STT_IMAGE:-voice-whisper}" bash -c '
+${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" $dargs -v "$V/models:/m:ro" -v "$dir:/in:ro" \
+  -v "$V/cache/mesa:/cache" -e MESA_SHADER_CACHE_DIR=/cache "${STT_IMAGE:-voice-whisper}" bash -c '
   w() { whisper-cli -m "/m/$1" -f /tmp/a.wav -l "$2" -t "$3" -nt "${@:4}"; }
   ffmpeg -nostdin -loglevel error -y -i "/in/$4" -ar 16000 -ac 1 /tmp/a.wav || exit
   case $2 in

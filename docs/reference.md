@@ -42,7 +42,8 @@ docker build --network host --build-arg WHISPER_GPU=vulkan --build-arg BASE=debi
 ```
 
 `bin/stt` then needs `STT_IMAGE=voice-whisper-vulkan` and `STT_DOCKER_ARGS="--device /dev/dri"` in that
-machine's `voice.env`.
+machine's `voice.env`. Mesa's shader cache lives in `cache/mesa` (mounted into each run): without it every run
+compiled the Vulkan pipelines again, about 0.5 s.
 
 ## Telegram: `bin/tg-voice` and the skill
 
