@@ -797,7 +797,20 @@ function upsert(e, state) {
   if (isNew && e.who === "user") { atEnd = true; showDown(); }
   else if (isNew && !atEnd) $("down").classList.add("new");
   showTyping();
+  showSaying();
   return isNew;
+}
+
+// Its person speaking, and no spoken message of theirs open on the server yet: the first piece goes only at a pause or at
+// the cap, up to 30 s in, and the message's bubble comes with it. Meanwhile one bubble of the page's own says «sto
+// parlando», at the log's end; the message's bubble takes its place. talk.want is what api/speaking is told.
+const saying = Object.assign(document.createElement("div"), { className: "msg user" });
+saying.append(Object.assign(document.createElement("span"), { textContent: "…" }),
+              Object.assign(document.createElement("small"), { textContent: "sto parlando" }));
+function showSaying() {
+  const open = [...msgs.values()].some((m) => m.e.open && m.e.who === "user" && !(m.e.from && me && m.e.from !== me.name));
+  if (!talk.want || open) return saying.remove();
+  if (!saying.isConnected) { log.insertBefore(saying, footer); atEnd = true; showDown(); }
 }
 
 // The agent at work on its answer: one «…» bubble of its own at the log's end, as a spoken message's until its words
@@ -1263,6 +1276,7 @@ const talk = { want: false, told: false, ups: 0, busy: false };
 function talking() {
   talk.want = Boolean((st.utt && !st.utt.barge) || st.more !== null || talk.ups);
   tellTalk();
+  showSaying();
 }
 async function tellTalk() {
   if (talk.busy) return;
