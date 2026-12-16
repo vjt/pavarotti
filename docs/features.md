@@ -1,8 +1,10 @@
 # Features
 
 - **voce**, a spoken conversation from a phone: «parla» (talk) opens the microphone once and keeps it
-  open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host
-  and handed to the session, and the reply is shown, synthesized on the host and played by the page.
+  open; a voice activity detector in the page cuts it into utterances, each one is transcribed on the host,
+  what was said goes to the session as one message once the person stops speaking, and the reply is shown,
+  synthesized on the host and played by the page. The page says when the session has read a message, and
+  shows «…» while it works on the answer.
 - **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
 - **One page per agent** (a Claude Code session), each with its own history, inbox and icon; **users** whose
   link opens a set of agents, switched in place with a tap on the name (one Home-screen app for all of them),

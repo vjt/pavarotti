@@ -115,10 +115,11 @@ const st = {
   loaded: false,    // history shown once: later loads (reconnections) play what they bring
   // detector
   floor: null, pre: [], preMs: 0, overMs: 0, utt: null,
+  more: null,       // ms of quiet since a sentence was cut at its cap while it went on (null: none was)
   frames: 0, peak: -100,  // since the last level line
 };
 const msgs = new Map();  // id → {e, el, state}
-const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, risposta: 3 };
+const RANK = { "non inviato": 0, inviato: 1, ricevuto: 2, letto: 3, risposta: 4 };
 
 function trace(ev) {
   fetch(at("api/trace"), {
@@ -766,6 +767,9 @@ function upsert(e, state) {
   } else if (e !== m.e && !(m.e.heard && !e.heard)) {  // an older copy never undoes a transcript
     m.e = { ...m.e, ...e };
   }
+  // a history says what the events it missed would have: answered, read by the session
+  if (!state && m.e.who === "user") state = m.e.answered ? "risposta" : m.e.seen ? "letto" : state;
+  if (m.e.who === "claude" && m.e.time > lastReply) lastReply = m.e.time;
   // the words are drawn again only when they change (a transcript): a selection in them survives a state or a voice
   // coming, and a menu on them closes when they change
   const said = words(m.e);
@@ -782,7 +786,22 @@ function upsert(e, state) {
   // the log follows (toEnd) while the reader is at its end, or when the message is the reader's own
   if (isNew && e.who === "user") { atEnd = true; showDown(); }
   else if (isNew && !atEnd) $("down").classList.add("new");
+  showTyping();
   return isNew;
+}
+
+// The agent at work on its answer: one «…» bubble of its own at the log's end, as a spoken message's until its words
+// come. While the session read a message of mine (`letto`: its watch's `seen` command, voce-say --seen; without one,
+// never) after its newest reply, works, and was not stopped with Esc. Its state is polled: one older than the reading
+// counts as working, so the bubble comes with the reading; it goes with the reply, or the first state that says idle.
+const typing = Object.assign(document.createElement("div"), { className: "typing", textContent: "…", title: "sta rispondendo" });
+let lastReply = "", readAt = 0, sessAt = 0;  // the newest reply's time (the server's); when a reading, and a state, came
+function showTyping() {
+  const mine = (e) => e.who === "user" && !(e.from && me && e.from !== me.name);
+  const on = Boolean(sess) && !halt.on && (sess.busy || sessAt < readAt)
+    && [...msgs.values()].some((m) => m.state === "letto" && mine(m.e) && (m.e.seen || "") >= lastReply);
+  if (!on) return typing.remove();
+  if (typing.nextElementSibling !== footer) log.insertBefore(typing, footer);
 }
 
 // the author of the last bubble in the log ("" mine, or none)
@@ -952,6 +971,8 @@ async function openFile(e) {
 async function sendAudio(wav, ms, q) {
   conv("invio…");
   const t0 = performance.now(), a = cur.id;
+  talk.ups++;
+  if (q.includes("more=1")) talk.told = true;  // the server takes it for speaking: whatever comes of it, told when not
   try {
     const e = await post(`api/audio?${q}`, "audio/wav", wav);
     trace(`upload ok id=${e.id} bytes=${wav.size} audio=${ms} ms=${Math.round(performance.now() - t0)}`);
@@ -962,6 +983,9 @@ async function sendAudio(wav, ms, q) {
     if (err.gone) return;
     if (!err.quiet) conv(`invio fallito: ${err.message}`, true);
     failed("(voce)", () => sendAudio(wav, ms, q));
+  } finally {
+    talk.ups--;
+    talking();
   }
 }
 
@@ -998,7 +1022,7 @@ async function load() {
 let es = null;
 function connect() {
   if (document.hidden) return;  // the return to the front connects
-  const a = cur.id, me = new EventSource(at("api/events"));
+  const a = cur.id, me = new EventSource(at(`api/events?p=${PAGE}`));
   es = me;
   // the user's other agents: busy, and the time of their newest reply (the dot)
   es.addEventListener("peer", (ev) => peer(JSON.parse(ev.data)));
@@ -1036,11 +1060,14 @@ function connect() {
   es.addEventListener("status", (ev) => {
     const s = JSON.parse(ev.data);
     const m = msgs.get(s.id);
-    if (m) upsert(m.e, s.state);
+    if (s.state === "letto") readAt = performance.now();
+    if (m) upsert(s.seen ? { ...m.e, seen: s.seen } : m.e, s.state);
     if (s.state === "risposta") return;
     conv(s.state === "inviato" && m && m.e.audio && !m.e.heard ? "trascrivo…" : s.state);
   });
-  es.onopen = () => { if (st.bad) conv(""); load(); if (perms.open) psync(false); };  // fills in what came while disconnected
+  // fills in what came while disconnected; the server is told anew whether its person speaks: this stream knows nothing,
+  // and one before it, not yet known dead there, may still say so
+  es.onopen = () => { if (st.bad) conv(""); load(); if (perms.open) psync(false); talk.told = null; tellTalk(); };
   es.onerror = async () => {
     if (me.readyState !== EventSource.CLOSED) return conv("riconnessione…", true);
     // closed for good: the server said no, or it is down
@@ -1198,13 +1225,41 @@ function bargeIn(db, u) {
   trace(`barge-in at s=${(st.ctx.currentTime - st.playAt).toFixed(1)} db=${db.toFixed(0)} ` +
         `speech=${Math.round(u.speech)} peak=${st.playPeak.toFixed(0)}`);
   stopReply("barge");
+  talking();
 }
 
 // ---- listening
 
 function vadReset() {
-  st.pre = []; st.preMs = 0; st.overMs = 0;
+  st.pre = []; st.preMs = 0; st.overMs = 0; st.more = null;
   if (st.utt) { trace(`utt cut ms=${Math.round(st.utt.ms)}`); st.utt = null; render(); }
+  talking();
+}
+
+// The server knows while this page hears its person speak to the agent in front (api/speaking): a sentence open (one
+// over a reply, once it stopped it), the quiet after one cut at its cap (st.more), an upload on its way. Meanwhile the
+// watcher hands the session nothing of what that person said, then all of it as one message. It is kept there by this
+// page's event stream (PAGE), whose end ends it: every stream that opens is told again (connect: told null), and what
+// did not get there is sent again while the stream lives.
+const PAGE = Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+const talk = { want: false, told: false, ups: 0, busy: false };
+function talking() {
+  talk.want = Boolean((st.utt && !st.utt.barge) || st.more !== null || talk.ups);
+  tellTalk();
+}
+async function tellTalk() {
+  if (talk.busy) return;
+  talk.busy = true;
+  while (talk.want !== talk.told && es && es.readyState !== EventSource.CLOSED) {
+    const on = talk.want, to = es;
+    const r = await fetch(at("api/speaking"), { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({ on, p: PAGE }) }).catch(() => null);
+    if (to !== es) continue;  // another stream since: that one starts from nothing
+    if (r && r.ok) talk.told = on;
+    else if (r && r.status < 500) break;  // no stream of this page there yet (its opening tells again), or an older server
+    else await new Promise((f) => setTimeout(f, 1000));
+  }
+  talk.busy = false;
 }
 
 // x: the samples; v: RNNoise's voice probability for each, when the microphone goes through it
@@ -1221,7 +1276,7 @@ function frame(x, v, rate) {
   // -70 dB empty, 0 dB (a shout into the phone) 88%: normal speech, peaking -12..-6 on the iPhone, sits at 70-80%
   $("meter").style.width = `${Math.max(0, Math.min(100, ((db + 70) / 80) * 100))}%`;
   if (!st.on || st.muted) {
-    if (st.pre.length || st.utt) vadReset();
+    if (st.pre.length || st.utt || st.more !== null) vadReset();
     return;
   }
   if (st.floor === null) st.floor = db;
@@ -1240,11 +1295,14 @@ function frame(x, v, rate) {
     st.preMs += fms;
     while (st.preMs - fms > PREROLL_MS + START_MS) st.preMs -= (st.pre.shift().length / rate) * 1000;
     st.overMs = over ? st.overMs + fms : 0;
+    // cut at its cap, the sentence went on: its person speaks until the quiet since adds up to END_MS, as it ends one
+    if (st.more !== null && !over && (st.more += fms) >= END_MS) { st.more = null; talking(); }
     if (st.overMs >= START_MS) {
       st.utt = { chunks: st.pre, ms: st.preMs, speech: st.overMs, under: 0, t0: now, barge: playing };
-      st.pre = []; st.preMs = 0; st.overMs = 0;
+      st.pre = []; st.preMs = 0; st.overMs = 0; st.more = null;
       trace(`utt start floor=${st.floor.toFixed(0)} db=${db.toFixed(0)}` + (strict ? ` strict play=${playing ? 1 : 0}` : ""));
       render();
+      talking();
     }
     return;
   }
@@ -1255,6 +1313,7 @@ function frame(x, v, rate) {
   if (u.barge && !st.playing) {  // the reply ended by itself: an ordinary utterance now, but only the
     u.barge = false;               // speech from here on counts (what came before may be the reply's echo)
     u.speech = 0;
+    talking();
   }
   if (u.barge) {  // over a reply: speech, steady, or nothing
     if (u.under >= BARGE_GAP_MS) {
@@ -1267,9 +1326,11 @@ function frame(x, v, rate) {
   }
   if (u.under >= END_MS || u.ms >= MAX_MS) {
     st.utt = null;
+    if (u.under < END_MS) st.more = u.under;  // cut while it went on
     render();
     uttSend(u, rate, u.ms >= MAX_MS ? "cap" : "end");
     pump();
+    talking();
   }
 }
 
@@ -1280,7 +1341,8 @@ function uttSend(u, rate, why) {
   // how much of it was speech, for the host: whisper makes up stock phrases on noise («Thank you.»)
   const voiced = u.chunks.reduce((a, c) => a + c.voiced, 0);
   const re = takeReply();  // a reply bar over the box: the sentence said answers that message
-  const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}${re ? `&re=${re}` : ""}`;
+  const q = `speech=${Math.round(u.speech)}${st.rnn ? `&voiced=${Math.round(voiced)}` : ""}${re ? `&re=${re}` : ""}`
+    + (st.more !== null ? `&more=1&p=${PAGE}` : "");  // the server takes its person for still speaking, with the file
   trace(`utt ${why} ms=${Math.round(u.ms)} ${q.replace("&", " ")} bytes=${wav.size}`);
   sendAudio(wav, Math.round(u.ms), q);
 }
@@ -1529,6 +1591,7 @@ const models = () => (sess && Array.isArray(sess.models) ? sess.models : []);  /
 
 function showState(s) {
   sess = s;
+  sessAt = performance.now();
   const bar = $("ctxbar");
   bar.style.width = `${Math.min(100, (100 * s.used) / CTX_FULL)}%`;  // full at CTX_FULL, past the red line
   bar.classList.toggle("warn", s.used >= CTX_WARN && s.used <= CTX_BAD);
@@ -1540,6 +1603,7 @@ function showState(s) {
   showBudget(s.budget);
   showWatchd(s.watchd);
   showHalt(s.stopped);
+  showTyping();
   // the agents' list shows the state of the one in front: its glyphs, its model
   if (pop === "state" || pop === "agents" || (pop === "watchd" && s.watchd)) openPop(pop);
 }
@@ -2091,6 +2155,8 @@ function switchTo(id) {
   try { localStorage.setItem(`voce-agent-${home}`, id); } catch { /* the page's own at the next start */ }
   showAgent();
   msgs.clear();
+  lastReply = "";
+  readAt = 0;
   log.replaceChildren(footer);  // the bar stays: it is the log's end
   atEnd = true;
   showDown();

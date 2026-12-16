@@ -14,7 +14,8 @@ The page's labels are Italian:
 | by the name: ⏸️ «pausa», 🎙️ «…», 👂 «ascolto», 🗣️ «sento…», 🔊 «risposta», 🙉 «muto» | paused, opening the microphone, listening, hearing speech, a reply playing, muted; the words on the state panel's first line |
 | ❗ on that glyph's corner | the last thing that happened went wrong: the panel's first line says what, in red |
 | «trascrivo…», «capito», «non capito» | transcribing, understood, nothing understood |
-| «inviato», «ricevuto», «risposto» | sent, handed to the session, answered |
+| «inviato», «ricevuto», «letto», «risposto» | sent, taken by the host (a spoken one: transcribed), read by the session, answered |
+| «…» in a bubble of the agent's, last in the conversation | the session read a message of yours and works on its answer |
 | «in attesa» | handed on, but held: the session was stopped with Esc |
 | «Sessione fermata con Esc · N messaggi in attesa (3 voce, 1 tg)», «Ripristina» (an admin's page) | an Esc in the session's terminal: until someone types there, every line of its watches waits, counted by watch. «Ripristina» has claude-watchdog type a line in the pane, which a person's input is: the lines go in at the end of that turn. Nothing else restores it. «ripristinata», or why not (a draft in the box, a dialog, a turn running) |
 | ❓ cards over the buttons (an admin's page): «1. …», «2. …» | a dialog open in the session's terminal, its lines as on screen and a button per option: claude-watchdog presses that key if the same dialog is still there. Hidden while a permission request waits (its 🔐 card is that dialog). «risposto», «non più a schermo», «chiusa» |
@@ -30,6 +31,23 @@ is the level: empty at -70 dB, normal speech at about three quarters. While list
 page asks to keep the screen on, because a locked screen closes the microphone. A microphone track that
 goes mute, ends, or sends only zeros is opened again, with no tap. «pausa» sends the sentence being said,
 instead of throwing it away.
+
+**One message.** The detector cuts what you say at every pause of 0.9 s, and at 30 s (`END_MS`, `MAX_MS`); each
+piece is transcribed by itself, and its words show at once. The session gets them as one message, once you have
+stopped. The page tells the server while it hears you (`POST api/speaking`): a sentence open, one on its way to the
+server, and after one cut at 30 s (sent with `more=1`) until the quiet adds up to a pause. `voce-watch` holds your
+pieces meanwhile, and whenever another of them already waits to be transcribed
+([reference](reference.md#binvoce-watch-agent)). A sentence over a reply counts once it stops it. «pausa», «muto»,
+another agent in front and the page closed all end it: what was held goes. Something you type or attach goes at
+once, after what you had said. Nobody else's messages wait for you.
+
+**The agent at work.** «letto» on a message says the session read it: claude-watchd runs `voce-say --seen` when it
+hands the lines to the model, as the watch's `seen` command ([setup](setup.md)); a watch without one never says
+it. While a message of yours is «letto», later than the agent's newest reply, and the session works, a bubble of
+the agent's with «…» is the last of the conversation, as a spoken message's own before its words. It comes with
+«letto» and goes with the reply, with the session's state when that says idle, or with an Esc. The state is read every
+3 s and sent when it changes: a turn that ends sooner, without a reply, leaves the bubble until the next state, a minute
+at most.
 
 **Mute.** «muto», beside «parla», keeps the microphone open and throws away what it hears: nothing is
 recorded or sent, nothing stops a reply, and the replies play as while listening. A sentence being said
@@ -248,5 +266,5 @@ ending `ctx= clock= mic= muted= as=` (the context's state and time, the micropho
 -100, and `navigator.audioSession.state`, `-` where there is none), `visible visible|hidden ctx= clock= mic= as=`. A
 `clock` that stands still between two lines means a context that does not render. The gates' constants, at the top
 of `app.js`: while a reply plays the detector listens only over `PLAY_MIN_DB` (-28 dB), and `BARGE_MS` (550) of speech
-stop it.
+stop it. The server's own log has each `POST …/api/speaking`: when a page's person started and stopped speaking.
 `/speech-test.html` is a diagnostic of the phone's own recognition and synthesis.

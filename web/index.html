@@ -200,6 +200,9 @@
   .msg b.from.person { color: hsl(var(--h) 65% 36%); }
   @media (prefers-color-scheme: dark) { .msg b.from.person { color: hsl(var(--h) 70% 72%); } }
   .msg.dim { color: var(--dim); font-style: italic; }
+  /* the agent at work on its answer: its bubble, a spoken message's «…» (app.js, showTyping); no message, no .msg */
+  .typing { align-self: flex-start; padding: .45rem .7rem; border-radius: .9rem; border-bottom-left-radius: .2rem;
+            background: var(--it); border: 1px solid var(--line); color: var(--dim); font-style: italic; }
   .msg img { display: block; max-width: 100%; max-height: 40vh; border-radius: .6rem; cursor: zoom-in; }
   /* a native player for a video: a video file, or the address of one in the words (the link stays) */
   .msg video { display: block; max-width: 100%; margin: .3rem 0 .1rem; max-height: 40vh; border-radius: .6rem; background: #000; }

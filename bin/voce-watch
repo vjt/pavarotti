@@ -14,11 +14,17 @@
 #                                    (IMG <id> FROM=… ROLE=… SPEAK=… RE=… <path> "<caption>"). A message without them
 #                                    (written before users had names) has none: the line is as it was.
 #   {id, time, text:"", audio:true}  spoken, with <same name>.wav next to it. bin/stt transcribes the WAV
-#                                    (the remote when it answers, here otherwise), the same MSG line,
-#                                    `voce-say --heard` puts the words on the page, both files removed.
+#                                    (the remote when it answers, here otherwise), `voce-say --heard` puts the
+#                                    words on the page, both files removed, and the words wait in held.jsonl
+#                                    (release below): the page cuts what a person says at every pause and at
+#                                    its cap, and the session gets it whole, ONE MSG line, once that person no
+#                                    longer speaks (speaking.json, the server's: its page hears a sentence, or
+#                                    is sending one) and no other spoken message of theirs waits here. The
+#                                    line has the id of the last, and the server is told the others went
+#                                    inside it (voce-say --merged): a reply to it answers them all.
 #                                    Nothing understood (empty, or one of whisper's stock phrases for noise
 #                                    and silence: PHANTOM below, or NOISE without a short clear phrase heard
-#                                    by the page) = heard "" and NO MSG line. Optional speech, voiced: ms the
+#                                    by the page) = heard "" and no words of it. Optional speech, voiced: ms the
 #                                    page heard over its level gate, and as voice by RNNoise.
 #   {id, time, text, image: "<name>"} an image, <name> in <agent>/images/ where it stays (only the .json is
 #                                    removed): ONE line `IMG <id> <absolute path> "<caption as a JSON string>"`,
@@ -62,6 +68,8 @@
 #                                    "choice":<choice>,"by":"<from>"}'` (the daemon checks the dialog on screen is still <id>),
 #                                    as above. Neither is a .json: a watcher from before them would have handed them to the
 #                                    session as a MSG, and skips them. VOCE_WATCHDOG: the command (default claude-watchdog).
+# <time>-<id>.quiet                  the server's: somebody no longer speaks. Removed; what is held is looked at again, as
+#                                    after every file here (release). Not a .json, for the same reason.
 # <time>-<id>.replay: {replay: "<id>", time}   a page's «ascolta» on reply <id>, never spoken (speech off): `voce-say
 #                                    --voice <id>` synthesizes it (bin/tts, the voices the reply was sent with) and posts
 #                                    it for the pages waiting, in the background (never holds up a message); the outcome
@@ -120,6 +128,8 @@ elif [[ -n ${WATCHD_DIR:-} ]]; then PROJ="$HOME/.claude/projects/$(sed 's/[^A-Za
 else PROJ=; fi
 WSTATE=${WATCHD_STATE:-}  # claude-watchd's state file of this session: its watches and its schedule
 HANDED="$DATA/handed.ids"
+HELD="$DATA/held.jsonl"          # spoken messages understood and not handed on yet (release)
+SPEAKING="$DATA/speaking.json"   # the server's: the names of the people who speak now
 # claude-watchd's refusal of a prompt after an Esc (its problems.submit, the engine's words after `refused: `)
 STOPPED='refused: the session was stopped'
 WATCHDOG=${VOCE_WATCHDOG:-claude-watchdog}
@@ -278,6 +288,7 @@ bad() {
 text_msg() {
   local f=$1 line
   if line=$(jq -er "$WHO"' "MSG \(.id | tostring)\(who) \(.text | tojson)"' "$f" 2>/dev/null); then
+    release "$(jq -r '.from // ""' "$f")"
     tell "$line"
     rm -f -- "$f"
   else
@@ -286,7 +297,7 @@ text_msg() {
 }
 
 audio_msg() {
-  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms line
+  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms
   id=$(jq -er '.id | tostring' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
   [[ -f $wav ]] || { bad "$f" "audio message without its .wav"; return; }
   audio_ms=$(( ($(stat -c %s "$wav") - 44) / 32 ))   # 16 kHz, 16-bit, mono
@@ -314,10 +325,42 @@ audio_msg() {
        elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
     | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
   [[ $noise == true* ]] && text=
-  [[ -n $text ]] && line=$(jq -er --arg t "$text" "$WHO"' "MSG \(.id | tostring)\(who) \($t | tojson)"' "$f") && tell "$line"
+  [[ -n $text ]] && jq -c --arg t "$text" '. + {text: $t}' "$f" >> "$HELD"
   heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || tell "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
   rm -f -- "$f" "$wav"
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
+}
+
+# What was said and not handed on yet: held.jsonl, a line per spoken message understood, its inbox .json with the words as
+# text. Run after every file of the inbox: each person's go to the session as ONE MSG line (the id, role and speak of the
+# last, the words joined, RE of the first that answers a message) unless that person still speaks (speaking.json) or
+# another spoken message of theirs waits in the inbox. Either ends with a file here (the message; a .quiet from the server
+# for whoever stops speaking, its own restart included), so nothing held is left behind. The server is told first which
+# went inside the line. $1: a person whose words go now whatever (a typed message of theirs follows: the order kept).
+release() {
+  local who line ids
+  [[ -s $HELD ]] || return 0
+  while IFS= read -r who <&4; do
+    if [[ $who != "${1-$'\n'}" ]]; then
+      jq -e --arg w "$who" 'any(.[]; . == $w)' "$SPEAKING" >/dev/null 2>&1 && continue
+      jq -en --arg w "$who" 'any(inputs; .audio == true and (.from // "") == $w)' "$INBOX"/*.json >/dev/null 2>&1 && continue
+    fi
+    line=$(jq -rs --arg w "$who" "$WHO"' map(select((.from // "") == $w))
+      | (last + {text: (map(.text) | join(" ")), re: (map(.re | strings) | first)})
+      | "MSG \(.id | tostring)\(who) \(.text | tojson)"' "$HELD" 2>/dev/null)
+    ids=$(jq -r --arg w "$who" 'select((.from // "") == $w) | .id | tostring' "$HELD" 2>/dev/null)
+    [[ -n $line ]] || { held_bad "unreadable held messages"; return; }
+    (( $(wc -l <<<"$ids") > 1 )) && tail -n 50 <<<"$ids" | "${SAY[@]}" --merged "${ids##*$'\n'}" >/dev/null 2>&1
+    tell "$line"
+    log "said id=${ids##*$'\n'} parts=$(wc -l <<<"$ids")"
+    # a line that stays here is handed on again at the next file
+    jq -c --arg w "$who" 'select((.from // "") != $w)' "$HELD" > "$HELD.new" && mv -f -- "$HELD.new" "$HELD" ||
+      { held_bad "held messages not rewritten"; return; }
+  done 4< <(jq -r '.from // ""' "$HELD" 2>/dev/null | awk '!seen[$0]++')
+}
+held_bad() {
+  mv -f -- "$HELD" "$INBOX/.bad-held.jsonl"
+  tell "VOCE-WATCH-ERROR $1, kept as .bad-held.jsonl"
 }
 
 # An image (IMG, in images/) or any other file (FILE, in files/): the line names where it stays, only the .json goes.
@@ -332,6 +375,7 @@ kept_msg() {
   fi
   if [[ $p == *.heic ]] && magick "$p" -quality 90 "${p%.heic}.jpg" 2>/dev/null; then p=${p%.heic}.jpg; fi
   if line=$(jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null); then
+    release "$(jq -r '.from // ""' "$f")"
     tell "$line"
     rm -f -- "$f"
   else
@@ -748,6 +792,7 @@ emit() {
   local f=$1 name kind
   name=${f##*/}
   [[ $name != .* && -f $f ]] || return 0
+  if [[ $name == *.quiet ]]; then rm -f -- "$f"; return; fi
   if [[ $name == *.replay ]]; then replay_msg "$f"; return; fi
   if [[ $name == *.request ]]; then request_msg "$f"; return; fi
   [[ $name == *.json ]] || return 0
@@ -792,9 +837,11 @@ INW_CHILD=$INW_PID
 while IFS= read -r l <&3; do
   [[ $l == "Watches established." ]] && break
 done
-for f in "$INBOX"/*.json "$INBOX"/*.replay "$INBOX"/*.request; do emit "$f"; done
+for f in "$INBOX"/*.json "$INBOX"/*.replay "$INBOX"/*.request "$INBOX"/*.quiet; do emit "$f"; release; done
+release
 while IFS= read -r name <&3; do
   emit "$INBOX/$name"
+  release
 done
 tell "VOCE-WATCH-ERROR inotifywait ended"
 exit 1

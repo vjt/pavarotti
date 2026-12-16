@@ -106,8 +106,12 @@ Run the watcher as a watch of the session. With claude-watchd, add it to `.claud
 session's working directory:
 
 ```json
-{ "watches": [ { "name": "voce", "argv": ["bash", "/path/to/pavarotti/bin/voce-watch", "claude"] } ] }
+{ "watches": [ { "name": "voce", "argv": ["bash", "/path/to/pavarotti/bin/voce-watch", "claude"],
+                 "seen": ["/path/to/pavarotti/bin/voce-say", "--agent", "claude", "--seen"] } ] }
 ```
+
+`seen` is optional: claude-watchd runs it when the session reads the watch's lines, and the page then says «letto»
+on those messages and shows the agent at work on its answer. Without it the page shows neither.
 
 Then tell the session what the lines mean, for example in its `CLAUDE.md`:
 
