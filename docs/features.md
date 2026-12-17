@@ -8,8 +8,9 @@
 - **Barge-in**: talking over a reply stops it, and what you said is sent as usual.
 - **One page per agent** (a Claude Code session), each with its own history, inbox and icon; **users** whose
   link opens a set of agents, switched in place with a tap on the name (one Home-screen app for all of them),
-  with an unread dot for the others. The server enforces each user's list on every request. A user is a person,
-  with a name and a role: the session knows who said what, and the others' messages show their name.
+  with an unread dot for the others, the same on every device of a person. The server enforces each user's list on
+  every request. A user is a person, with a name and a role: the session knows who said what, and the others'
+  messages show their name.
 - **Typing and files both ways**: a multi-line text box; images and any other file from the phone (photo
   library, camera, files, paste), and files from the session back to the phone. Links in any message; audio files
   and links play in a player bar over the buttons, videos in native players; pictures full screen, zoomable, browsable.

@@ -180,7 +180,9 @@ agent that several people talk to, the bubbles of the others carry their name on
 The agent's replies go to everybody's page.
 
 **Agents.** A tap on the name or the avatar lists the agents the link opens, with their avatar, their state (✨ or 💤,
-as the header's), and a dot for a reply not seen yet; the same dot shows by the name. The one in front is framed, with
+as the header's), and a dot for a reply not seen yet; the same dot shows by the name. Seen is a person's, not a
+device's: the server keeps the time of the newest reply of each agent that person has seen (`api/read`, `read.json`)
+and tells their other open pages, so a reply shown on one device has no dot on the others. The one in front is framed, with
 its model under its name (the others' state, from the server, has no model). Each row ends with ↺ «azzera», for
 anyone but a viewer, and a bell: ↺ asks for confirmation, then clears that agent's context (below); the bell is lit
 while that agent's replies come to this person's phones as notifications, struck through when silenced (kept by the
@@ -260,8 +262,9 @@ has one line per reply, `push <agent>: <owner> <send|here|off|front>, …` (`?` 
 - It is encrypted for the device (RFC 8291) and signed with VAPID (RFC 8292), with a TTL of a day.
 - A tap opens the app with that agent in front, and an agent's notifications go away when it is in front.
 - **The badge** on the app's icon (Badging API) counts the replies pushed and not read yet, over all the agents
-  of the app; an agent's count goes when it is in front. iOS shows it only for a Home-screen app (16.4+) whose
-  notifications are allowed; elsewhere without the API, nothing happens.
+  of the app; an agent's count goes when it is in front, and the count of one whose replies were seen on another
+  device goes when the app next opens (nothing tells a closed app: until then the icon keeps it). iOS shows it only
+  for a Home-screen app (16.4+) whose notifications are allowed; elsewhere without the API, nothing happens.
 - A 404 or 410 from the push service drops the subscription.
 - The container needs outbound HTTPS to the push services.
 

@@ -58,7 +58,7 @@ const $ = (id) => document.getElementById(id);
 // request goes under its path, with the cookie that opens it.
 const home = location.pathname.split("/")[2];
 let cur = { id: home, title: $("title").textContent, icon: Boolean($("avatar")) };
-let agents = [];  // [{id, title, icon, busy, last}]: the agents this page's link opens, from api/history
+let agents = [];  // [{id, title, icon, busy, last, read}]: the agents this page's link opens, from api/history
 // Who this page is, {name, role}, from api/history: on an agent that several people talk to, the bubbles of the
 // others carry their name. A viewer cannot clear the session or switch its model (the server says no).
 let me = null;
@@ -1032,6 +1032,7 @@ async function load() {
     st.loaded = true;
     if (st.bad) conv("");
     loadAsks();
+    unnotify();  // with this history's list: the badge is what it says unread
   } catch (err) {
     trace(`load fail a=${a} cur=${cur.id} ${err.name} ${err.message}`.slice(0, 180));
     if (a === cur.id) conv(`storia: ${err.message}`, true);
@@ -1047,8 +1048,9 @@ function connect() {
   if (document.hidden) return;  // the return to the front connects
   const a = cur.id, me = new EventSource(at(`api/events?p=${PAGE}`));
   es = me;
-  // the user's other agents: busy, and the time of their newest reply (the dot)
+  // the user's other agents: busy, and the time of their newest reply (the dot); what this person saw on another page
   es.addEventListener("peer", (ev) => peer(JSON.parse(ev.data)));
+  es.addEventListener("read", (ev) => sawElsewhere(JSON.parse(ev.data)));
   es.addEventListener("msg", (ev) => {
     const e = JSON.parse(ev.data);
     if (upsert(e) && e.who === "claude") conv("risposta");
@@ -2027,24 +2029,44 @@ function modelDone(m) {
 
 // ---- the agents: a tap on the name lists those this page's link opens; a tap on another one puts it in front
 
-// seen: agent → the time of its newest reply shown on this page (kept by this browser); an agent whose newest reply
-// is later has a dot, in the list and by the name. An agent met for the first time starts as seen.
-let seen = {};
-try { seen = JSON.parse(localStorage.getItem("voce-seen")) || {}; } catch { /* no storage: dots for this page only */ }
-function saw(id, t) {
-  if (typeof t !== "string" || (seen[id] || "") >= t) return;
-  seen[id] = t;
-  try { localStorage.setItem("voce-seen", JSON.stringify(seen)); } catch { /* for this page only */ }
+// seen: agent → the time of its newest reply this person has seen, on any of their pages: the server keeps it (api/read)
+// and says what the other pages saw (`read` in api/history's agents, `read` events); an agent whose newest reply is later
+// has a dot, in the list and by the name. An agent met for the first time starts as seen ("" while it has no reply).
+const seen = new Map();
+// whether it is news here: a time only moves forward
+function seenTo(id, t) {
+  if (typeof t !== "string" || (seen.has(id) && seen.get(id) >= t)) return false;
+  seen.set(id, t);
+  return true;
 }
-const isUnread = (a) => a.id !== cur.id && Boolean(a.last) && a.last > (seen[a.id] || "");
+const tellSeen = (id, t) => fetch(at("api/read", id), { method: "POST", headers: { "Content-Type": "application/json" },
+                                                        body: JSON.stringify({ time: t }) });
+// seen on this page: the server is told, once for all the replies of a history
+function saw(id, t) {
+  if (seenTo(id, t)) queueMicrotask(() => { if (seen.get(id) === t) tellSeen(id, t).catch(() => {}); });
+}
+// Once: what this browser kept before the server did (voce-seen) goes to the server; the key goes when it has answered.
+try {
+  const kept = Object.entries(JSON.parse(localStorage.getItem("voce-seen")) || {});
+  for (const [id, t] of kept) seenTo(id, t);
+  Promise.all(kept.map(([id, t]) => tellSeen(id, t))).then(() => localStorage.removeItem("voce-seen")).catch(() => {});
+} catch { /* no storage: nothing kept */ }
+const isUnread = (a) => a.id !== cur.id && Boolean(a.last) && a.last > (seen.get(a.id) || "");
 const others = () => agents.filter((a) => a.id !== cur.id);
 
 function showAgents(list) {
   agents = list;
-  const met = agents.filter((a) => seen[a.id] === undefined);
-  for (const a of met) seen[a.id] = a.last || "";
-  if (met.length) try { localStorage.setItem("voce-seen", JSON.stringify(seen)); } catch { /* for this page only */ }
+  for (const a of agents) {
+    seenTo(a.id, a.read);
+    if (!seen.has(a.id)) saw(a.id, a.last || "");
+  }
   renderAgents();
+}
+// seen on another page of this person: the dot goes here too, and its count from the badge
+function sawElsewhere(r) {
+  if (!seenTo(r.agent, r.time)) return;
+  renderAgents();
+  unbadge().catch(() => {});
 }
 // The name opens the list when there is something to do in it: another agent to put in front, or, for whoever may act,
 // the agent's context to clear and its model to switch (a link of one agent too). Then it is dotted.
@@ -2203,7 +2225,6 @@ function switchTo(id) {
   renderAgents();
   load();
   connect();
-  unnotify();
 }
 
 // ---- the session's permissions: its .claude/settings.local.json, on an admin's page only (the server answers nobody else,
@@ -3546,8 +3567,9 @@ async function pushCheck() {
   $("notify").hidden = false;
 }
 
-// In front, the agent's notifications are read: they go, as Telegram's do; the other agents' stay, and so does their
-// count on the app's icon.
+// In front, the agent's notifications are read: they go, as Telegram's do; the other agents' stay, and so does the count
+// on the app's icon of those with a dot. With each history (load): a page back in front knows what came meanwhile, and
+// what its person saw elsewhere, only from the list it brings.
 function unnotify() {
   if (canPush) navigator.serviceWorker.ready.then((reg) => reg.getNotifications())
     .then((ns) => ns.forEach((n) => { if (!(n.data && n.data.agent) || n.data.agent === cur.id) n.close(); })).catch(() => {});
@@ -3555,11 +3577,13 @@ function unnotify() {
 }
 
 // The app icon's badge (sw.js counts the pushed replies per agent): the agent in front has none left, nor has an agent
-// this page no longer opens; the badge is the rest, or nothing. Where there is no Badging API, nothing.
+// this page no longer opens, nor one without its dot, whose replies this person saw on another device: this one learns
+// it here, when the app opens (nothing tells a closed app). The badge is the rest, or nothing. Where there is no
+// Badging API, nothing.
 async function unbadge() {
   if (!navigator.setAppBadge || !window.caches) return;
   const store = await caches.open("voce-badge"), r = await store.match("counts"), n = r ? await r.json() : {};
-  for (const id of Object.keys(n)) if (id === cur.id || (agents.length && !agents.some((a) => a.id === id))) delete n[id];
+  for (const id of Object.keys(n)) if (id === cur.id || (agents.length && !agents.some((a) => a.id === id && isUnread(a)))) delete n[id];
   await store.put("counts", new Response(JSON.stringify(n)));
   const sum = Object.values(n).reduce((a, b) => a + b, 0);
   await (sum ? navigator.setAppBadge(sum) : navigator.clearAppBadge());
@@ -3600,7 +3624,6 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (!es || es.readyState === EventSource.CLOSED) connect();
-  unnotify();
   pump();
 });
 if ("serviceWorker" in navigator) {
@@ -3625,7 +3648,6 @@ async function start() {
   }
   connect();
   await load();
-  unnotify();  // after the list: the badge forgets the agents this page no longer opens
 }
 render();
 start().then(() => pushCheck()).catch(() => {});

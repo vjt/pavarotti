@@ -242,7 +242,7 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - The page's link `/a/<id>/?t=<token>` carries a user's token. If that user opens agent `<id>`, the server
     sets a cookie `voce_<id>` with `Path=/a/<id>/`, and for a user of several agents a cookie `voce` with
     `Path=/a/`, which the page's requests to its other agents carry.
-  - Every page route under `/a/<id>/` (history, events, sending, speaking, files, voices, push, clear, model, trace)
+  - Every page route under `/a/<id>/` (history, events, sending, speaking, files, voices, push, clear, model, read, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
   - `api/settings` (the session's `.claude/settings.local.json`, read and saved), `api/rules` (Claude Code's verdict on
@@ -276,6 +276,7 @@ agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [
                    role, icon?}]}, written by voce-agent
 vapid.pem          the Web Push key
 icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-agent user icon), kept
+read.json          {name: {agent: time}}: the newest reply of each agent each person has seen (api/read, the unread dot)
 <agent>/
   history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them. A
                    message read by the session has `seen`, the time; a spoken one is `open` until the watcher handed

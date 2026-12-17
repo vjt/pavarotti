@@ -52,7 +52,7 @@ Under /a/<id>/:
     GET  api/events?p=<page>     Server-Sent Events to the agent's open pages: messages and their state;
                                  and `peer` {id, busy, bg, subs, wait, last} for each other agent the user
                                  opens: whether its session works, its background work, how many subagents
-                                 work and wait, the time of its newest reply (the page's unread dot).
+                                 work and wait, the time of its newest reply (the page's unread dot, with api/read).
                                  A page connecting puts a {wake: true} file in the inbox, at most every
                                  WAKE_EVERY seconds: the watcher gets the transcriber ready
     POST api/reply  {text, re?, tts?}  reply side (bin/voce-say) → the pages. tts {voice?, remote?}: the piper
@@ -74,9 +74,9 @@ Under /a/<id>/:
                                  choice as it was
     POST api/replay-failed  {id, error}   reply side (voce-say --voice): that voice could not be made → the page waiting
     GET  api/history             the last messages, for a reloaded page or a session that lost its own;
-                                 for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify}]: those
-                                 its user opens, this one included (the page's switcher; notify: this person's
-                                 choice, api/notify), and `me` {name, role, speak}
+                                 for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify, read}]:
+                                 those its user opens, this one included (the page's switcher; notify: this person's
+                                 choice, api/notify; read: api/read), and `me` {name, role, speak}
     POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, models?,
                      budget?, watchd?, stopped?}   reply side:
                                  the session's context fill, model, whether it is working (and since when, at
@@ -123,6 +123,12 @@ Under /a/<id>/:
                                  synthesis when not. A message from the page carries its sender's `speak`
     POST api/notify  {on}        page: its person wants the replies of this agent as notifications, or not (kept, per
                                  person and agent, notify.json; on by default); api/history's `agents` carry it
+    POST api/read  {time}        page: its person has seen this agent's replies up to the one of `time`, the newest it
+                                 showed ("": an agent met before its first reply). Kept per person, for all their agents
+                                 ($VOCE_DATA/read.json {name: {agent: time}}), where a time only moves forward → 200
+                                 {read}, the time kept, and that person's open pages, whatever agent each shows, event
+                                 `read` {agent, time}; api/history's `agents` carry it (`read`; null: never met). An agent
+                                 whose `last` is later has the page's unread dot: the same on every device of a person
     POST api/trace  {ev}         the page's microphone and playback events, to the log
     GET  api/settings            an admin's page only (403 for anyone else): the session's .claude/settings.local.json as
                                  its watcher last posted it {path, exists, hash, size, mtime_ns, text, backups, problem}
@@ -341,6 +347,8 @@ MAX_DIALOGS = 8
 # claude-watchdog requests asked from the pages (unstop, a dialog's answer): what each one was, until its outcome comes
 REQ_KEEP = 50
 MSG_ID = re.compile(r"[0-9a-f]{8}")  # a message's id (Hub.say)
+# the time of a reply a person has seen (api/read), as now() writes it: such strings sort as their times; "": none yet
+TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)?")
 
 
 def now():
@@ -709,6 +717,14 @@ class Hub:
         data = f"event: {event}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
         for q in self.admins if admins else self.pages:
             q.put(data)
+
+    def tell(self, name, event, obj):
+        """An event to the open pages of one person here."""
+        data = f"event: {event}\ndata: {json.dumps(obj)}\n\n".encode()
+        with self.lock:
+            for q, who in self.present.items():
+                if who == name:
+                    q.put(data)
 
     @staticmethod
     def settings_meta(m):
@@ -1212,6 +1228,8 @@ class Agents:
         self.lock = threading.Lock()
         self.list, self.users, self.stamp, self.checked = [], [], None, 0.0
         self.hubs = {}
+        # read.json: person → {agent: the time of its newest reply that person has seen}, on any of their pages
+        self.read = json.loads(read_file(os.path.join(data, "read.json")) or b"{}")
         self.get(None)
         log(f"agents: {', '.join(a['id'] for a in self.list) or 'none'}; users: {len(self.users)}")
 
@@ -1268,6 +1286,20 @@ class Agents:
             if aid not in self.hubs:
                 self.hubs[aid] = Hub(os.path.join(self.data, aid), self.keep)
             return self.hubs[aid]
+
+    def read_to(self, name, aid, t):
+        """`name` has seen agent `aid`'s replies up to the one of time `t` (api/read): kept, and that person's open pages
+        told, whatever agent each shows. A time only moves forward: the one kept, returned."""
+        with self.lock:
+            mine = self.read.setdefault(name, {})
+            if aid in mine and t <= mine[aid]:
+                return mine[aid]
+            mine[aid] = t
+            write_atomic(os.path.join(self.data, "read.json"), json.dumps(self.read, ensure_ascii=False))
+            hubs = list(self.hubs.values())
+        for h in hubs:
+            h.tell(name, "read", {"agent": aid, "time": t})
+        return t
 
     def here(self):
         """The people with a voce page open, on any agent, on any device. Each open page has one event stream, on the
@@ -1688,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
             hubs = [(a, self.server.agents.hub(a["id"])) for a in self.opens(agent)]  # none for the reply side
             me = self.sender(agent) if hubs else None  # who the page is: the others' messages show their name
             agents = [{"title": a["title"], "icon": os.path.exists(os.path.join(h.data, ICONS[0])), **h.peer(),
-                       "notify": h.chose("notify", me["from"]),
+                       "notify": h.chose("notify", me["from"]), "read": self.server.agents.read.get(me["from"], {}).get(a["id"]),
                        **({"perms": len(h.perms or []), "dialogs": len(h.dialogs)} if me["role"] == "admin" else {})}
                       for a, h in hubs]
             return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
@@ -1821,6 +1853,14 @@ class Handler(BaseHTTPRequestHandler):
             hub.choose(kind, who, on)
             log(f"{self.client_address[0]} {agent['id']} {kind} {who} {int(on)}")
             return self.send(200, {kind: on})
+        if path == "api/read":
+            if not self.cookie_ok(agent):
+                return self.fail(401, "token")
+            obj, err = self.body()
+            t = obj.get("time") if obj else None
+            if not isinstance(t, str) or not TIME.fullmatch(t):
+                return self.fail(400, err or "time")
+            return self.send(200, {"read": self.server.agents.read_to(self.sender(agent)["from"], agent["id"], t)})
         if path == "api/settings":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
