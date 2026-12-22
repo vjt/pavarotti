@@ -212,7 +212,7 @@ user only.
   what last happened to the conversation («inviato», «trascrivo…», an error whole), are in its label and on the
   first line of the panel a tap on it opens, red for an error.
 - **The state**, after it: ✨ while the session works; else ⏳ with the count of the background work it waits on
-  (commands run in the background, Monitors, background agents); 💤 when it does neither. Its subagents, smaller: ✨
+  (commands run in the background, Monitors, background agents, workflows); 💤 when it does neither. Its subagents, smaller: ✨
   with how many work, ⏳ with how many wait on background work of their own. The same glyphs, larger, in the agents
   list; in the panel, the session's on its block's first line (the session's own state only) and each subagent's on
   its block, with its count of background jobs. A tap on them opens the panel, as on the bar. Only the glyph moves,
@@ -222,7 +222,8 @@ user only.
 - **A tap on the bar** opens a panel, in blocks: the status, whole (above); working (✨, with the spinner's verb and
   since when) or idle (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
   (description, then model, start, last tool and when), the running ones and those finished in the last 10
-  minutes; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
+  minutes; each workflow in a block of its own under its name, with how many of its agents work and how many have
+  finished in all, its agents drawn as the subagents, with their phase; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
   hour, against the budget line), the reset under it, then the rest of claude-tgbot's `/bolletta` lines
   (today's share, when the tokens run out at this pace if they do before the reset, Anthropic's status), with
   the age of its sample.

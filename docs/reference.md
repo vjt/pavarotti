@@ -140,6 +140,10 @@ The session's state is collected from these places:
 - **The subagents**: Claude Code's `subagents/agent-*.jsonl` of the last 4 hours with their `.meta.json`: shown while
   written in the last 15 minutes, or while they wait on background work; finished ones for 10 minutes; each with
   its activity (its turn ended: `wait`; its hand-back: finished).
+- **A workflow's agents** (the Workflow tool): `subagents/workflows/<run id>/agent-*.jsonl`, read the same way, each with
+  the run it belongs to (`flow`) and its `phase`; `flows` gives each run's name (its script's file name) and how many of
+  its agents ended, from the run's `journal.jsonl`: their meta never says so. One cut off with its run is not shown.
+  How many wait in the workflow's queue is not known: Claude Code keeps that in memory only.
 - **The activity**, the session's and each subagent's alike, one path in the watcher (`activity`), the server
   (`activity_ok`) and the page (`actLines`): from the end of its transcript, whether it works and its last tool
   call, the tool, when it was made (`tat`) and `run` while no result for it came yet; the page shows it as the last

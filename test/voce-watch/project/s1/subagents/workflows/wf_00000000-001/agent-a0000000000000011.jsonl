@@ -1,0 +1,2 @@
+{"type":"user","isSidechain":true,"agentId":"a0000000000000011","timestamp":"2026-01-01T10:20:00.000Z","message":{"role":"user","content":"Read the nginx logs."}}
+{"type":"assistant","isSidechain":true,"agentId":"a0000000000000011","timestamp":"2026-01-01T10:20:05.000Z","message":{"model":"claude-test","role":"assistant","content":[{"type":"tool_use","id":"toolu_1101","name":"Bash","input":{"command":"zgrep x"}}],"stop_reason":"tool_use"}}

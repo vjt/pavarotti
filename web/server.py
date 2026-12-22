@@ -77,12 +77,13 @@ Under /a/<id>/:
                                  for a page, also `agents` [{id, title, icon, busy, bg, subs, wait, last, notify, read}]:
                                  those its user opens, this one included (the page's switcher; notify: this person's
                                  choice, api/notify; read: api/read), and `me` {name, role, speak}
-    POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, models?,
+    POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, flows?, models?,
                      budget?, watchd?, stopped?}   reply side:
                                  the session's context fill, model, whether it is working (and since when, at
                                  what), what it does (activity_ok: its last tool call, the background work it
                                  waits on), its running subagents (each with its own, and wait) and just
-                                 finished ones, the models it may be
+                                 finished ones, a workflow's agents too (flow, phase; flows
+                                 [{id, name, ended}]: the runs), the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
                                  its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
                                  the pages (event `agent`, and on connect). stopped {held, since, ids}: the session was
@@ -310,8 +311,8 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 # FROM=<name>: no space, quote or =.
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
-STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "models",
-              "budget", "watchd", "stopped")
+STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "flows",
+              "models", "budget", "watchd", "stopped")
 # Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
 # push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
 MAX_STATE = 16384
@@ -602,7 +603,13 @@ def state_ok(st):
                 and all(isinstance(s[k], t) for s in st.get("subs", []) for k, t in
                         (("desc", str), ("model", str), ("start", int), ("tool", str), ("last", int)))
                 and all(isinstance(s["desc"], str) and isinstance(s["at"], int) for s in st.get("done", []))
-                and all(isinstance(st.get(k, []), list) for k in ("subs", "done", "models"))
+                and all(isinstance(st.get(k, []), list) for k in ("subs", "done", "flows", "models"))
+                # a workflow's agents name it by its run id (flow), with their phase; flows: each run's name and how many
+                # of its agents ended
+                and all(isinstance(s.get(k, ""), str) and len(s.get(k, "")) <= 80
+                        for s in (*st.get("subs", []), *st.get("done", [])) for k in ("flow", "phase"))
+                and all(isinstance(f["id"], str) and len(f["id"]) <= 80 and isinstance(f["name"], str) and len(f["name"]) <= 80
+                        and type(f["ended"]) is int and f["ended"] >= 0 for f in st.get("flows", []))
                 and len(st.get("models", [])) <= 8
                 and all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in st.get("models", []))
                 and (st.get("budget") is None or isinstance(st["budget"]["at"], int)

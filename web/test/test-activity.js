@@ -1,6 +1,7 @@
 // what an agent does in the state panel, the session and each subagent drawn by the one renderer: its last tool call on
 // a line of its own, a past one with the time it was made ("ultimo: SendMessage 13:20"), the current one only while it
 // still runs (no result yet); what it waits on in the background on another line, by name, never a count of jobs.
+// A workflow's agents are in a block of their own, under its name.
 // usage: bun test-activity.js <app.js> <index.html>
 const { page, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
@@ -62,6 +63,20 @@ const BASE = { used: 1000, window: 200000, model: "claude-opus-5-5" };
   const w = session();
   check("session working: its running call, since when; what runs in the background, by name",
         JSON.stringify(w) === JSON.stringify(["in corso: Bash da 1m", "in background: Build the image · Watch the deploy"]), JSON.stringify(w));
+
+  // a workflow: a block of its own, under its name, its agents in it; the plain subagents' block counts only its own
+  P.es.emit("agent", { ...BASE, busy: false, bg: 1, waits: ["log-sweep"], flows: [{ id: "wf_1", name: "log-sweep", ended: 7 }],
+                       subs: [SUBS[1], { desc: "find:nginx", model: "fable", phase: "Find", flow: "wf_1", start: now() - 600, tool: "Bash", last: now() - 5, tat: now() - 120, run: true }],
+                       done: [{ desc: "find:mail", at: now() - 60, flow: "wf_1" }] });
+  await sleep(1100);
+  const blocks = [...pop.querySelectorAll(":scope > section")].map((b) => ({ head: b.querySelector("p").textContent.trim(),
+    subs: [...b.querySelectorAll(".sub")].map((x) => x.textContent) }));
+  const plain = blocks.find((b) => /^subagenti:/.test(b.head)), flow = blocks.find((b) => /log-sweep/.test(b.head));
+  check("workflow: its name, how many work and how many ended in all", flow && flow.head === "workflow log-sweep: 1 al lavoro, 7 finiti", JSON.stringify(blocks));
+  check("workflow: its agents in its own block, the phase on the agent's line",
+        flow && flow.subs.length === 2 && /find:nginx/.test(flow.subs[0]) && /fable · Find · da 10m/.test(flow.subs[0]) && /find:mail/.test(flow.subs[1]), JSON.stringify(flow));
+  check("workflow: none of its agents among the plain subagents", plain && plain.head === "subagenti: 1 al lavoro" && plain.subs.length === 1, JSON.stringify(plain));
+  check("workflow: its agents count in the header's glyphs", /2/.test($("busy").textContent), $("busy").textContent);
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

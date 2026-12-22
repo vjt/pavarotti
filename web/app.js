@@ -1774,21 +1774,30 @@ function sessionLines(s) {
   const dot = s.used > CTX_BAD ? "🔴" : s.used >= CTX_WARN ? "🟠" : "🟢";
   own.append(first, ...actLines(s, busy).map((l) => para(l, true)), para(`${dot} contesto ${ktok(s.used)} token · ${modelName(s.model)}`));
   out.push(own);
+  // the subagents the session launched itself, then each workflow's (flow, the run's id), in a block under its name
   const subs = s.subs || [], done = (s.done || []).filter((d) => Date.now() / 1000 - d.at < 600);
-  if (subs.length || done.length) {
-    const box = document.createElement("section"), c = counts(s), idle = subs.filter((a) => a.wait && !a.bg).length;
-    box.append(para(`subagenti: ${[c.subs && `${c.subs} al lavoro`, c.wait && `${c.wait} in attesa del background`,
-                                   idle && `${idle} ${idle === 1 ? "fermo" : "fermi"}`,
-                                   done.length && `${done.length} ${done.length === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
-    for (const a of subs) {
-      box.append(subBlock(a.desc, [`${a.model} · da ${ago(a.start)}`, ...actLines(a, !a.wait)], false,
-                          glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
-    }
-    for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
-    out.push(box);
+  const plain = (l) => l.filter((a) => !a.flow);
+  if (plain(subs).length || plain(done).length) out.push(subsBlock("subagenti", plain(subs), plain(done), plain(done).length));
+  for (const f of s.flows || []) {
+    const of = (l) => l.filter((a) => a.flow === f.id);
+    if (of(subs).length || of(done).length) out.push(subsBlock(`workflow ${f.name}`, of(subs), of(done), f.ended));
   }
   if (s.budget) out.push(budgetBlock(s.budget));
   return out;
+}
+// Some subagents in one block: its title with how many work, wait and ended, then one block each, running then finished
+// (`ended` counts them all: a workflow's, those that finished longer ago too).
+function subsBlock(title, subs, done, ended) {
+  const box = document.createElement("section"), c = counts({ subs }), idle = subs.filter((a) => a.wait && !a.bg).length;
+  box.append(para(`${title}: ${[c.subs && `${c.subs} al lavoro`, c.wait && `${c.wait} in attesa del background`,
+                                idle && `${idle} ${idle === 1 ? "fermo" : "fermi"}`,
+                                ended && `${ended} ${ended === 1 ? "finito" : "finiti"}`].filter(Boolean).join(", ")}`, true));
+  for (const a of subs) {
+    box.append(subBlock(a.desc, [[a.model, a.phase, `da ${ago(a.start)}`].filter(Boolean).join(" · "), ...actLines(a, !a.wait)], false,
+                        glyphs(document.createElement("span"), { busy: !a.wait, bg: a.bg || 0 })));
+  }
+  for (const a of done) box.append(subBlock(a.desc, `finito ${ago(a.at)} fa`, true));
+  return box;
 }
 // What an agent does, the session and each subagent alike (the watcher's activity), a line each: its last tool call, a
 // past one with the time it was made, unless it still runs (no result for it yet: the current one, since when); the

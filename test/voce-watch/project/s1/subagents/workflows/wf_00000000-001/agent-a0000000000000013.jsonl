@@ -1,0 +1,2 @@
+{"type":"user","isSidechain":true,"agentId":"a0000000000000013","timestamp":"2026-01-01T10:20:00.000Z","message":{"role":"user","content":"Read the cron logs."}}
+{"type":"user","isSidechain":true,"agentId":"a0000000000000013","timestamp":"2026-01-01T10:20:09.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}

@@ -1,0 +1,6 @@
+{"type":"launched","inputSha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+{"type":"started","key":"v2:1","agentId":"a0000000000000011","label":"find:nginx","phase":"Find"}
+{"type":"started","key":"v2:2","agentId":"a0000000000000012","label":"find:mail","phase":"Find"}
+{"type":"started","key":"v2:3","agentId":"a0000000000000013","label":"find:cron","phase":"Find"}
+{"type":"result","key":"v2:2","agentId":"a0000000000000012","result":{"findings":[]}}
+{"type":"started","key":"v2:4","agentId":"a0000000000000014"}

@@ -33,7 +33,7 @@ fi
 pass=0 fail=0
 check() {  # <name> <jq filter over the state, true when it holds>
   if jq -e "$2" "$T/state.json" >/dev/null; then pass=$((pass + 1)); echo "ok   $1"
-  else fail=$((fail + 1)); echo "FAIL $1"; jq -c '{tool, tat, run, bg, waits, busy, subs, done}' "$T/state.json"; fi
+  else fail=$((fail + 1)); echo "FAIL $1"; jq -c '{tool, tat, run, bg, waits, busy, subs, done, flows}' "$T/state.json"; fi
 }
 sub() { printf '(.subs // [] | map(select(.desc == "%s")) | first)' "$1"; }
 check "handed back with a Monitor left open: done, not working" \
@@ -56,8 +56,17 @@ check "a message that resumes its parent is no background work, one that resumes
 check "its last tool still running (no result yet): running, since when it was called" \
   "$(sub "messaged its parent and its child, a command running") | .tool == \"Bash\" and .run == true and .tat == 1767262160
    and .wait == null"
-check "the session: its last call a past one, with when it was made; waiting on its command, by its description" \
-  '.tool == "Read" and .tat == 1767261603 and .run == null and .busy == false and .bg == 1 and .waits == ["Build the image"]'
+check "a workflow's agent at work: shown, with its workflow and its phase" \
+  "$(sub "find:nginx") | .flow == \"wf_00000000-001\" and .phase == \"Find\" and .model == \"fable\" and .run == true and .wait == null"
+check "a workflow's agent with its result in the journal: done, in its workflow" \
+  "$(sub "find:mail") == null and any(.done[]; .desc == \"find:mail\" and .flow == \"wf_00000000-001\")"
+check "a workflow's agent interrupted, no result: neither at work nor done" \
+  "$(sub "find:cron") == null and all(.done[]; .desc != \"find:cron\")"
+check "the workflow: its name, how many of its agents ended" \
+  '.flows == [{id: "wf_00000000-001", name: "log-sweep", ended: 1}]'
+check "a plain subagent names no workflow" "$(sub "waiting on its command") | has(\"flow\") | not"
+check "the session: its last call a past one, with when it was made; waiting on its command, by its description, and on its workflow, by name" \
+  '.tool == "Read" and .tat == 1767261603 and .run == null and .busy == false and .bg == 2 and .waits == ["Build the image", "log-sweep"]'
 check "the session and a subagent: the same fields of what they do" \
   "([.tool, .tat, .run, .bg, .waits] | map(type)) == ($(sub "waiting, its last call a message to main") | [.tool, .tat, .run, .bg, .waits] | map(type))"
 if python3 -I -B -c 'import importlib.util, json, sys

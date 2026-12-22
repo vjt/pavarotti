@@ -95,7 +95,8 @@
 #   oldest three; `wait` on a subagent that is not working (its turn ended: waiting, or idle without any);
 # - from its tmux pane (claude running in $WATCHD_DIR), as claude-tgbot's /status reads it: busy, which wins
 #   over the transcript's, since when and the spinner's text (work);
-# - its subagents (sub_entry below), and the models it may be switched to;
+# - its subagents, a workflow's agents too, with their workflow (sub_entry and flow_entry below), and the models it
+#   may be switched to;
 # - its watches and scheduled tasks (watchd_state below), from claude-watchd's state file, when it runs this as a watch;
 # - stopped {held, since, ids} while claude-watchd's prompts are refused because the session was stopped with Esc (its state
 #   file's problems.submit starts with STOPPED below, stop_state): the lines it holds, by watch (its `held`); since when
@@ -200,20 +201,22 @@ tell() {
 # the agent's own parent starts nothing it waits on: the parent's end goes to the parent's parent (measured 2026-12-06
 # over every transcript: of the agents a subagent resumed, the notices of its children land in its transcript, 6 of 6,
 # its parent's never, 0 of 2; the parent is the meta's parentAgentId). Not known: work started before a /clear (another
-# transcript), and anything started with & or nohup. The whole file is read, through grep: ~50 ms for 11 MB.
-BG_RE='in background with ID: |moved to the background \(ID: |Monitor started \(task |Async agent launched successfully|Resuming agent |task-notification>|Successfully stopped task: |"toolEndsTurn":true'
+# transcript), and anything started with & or nohup. A workflow (the Workflow tool) is one task. The whole file is read, through grep: ~50 ms for 11 MB.
+BG_RE='in background with ID: |Workflow launched in background|moved to the background \(ID: |Monitor started \(task |Async agent launched successfully|Resuming agent |task-notification>|Successfully stopped task: |"toolEndsTurn":true'
 BG_JQ='# The tasks a transcript started in the background and has not seen end, by id: a Bash run in the background (or
-# moved there), a Monitor, a background agent (or one resumed by SendMessage). An end is its <task-notification>
+# moved there), a Monitor, a background agent (or one resumed by SendMessage), a workflow (named by its script'\''s
+# file, <name>-<run id>.js: its call has no description). An end is its <task-notification>
 # (completed, failed, killed, stopped: a user line, or a queued_command attachment in a subagent'\''s transcript) or a
 # TaskStop; a subagent'\''s hand-back (toolEndsTurn, a field of the line: the words quoted do not count) ends them all.
 # A start counts only as the harness'\''s own words, a tool result that starts with them: quoted anywhere else,
-# they do not; a resume of $parent (the agent'\''s parent) is no start. Each open task with the tool call that
-# started it: the tool_use ids, the oldest first.
+# they do not; a resume of $parent (the agent'\''s parent) is no start. Each open task as {u, n}: the tool_use id of
+# the call that started it and a workflow'\''s name, the oldest first.
 def text: if type == "string" then . elif type == "array" then map(.text? // "") | join(" ") else "" end;
 def started: capture("^Command running in background with ID: (?<i>[a-z0-9]+)")
   // capture("^Command was moved to the background \\(ID: (?<i>[a-z0-9]+)\\)")
   // capture("^Monitor started \\(task (?<i>[a-z0-9]+)")
   // capture("^Async agent launched successfully[^\\n]*\\nagentId: (?<i>[a-z0-9]+)")
+  // capture("^Workflow launched in background\\. Task ID: (?<i>[a-z0-9]+)(\\n([^\\n]*\\n)*?Script file: [^\\n]*/(?<n>[^/\\n]+)-wf_[^/\\n]*\\.js)?")
   // capture("^\\{\"success\":true,\"message\":\"Resuming agent [^\"]*\",\"resumedAgentId\":\"(?<i>[a-z0-9]+)\"")
   // null;
 reduce (inputs | fromjson?
@@ -226,23 +229,24 @@ reduce (inputs | fromjson?
   if $x.h then {}
   elif $x.r then
     ($x.r | started) as $s | ($x.r | capture("^\\{\"message\":\"Successfully stopped task: (?<i>[a-z0-9]+)") // null) as $e
-    | if $s then (if $s.i == $parent then . else .[$s.i] = ($x.u // "") end) elif $e then del(.[$e.i]) else . end
+    | if $s then (if $s.i == $parent then . else .[$s.i] = {u: ($x.u // ""), n: $s.n} end) elif $e then del(.[$e.i]) else . end
   else reduce ($x.n | match("<task-notification>\\s*<task-id>([a-z0-9]+)</task-id>"; "g") | .captures[0].string) as $i (.; del(.[$i])) end)
 | [.[]]
 '
 # What a transcript waits on in the background, a JSON array, the oldest first: each task as the call that started it
-# says, its description, else its message'\''s summary (a SendMessage), else its command, on one line and cut at 80.
+# says, a workflow'\''s name, its description, else its message'\''s summary (a SendMessage), else its command, on one
+# line and cut at 80.
 # Only the lines of those calls are read again (grep -F on their ids). $1 the transcript, $2 its agent'\''s parent.
 BG_WHAT='def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
 ([inputs | fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
   | {(.id): (.input | (.description // .summary // .command) | strings | gsub("\\s+"; " ") | ltrimstr(" ") | cut(80))}]
  | add // {}) as $d
-| $ids | map($d[.] // "?")'
+| $ids | map((.n | strings | cut(80)) // $d[.u] // "?")'
 bg_tasks() {
   local ids pats w=""
   ids=$(grep -E "$BG_RE" "$1" 2>/dev/null | jq -Rnc --arg parent "${2:-}" "$BG_JQ" 2>/dev/null)
   [[ -n $ids && $ids != "[]" ]] || { echo "[]"; return; }
-  pats=$(jq -r '.[] | select(. != "") | "\"id\":\"\(.)\""' <<<"$ids")
+  pats=$(jq -r '.[].u | select(. != "") | "\"id\":\"\(.)\""' <<<"$ids")
   [[ -n $pats ]] && w=$(grep -F "$pats" "$1" 2>/dev/null | jq -Rnc --argjson ids "$ids" "$BG_WHAT" 2>/dev/null)
   echo "${w:-$(jq -c 'map("?")' <<<"$ids")}"
 }
@@ -481,16 +485,30 @@ pane_state() {
 # message after it (SendMessage, a notice) resumes it, and it is read as any other from there. Finished
 # ones with no work left go along too, the page shows those of the last 10 min. Of each: description,
 # model, start (the jsonl's first line), its last write, and what it does (activity, as the session's).
-# Reads the `find -printf '%T@ %p'` lines on stdin; {subs, done}.
+# A workflow's agents (the Workflow tool) are in <session>/subagents/workflows/<run id>/, the same two files each. Their
+# meta never says `finished` and they hand nothing back: the run's journal.jsonl has a line when one starts and one with
+# its result when it ends. One that is not at work and has no result was cut off with its run (measured 2026-12-22, a
+# TaskStop: its last line is the interruption), and nobody resumes it: not shown.
 # One subagent's JSON line from its .meta.json and its activity; nothing without a meta. Composed in state_loop.
 sub_entry() {
-  local t=$1 j=$2 m=${2%.jsonl}.meta.json
+  local t=$1 j=$2 m=${2%.jsonl}.meta.json id=${2##*/agent-} run=""
+  [[ $2 =~ /subagents/workflows/([^/]+)/agent-[^/]+$ ]] && run=${BASH_REMATCH[1]}
   [[ -f $m ]] || return 0
-  jq -c --argjson last "${t%.*}" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
+  jq -c --argjson last "${t%.*}" --arg id "${id%.jsonl}" --arg run "$run" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
     --argjson a "$(activity "$j" "$(jq -r '.parentAgentId // empty' "$m" 2>/dev/null)")" '
     {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
      start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), last: $last,
-     finished: (.finished == true or $a.handed)} + ($a | {tool, tat, run, busy, bg})' "$m" 2>/dev/null
+     finished: (.finished == true or $a.handed)} + ($a | {tool, tat, run, busy, bg})
+    + (if $run != "" then {id: $id, flow: $run, phase: (.workflowPhase // "" | tostring[:40])} else {} end)' "$m" 2>/dev/null
+}
+
+# One workflow run's JSON line from its folder: {id, name, ended}, the ids of its agents that ended (any line of the
+# journal but a start that names an agent). Its name is its script's, <session>/workflows/scripts/<name>-<run id>.js.
+flow_entry() {
+  local run=${1##*/} f name=""
+  for f in "${1%/subagents/workflows/*}/workflows/scripts/"*"-$run.js"; do [[ -f $f ]] && name=${f##*/} name=${name%"-$run.js"}; done
+  jq -cRn --arg id "$run" --arg name "${name:-$run}" '{$id, name: $name[:80],
+    ended: ([inputs | fromjson? | select(.type != "started") | .agentId | strings] | unique)}' "$1/journal.jsonl" 2>/dev/null
 }
 
 # Context fill and model from the end of the newest transcript; one JSON line, or nothing.
@@ -557,6 +575,8 @@ state_loop() {
   local f key last="" st="" ac="" list subl="-" sa="" sat=0 ps in seen="" full short posted="" at=0 bu="" bat=0 t j c e
   local wk="" wd="" wkey  # claude-watchd's state file: read again only when a new one was renamed into place
   local sp="" so="" since=0 mine ids  # stopped with Esc: as the file says, as posted, since when this watcher saw it
+  local fl=""
+  local -A flc=()  # a workflow run's folder → "<its journal's mtime and size>\t<its entry>"
   local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
@@ -567,7 +587,8 @@ state_loop() {
     # the subagents of the last 4 hours: shown while they wrote in the last 15 minutes, or wait on background work;
     # finished ones for 10 minutes (the page). One resumed after a /clear (SendMessage) goes on in a transcript of the
     # new session and its old one stays, the same agent-<id>: only the newest of each id is read
-    list=$(find "$PROJ" -mindepth 3 -maxdepth 3 -path '*/subagents/agent-*.jsonl' -mmin -240 -printf '%T@ %p\n' 2>/dev/null \
+    list=$(find "$PROJ"/*/subagents -maxdepth 3 \( -path '*/subagents/agent-*.jsonl' -o -path '*/subagents/workflows/*/agent-*.jsonl' \) \
+                -mmin -240 -printf '%T@ %p\n' 2>/dev/null \
            | sort -rn | awk '{ id = $2; sub(/.*\//, "", id) } !seen[id]++')
     if [[ $list != "$subl" ]] || (( EPOCHSECONDS - sat >= 30 )); then
       subl=$list sat=$EPOCHSECONDS e=""
@@ -578,11 +599,25 @@ state_loop() {
         e+="${c#*$'\t'}"$'\n'
       done <<<"$list"
       for j in "${!subc[@]}"; do [[ $list == *" $j"* ]] || unset 'subc[$j]'; done
-      sa=$(jq -cs --argjson now "$EPOCHSECONDS" "$ACT"'
-        {subs: map(select(((.finished | not) and $now - .last < 900) or (.bg | length) > 0)
-                   | {desc, model, start, last} + act + (if .busy then {} else {wait: true} end))
-               | sort_by(.start),
-         done: map(select(.finished and (.bg | length) == 0) | {desc, at: .last})}' <<<"$e" 2>/dev/null)
+      fl=""
+      while read -r j; do
+        [[ -n $j ]] || continue
+        t=$(stat -c '%.9Y %s' "$j/journal.jsonl" 2>/dev/null) c=${flc[$j]-}
+        [[ -n $c && ${c%%$'\t'*} == "$t" ]] || { c="$t"$'\t'"$(flow_entry "$j")"; flc[$j]=$c; }
+        fl+="${c#*$'\t'}"$'\n'
+      done < <(sed -nE 's|^[^ ]+ (.*/subagents/workflows/[^/]+)/agent-[^/]+$|\1|p' <<<"$list" | sort -u)
+      # the finished ones of the last 15 minutes: the page shows 10, and a workflow leaves tens of them
+      sa=$(jq -cs --argjson now "$EPOCHSECONDS" --slurpfile fl <(printf '%s' "$fl") "$ACT"'
+        ($fl | map({(.id): .}) | add // {}) as $runs
+        | map(if .flow then .id as $i | .finished = ($runs[.flow].ended // [] | index($i) != null) | select(.finished or .busy) else . end)
+        | {subs: map(select(((.finished | not) and $now - .last < 900) or (.flow == null and (.bg | length) > 0))
+                     | {desc, model, start, last} + act + (if .flow then {flow, phase} else {} end)
+                       + (if .busy then {} else {wait: true} end))
+                 | sort_by(.start),
+           done: map(select(.finished and (.flow or (.bg | length) == 0) and $now - .last < 900)
+                     | {desc, at: .last} + (if .flow then {flow} else {} end))}
+        | ([.subs[], .done[]] | map(.flow | strings) | unique) as $on
+        | .flows = [$on[] | $runs[.] | objects | {id, name, ended: (.ended | length)}]' <<<"$e" 2>/dev/null)
     fi
     if [[ -n $WSTATE ]]; then
       wkey=$(stat -c '%i %.9Y %s' "$WSTATE" 2>/dev/null)
