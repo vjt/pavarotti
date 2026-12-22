@@ -284,7 +284,7 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
   speaking.json    the names of the people who speak now (api/speaking), for voce-watch; [] when the server starts
   held.jsonl       voce-watch's: the pieces of spoken messages transcribed and not handed to the session yet
-  voice/           each reply's WAV, spoken live or made for «ascolta», removed when the reply leaves the history
+  voice/           each reply's MP3, spoken live or made for «ascolta», removed when the reply leaves the history
   images/ files/   everything sent either way, kept
   push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)
   speak.json       each person's choice: this agent's replies spoken or not

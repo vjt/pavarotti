@@ -150,7 +150,7 @@ def inbox():
     return sorted(n for n in os.listdir(os.path.join(data, "notes", "inbox")) if not n.startswith("."))
 
 
-wav = lambda mid: os.path.join(data, "notes", "voice", mid + ".wav")
+mp3 = lambda mid: os.path.join(data, "notes", "voice", mid + ".mp3")
 wenv = dict(os.environ, VOCE_DATA_DIR=data, VOCE_ENV=envf)
 for k in ("WATCHD_DIR", "VOCE_TRANSCRIPTS", "TTS_VOICE", "TTS_VOICE_REMOTE"):
     wenv.pop(k, None)
@@ -171,11 +171,11 @@ watch = watcher(os.path.join(pav, "bin", "voce-watch"), os.path.join(tmp, "watch
 
 # ---- a reply spoken live (the speaker on): its kept voice is reused
 live, out = say("detta dal vivo")
-check("a live reply: voiced as before (voce-say, the stand-in tts)", live and f"voiced id={live} where=local" in out and os.path.exists(wav(live)), out)
+check("a live reply: voiced as before (voce-say, the stand-in tts)", live and f"voiced id={live} where=local" in out and os.path.exists(mp3(live)), out)
 n = len(calls())
 st, j = req("POST", f"api/replay/{live}", cookie=A)
 check("«ascolta» on it: 200, cached, its URL, its bytes, nothing synthesized", st == 200 and j["cached"] is True and j["url"] == f"api/voice/{live}"
-      and j["bytes"] == os.path.getsize(wav(live)) and len(calls()) == n, (st, j))
+      and j["bytes"] == os.path.getsize(mp3(live)) and len(calls()) == n, (st, j))
 
 # ---- the speaker off for both: replies only written, with the voices they were sent with
 for c in (A, B):
@@ -183,7 +183,7 @@ for c in (A, B):
 en, out = say("hello https://example.invalid/x world", {"TTS_VOICE": "en_US-test-low", "TTS_VOICE_REMOTE": "en_US-test-high"})
 check("speech off: voice: skipped, nothing synthesized", "voice: skipped (speech off)" in out and len(calls()) == n, out)
 check("… the entry keeps its voices, no voice", entry(en).get("tts") == {"voice": "en_US-test-low", "remote": "en_US-test-high"}
-      and "voice" not in entry(en) and not os.path.exists(wav(en)), entry(en))
+      and "voice" not in entry(en) and not os.path.exists(mp3(en)), entry(en))
 dflt, _ = say("risposta con la voce di sempre")
 check("no TTS_VOICE: no tts in the entry", "tts" not in entry(dflt))
 odd, _ = say("voce strana", {"TTS_VOICE": "../x; rm -rf /"})
@@ -206,12 +206,12 @@ t0 = time.monotonic()
 st, j = req("POST", f"api/replay/{en}", cookie=A)
 took = time.monotonic() - t0
 c = calls()[n:]
-check("made: 200, cached false, its URL and bytes", st == 200 and j["cached"] is False and j["url"] == f"api/voice/{en}" and os.path.exists(wav(en))
-      and j["bytes"] == os.path.getsize(wav(en)) and j["ms"] >= 900, (st, j))
+check("made: 200, cached false, its URL and bytes", st == 200 and j["cached"] is False and j["url"] == f"api/voice/{en}" and os.path.exists(mp3(en))
+      and j["bytes"] == os.path.getsize(mp3(en)) and j["ms"] >= 900, (st, j))
 check("… by bin/tts once, with the reply's voices, the address said as «link»", len(c) == 1 and c[0] == {"voice": "en_US-test-low",
       "remote": "en_US-test-high", "text": "hello link world"}, c)
 st2, body = req("GET", f"api/voice/{en}", cookie=A, raw=True)
-check("GET api/voice/<id>: the WAV kept", st2 == 200 and body[:4] == b"RIFF" and body == open(wav(en), "rb").read())
+check("GET api/voice/<id>: the MP3 kept", st2 == 200 and body[:3] == b"ID3" and body == open(mp3(en), "rb").read())
 time.sleep(0.5)
 check("no `voice` event, no `voice` in the entry: no page plays it as a live reply", not [e for e in ev if e[0] == "voice"]
       and "voice" not in entry(en), [e[0] for e in ev])
@@ -264,7 +264,7 @@ bad, _ = say("questa FAILME")
 t0 = time.monotonic()
 st, j = req("POST", f"api/replay/{bad}", cookie=A)
 check("bin/tts fails: 503 with why, as soon as the watcher says so", st == 503 and "tts failed, exit 3" in j["error"] and time.monotonic() - t0 < 2.9, (st, j))
-check("… and nothing kept", not os.path.exists(wav(bad)))
+check("… and nothing kept", not os.path.exists(mp3(bad)))
 
 # nothing to say, or no such reply
 check("a reply's file without words: 404", req("POST", f"api/replay/{f1}", cookie=A)[0] == 404)
@@ -300,7 +300,7 @@ else:
 hub.replay(nobody, 0)
 check("(a request left in the inbox)", any(n.endswith(f"-{nobody}.replay") for n in inbox()))
 watch = watcher(os.path.join(pav, "bin", "voce-watch"), os.path.join(tmp, "watch2.out"))
-check("a watcher started later takes it and makes it: kept for the next tap", until(lambda: os.path.exists(wav(nobody))) and not inbox())
+check("a watcher started later takes it and makes it: kept for the next tap", until(lambda: os.path.exists(mp3(nobody))) and not inbox())
 st, j = req("POST", f"api/replay/{nobody}", cookie=A)
 check("… which is instant", st == 200 and j["cached"] is True, (st, j))
 
@@ -308,7 +308,7 @@ check("… which is instant", st == 200 and j["cached"] is True, (st, j))
 for i in range(16):
     say(f"riempitivo {i}", None, "--no-voice")
 check("the replies out of the history (16 kept): their voices removed, live and made alike",
-      not any(os.path.exists(wav(m)) for m in (live, en, dflt, one, two, slow, nobody)), os.listdir(os.path.join(data, "notes", "voice")))
+      not any(os.path.exists(mp3(m)) for m in (live, en, dflt, one, two, slow, nobody)), os.listdir(os.path.join(data, "notes", "voice")))
 check("… the watcher's stdout: only the MSG of the page's own message", [l.split()[0] for l in open(os.path.join(tmp, "watch.out")).read().splitlines()] == ["MSG"]
       and open(os.path.join(tmp, "watch2.out")).read() == "", open(os.path.join(tmp, "watch.out")).read())
 log = open(os.path.join(tmp, "srv.log")).read()

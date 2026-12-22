@@ -60,7 +60,7 @@ Under /a/<id>/:
                                  speaks it with them
     POST api/reply-file?name=<its name>&text=<caption>&re=<id>&tts_voice=&tts_remote=   reply side: a file as a
                                  reply, kept in files/ as the page's → the pages (an image shown, anything else a card)
-    POST api/voice/<id> (wav)    reply side: the reply <id> spoken, kept while the reply is in the
+    POST api/voice/<id> (mp3)    reply side: the reply <id> spoken, kept while the reply is in the
                                  history → the pages get its URL, GET api/voice/<id>, and play it.
                                  ?replay=1: made for «ascolta» (below), kept the same way, for the pages that asked
                                  only: no `voice` event, no `voice` in the entry (a page would play it as a live one)
@@ -268,7 +268,7 @@ CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'sel
        "img-src 'self' data: blob:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'")
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
-MAX_VOICE = 32 * 1024 * 1024  # 10 minutes of 24 kHz 16-bit mono
+MAX_VOICE = 32 * 1024 * 1024  # an hour and a half at voce-say's 48 kbit/s
 VOICE_PATH = re.compile(r"api/voice/([0-9a-f]{8})")
 REPLAY_PATH = re.compile(r"api/replay/([0-9a-f]{8})")
 # «ascolta» on a reply never spoken: a page's request waits this long for the voice, then hears 202 and asks again (well
@@ -298,6 +298,7 @@ ICONS = ("icon-180.png", "icon-192.png", "icon-512.png")
 ICON_HASH = re.compile(r"[0-9a-f]{16}")  # a user's icon (bin/voce-agent user icon): $VOCE_DATA/icons/<hash>-<px>.png
 USER_ICON = re.compile(r"icons/([0-9a-f]{16})-(180|192|512)\.png")
 AUDIO_TYPES = ("audio/wav", "audio/wave", "audio/x-wav")
+VOICE_TYPE = "audio/mpeg"  # a reply's voice: every browser's decodeAudioData takes MP3, at an eighth of a WAV
 WAKE_EVERY = 600
 CLEAR_EVERY = 60
 MODEL_EVERY = 10
@@ -883,18 +884,18 @@ class Hub:
     def _save(self):
         self.history = self.history[-self.keep:]
         write_atomic(self.history_file, json.dumps(self.history, ensure_ascii=False, indent=0))
-        kept = {e["id"] + ".wav" for e in self.history if e["who"] == "claude"}
+        kept = {e["id"] + ".mp3" for e in self.history if e["who"] == "claude"}
         for name in os.listdir(self.voice_dir):  # a reply's audio goes with it (spoken live, or made for «ascolta»)
             if name not in kept and not name.startswith(".tmp-"):
                 os.unlink(os.path.join(self.voice_dir, name))
 
-    def voice(self, mid, wav, replay=False):
+    def voice(self, mid, mp3, replay=False):
         """A reply's voice, kept in voice/. Live: the pages are told (event `voice`, the entry's `voice`) and play it. Made
         for «ascolta» (replay): only the pages waiting on api/replay get it. Either one answers those."""
         with self.lock:
             for e in reversed(self.history):
                 if e["id"] == mid and e["who"] == "claude":
-                    write_atomic(os.path.join(self.voice_dir, mid + ".wav"), wav)
+                    write_atomic(os.path.join(self.voice_dir, mid + ".mp3"), mp3)
                     r = self.replays.pop(mid, None)
                     if r:
                         r["done"].set()
@@ -911,7 +912,7 @@ class Hub:
         hand to the session as a message), and waited for up to `wait` s. Returns (how, info): ("cached", bytes);
         ("made", (bytes, ms since the request)); ("wait", taken: the watcher took the request); ("failed", why);
         ("none", None) for no reply with words."""
-        path = os.path.join(self.voice_dir, mid + ".wav")
+        path = os.path.join(self.voice_dir, mid + ".mp3")
         with self.lock:
             e = next((e for e in reversed(self.history) if e["id"] == mid), None)
             if not e or e["who"] != "claude" or not e.get("text"):
@@ -957,7 +958,7 @@ class Hub:
             return r is not None
 
     def voice_file(self, mid):
-        return read_file(os.path.join(self.voice_dir, mid + ".wav"))
+        return read_file(os.path.join(self.voice_dir, mid + ".mp3"))
 
     def _name(self, tag):
         t = time.time()  # names sort by time: the watcher takes what it finds oldest first
@@ -1619,6 +1620,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(400, "not a wav")
         return wav
 
+    def mp3(self, cap):
+        """The request body, if it is an MP3 (an ID3 tag, or a frame's sync) of at most `cap` bytes; else None, the error
+        already sent."""
+        mp3 = self.upload(lambda t: t == VOICE_TYPE, cap)
+        if mp3 is not None and mp3[:3] != b"ID3" and not (len(mp3) > 1 and mp3[0] == 0xFF and mp3[1] & 0xE0 == 0xE0):
+            return self.fail(400, "not an mp3")
+        return mp3
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
@@ -1712,8 +1721,8 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
-            wav = hub.voice_file(m[1])
-            return self.send(200, wav, "audio/wav") if wav else self.fail(404, "no such voice")
+            mp3 = hub.voice_file(m[1])
+            return self.send(200, mp3, VOICE_TYPE) if mp3 else self.fail(404, "no such voice")
         if rest == "api/history":
             if not (self.cookie_ok(agent) or self.reply_ok()):
                 return self.fail(401, "token")
@@ -1995,10 +2004,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.reply_ok():
             return self.fail(401, "token")
         if m:
-            wav = self.wav(MAX_VOICE)
-            if wav is None:
+            mp3 = self.mp3(MAX_VOICE)
+            if mp3 is None:
                 return
-            pages = hub.voice(m[1], wav, replay=parse_qs(urlsplit(self.path).query).get("replay") == ["1"])
+            pages = hub.voice(m[1], mp3, replay=parse_qs(urlsplit(self.path).query).get("replay") == ["1"])
             if pages is None:
                 return self.fail(404, "no such reply")
             return self.send(200, {"id": m[1], "pages": pages})

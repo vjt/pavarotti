@@ -1,5 +1,5 @@
 # «ascolta» in real Chromium: a throwaway server.py (plain HTTP on localhost, scratch data), the page with the speaker off and
-# «parla» never pressed. The watcher is played here: a .replay in the inbox gets, a second later, a WAV posted as voce-say
+# «parla» never pressed. The watcher is played here: a .replay in the inbox gets, a second later, an MP3 posted as voce-say
 # --voice posts it (?replay=1). Measured: the menu on a reply, «ascolta» first (no «condividi»: no share sheet here); the
 # tap makes the context and it runs; the voice made, fetched, decoded and played to its end (cached=0), a second tap
 # instant (cached=1); the speaker still off; a live voice after it not played; no page error. Not measurable here: the
@@ -36,18 +36,19 @@ def tone(seconds=1.0, rate=24000):
     with wave.open(b, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
         w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 440 * i / rate))) for i in range(int(seconds * rate))))
-    return b.getvalue()
+    return subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "-", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-"],
+                          input=b.getvalue(), stdout=subprocess.PIPE, check=True).stdout
 
 
 made = []
-def watcher():  # voce-watch and voce-say --voice, played: a second to synthesize, then the WAV for the page waiting
+def watcher():  # voce-watch and voce-say --voice, played: a second to synthesize, then the MP3 for the page waiting
     while True:
         for f in glob.glob(os.path.join(data, "notes", "inbox", "*.replay")):
             mid = json.load(open(f))["replay"]
             os.unlink(f)
             time.sleep(1)
             made.append(mid)
-            post(f"api/voice/{mid}?replay=1", tone(), "audio/wav")
+            post(f"api/voice/{mid}?replay=1", tone(), "audio/mpeg")
         time.sleep(0.1)
 threading.Thread(target=watcher, daemon=True).start()
 
@@ -98,7 +99,7 @@ with sync_playwright() as pw:
     # a live reply's voice now, the speaker still off: written only
     n = len(traces)
     live = post("api/reply", {"text": "nuova, dal vivo"})
-    post(f"api/voice/{live['id']}", tone(0.5), "audio/wav")
+    post(f"api/voice/{live['id']}", tone(0.5), "audio/mpeg")
     pg.wait_for_timeout(1500)
     res["live"] = since(n)
     live_ok = not any(x.startswith("play start") for x in res["live"])

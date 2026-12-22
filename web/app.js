@@ -2,7 +2,7 @@
 // voce — the page. The phone records: one microphone stream, opened by «parla» and kept open until «pausa».
 // A voice activity detector cuts it into utterances; each one goes to the server as a 16 kHz mono WAV, the
 // host transcribes it (whisper) and the transcript comes back over the event stream. Replies are synthesized
-// on the host too: the page fetches each one's WAV and plays it through the same AudioContext that records.
+// on the host too: the page fetches each one's MP3 and plays it through the same AudioContext that records.
 // Nothing of the phone's own speech is used, measured on an iPhone: its recognition went deaf once a reply
 // had been spoken (v1), and its synthesis took the audio session away from the page, muting the microphone
 // for good and never ending (v2). Playing through the recording context keeps one audio session, and
@@ -1232,6 +1232,8 @@ async function ascolta(m) {
   // the microphone closed: the loudspeaker, as in «pausa»; open, the session records and plays already
   if (!st.on) try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older iOS */ }
   resume();
+  // its voice is being fetched already: a tap that cut it would only start the same download again, from zero
+  if (st.speaking && !st.playing && st.playId === id) return trace(`replay id=${id} on its way`);
   st.played.add(id);  // its live voice, if still on its way, plays no second time
   let made = false;  // the server made it while this tap waited (cached=0)
   for (;;) {

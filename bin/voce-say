@@ -124,8 +124,9 @@ def call(env, method, path, body=None, ctype="application/json"):
 
 
 def voice(env, rid, text, replay=False):
-    """bin/tts (the remote when it answers), then a WAV for the page: every browser decodes WAV. replay: made for
-    «ascolta», for the pages waiting on it only. None once posted, else why not."""
+    """bin/tts (the remote when it answers), then an MP3 for the page: every browser decodes it (not all of them Opus),
+    and a phone on a slow line gets it in an eighth of a WAV's time. replay: made for «ascolta», for the pages waiting
+    on it only. None once posted, else why not."""
     with tempfile.TemporaryDirectory() as d:
         t0 = time.monotonic()
         spoken = re.sub(r"https?://\S+", "link", text)  # the page shows the address; nobody wants it read out
@@ -136,14 +137,14 @@ def voice(env, rid, text, replay=False):
                       if w in ("tts: remote", "tts: local")), "?")
         if p.returncode:
             return f"tts failed, exit {p.returncode}, {where}, {ms} ms"
-        wav = os.path.join(d, "r.wav")
+        mp3 = os.path.join(d, "r.mp3")
         p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "r.ogg"),
-                            "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", wav], stderr=subprocess.PIPE)
+                            "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "48k", mp3], stderr=subprocess.PIPE)
         if p.returncode:
             return f"ffmpeg failed: {p.stderr.decode(errors='replace').strip()[:200]}"
-        with open(wav, "rb") as f:
+        with open(mp3, "rb") as f:
             data = f.read()
-    r = call(env, "POST", f"voice/{rid}{'?replay=1' if replay else ''}", data, "audio/wav")
+    r = call(env, "POST", f"voice/{rid}{'?replay=1' if replay else ''}", data, "audio/mpeg")
     print(f"voiced id={rid} where={where} ms={ms} bytes={len(data)} pages={r['pages']}")
     return None
 
