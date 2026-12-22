@@ -489,12 +489,25 @@ pane_state() {
 # meta never says `finished` and they hand nothing back: the run's journal.jsonl has a line when one starts and one with
 # its result when it ends. One that is not at work and has no result was cut off with its run (measured 2026-12-22, a
 # TaskStop: its last line is the interruption), and nobody resumes it: not shown.
+# After a /clear a run goes on: its agents at work write on in a new jsonl under the new session, and their metas, the
+# journal and the script stay under the old one (measured 2026-12-22). So an agent is its id and a run is its id, in
+# whatever session their files are: the newest jsonl says what it does, the oldest when it began.
+
+# The files at one path under any session of the project, the oldest first: $1 the path, from the session's folder.
+in_sessions() {
+  local f
+  for f in "$PROJ"/*/$1; do [[ -f $f ]] && stat -c '%.9Y %n' "$f" 2>/dev/null; done | sort -n | cut -d' ' -f2-
+}
+
 # One subagent's JSON line from its .meta.json and its activity; nothing without a meta. Composed in state_loop.
 sub_entry() {
-  local t=$1 j=$2 m=${2%.jsonl}.meta.json id=${2##*/agent-} run=""
+  local t=$1 j=$2 rel=subagents/${2#*/subagents/} id=${2##*/agent-} run="" m first
   [[ $2 =~ /subagents/workflows/([^/]+)/agent-[^/]+$ ]] && run=${BASH_REMATCH[1]}
-  [[ -f $m ]] || return 0
-  jq -c --argjson last "${t%.*}" --arg id "${id%.jsonl}" --arg run "$run" --arg start "$(head -c 1048576 "$j" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
+  m=${j%.jsonl}.meta.json
+  [[ -f $m ]] || m=$(in_sessions "${rel%.jsonl}.meta.json" | tail -n1)
+  [[ -n $m ]] || return 0
+  first=$(in_sessions "$rel" | head -n1)
+  jq -c --argjson last "${t%.*}" --arg id "${id%.jsonl}" --arg run "$run" --arg start "$(head -c 1048576 "${first:-$j}" | head -n1 | jq -r '.timestamp // empty' 2>/dev/null)" \
     --argjson a "$(activity "$j" "$(jq -r '.parentAgentId // empty' "$m" 2>/dev/null)")" '
     {desc: (.description // .agentType // "?")[:120], model: (.model // "?" | (capture("(?<m>fable|opus|sonnet|haiku)") | .m) // .),
      start: (($start | sub("\\.[0-9]+"; "") | fromdateiso8601?) // $last), last: $last,
@@ -502,13 +515,13 @@ sub_entry() {
     + (if $run != "" then {id: $id, flow: $run, phase: (.workflowPhase // "" | tostring[:40])} else {} end)' "$m" 2>/dev/null
 }
 
-# One workflow run's JSON line from its folder: {id, name, ended}, the ids of its agents that ended (any line of the
+# One workflow run's JSON line from its id: {id, name, ended}, the ids of its agents that ended (any line of the
 # journal but a start that names an agent). Its name is its script's, <session>/workflows/scripts/<name>-<run id>.js.
 flow_entry() {
-  local run=${1##*/} f name=""
-  for f in "${1%/subagents/workflows/*}/workflows/scripts/"*"-$run.js"; do [[ -f $f ]] && name=${f##*/} name=${name%"-$run.js"}; done
+  local run=$1 f name=""
+  for f in "$PROJ"/*/workflows/scripts/*"-$run.js"; do [[ -f $f ]] && name=${f##*/} name=${name%"-$run.js"}; done
   jq -cRn --arg id "$run" --arg name "${name:-$run}" '{$id, name: $name[:80],
-    ended: ([inputs | fromjson? | select(.type != "started") | .agentId | strings] | unique)}' "$1/journal.jsonl" 2>/dev/null
+    ended: ([inputs | fromjson? | select(.type != "started") | .agentId | strings] | unique)}' "$PROJ"/*/subagents/workflows/"$run"/journal.jsonl 2>/dev/null
 }
 
 # Context fill and model from the end of the newest transcript; one JSON line, or nothing.
@@ -576,7 +589,7 @@ state_loop() {
   local wk="" wd="" wkey  # claude-watchd's state file: read again only when a new one was renamed into place
   local sp="" so="" since=0 mine ids  # stopped with Esc: as the file says, as posted, since when this watcher saw it
   local fl=""
-  local -A flc=()  # a workflow run's folder → "<its journal's mtime and size>\t<its entry>"
+  local -A flc=()  # a workflow run's id → "<its journal's mtime and size>\t<its entry>"
   local -A subc=()  # a subagent's transcript → "<mtime>\t<its entry>": only a changed one is read again
   while [[ -d /proc/$WATCHER ]]; do
     f=$(ls -t "$PROJ"/*.jsonl 2>/dev/null | head -n1)
@@ -602,10 +615,10 @@ state_loop() {
       fl=""
       while read -r j; do
         [[ -n $j ]] || continue
-        t=$(stat -c '%.9Y %s' "$j/journal.jsonl" 2>/dev/null) c=${flc[$j]-}
+        t=$(stat -c '%.9Y %s' "$PROJ"/*/subagents/workflows/"$j"/journal.jsonl 2>/dev/null | tr '\n' ' ') c=${flc[$j]-}
         [[ -n $c && ${c%%$'\t'*} == "$t" ]] || { c="$t"$'\t'"$(flow_entry "$j")"; flc[$j]=$c; }
         fl+="${c#*$'\t'}"$'\n'
-      done < <(sed -nE 's|^[^ ]+ (.*/subagents/workflows/[^/]+)/agent-[^/]+$|\1|p' <<<"$list" | sort -u)
+      done < <(sed -nE 's|^[^ ]+ .*/subagents/workflows/([^/]+)/agent-[^/]+$|\1|p' <<<"$list" | sort -u)
       # the finished ones of the last 15 minutes: the page shows 10, and a workflow leaves tens of them
       sa=$(jq -cs --argjson now "$EPOCHSECONDS" --slurpfile fl <(printf '%s' "$fl") "$ACT"'
         ($fl | map({(.id): .}) | add // {}) as $runs

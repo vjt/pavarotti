@@ -144,6 +144,8 @@ The session's state is collected from these places:
   the run it belongs to (`flow`) and its `phase`; `flows` gives each run's name (its script's file name) and how many of
   its agents ended, from the run's `journal.jsonl`: their meta never says so. One cut off with its run is not shown.
   How many wait in the workflow's queue is not known: Claude Code keeps that in memory only.
+  A run outlives a `/clear`: its agents write on in a new `.jsonl` under the new session, their `.meta.json`, the
+  journal and the script stay under the old one, so each is looked for by its id in every session of the project.
 - **The activity**, the session's and each subagent's alike, one path in the watcher (`activity`), the server
   (`activity_ok`) and the page (`actLines`): from the end of its transcript, whether it works and its last tool
   call, the tool, when it was made (`tat`) and `run` while no result for it came yet; the page shows it as the last

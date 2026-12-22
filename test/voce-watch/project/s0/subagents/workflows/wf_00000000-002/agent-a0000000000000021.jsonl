@@ -1,0 +1,2 @@
+{"type":"user","isSidechain":true,"agentId":"a0000000000000021","timestamp":"2026-01-01T10:40:00.000Z","message":{"role":"user","content":"Read the disks' state."}}
+{"type":"assistant","isSidechain":true,"agentId":"a0000000000000021","timestamp":"2026-01-01T10:40:05.000Z","message":{"model":"claude-test","role":"assistant","content":[{"type":"tool_use","id":"toolu_2101","name":"Bash","input":{"command":"smartctl x"}}],"stop_reason":"tool_use"}}

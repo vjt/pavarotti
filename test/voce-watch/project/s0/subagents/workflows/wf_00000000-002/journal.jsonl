@@ -1,0 +1,4 @@
+{"type":"launched","inputSha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+{"type":"started","key":"v2:1","agentId":"a0000000000000021","label":"find:smart","phase":"Find"}
+{"type":"started","key":"v2:2","agentId":"a0000000000000022","label":"find:raid","phase":"Find"}
+{"type":"result","key":"v2:2","agentId":"a0000000000000022","result":{"findings":[]}}

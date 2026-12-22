@@ -21,6 +21,8 @@ cat >/dev/null
 EOF
 chmod +x "$T/bin/voce-watch" "$T/bin/voce-say"
 cp -r "$HERE/voce-watch/project" "$T/project"  # written now: voce-watch reads the subagents of the last 4 hours
+# s0: the session before a /clear; its workflow's agents went on in s1, their transcripts there the newer ones
+touch "$T"/project/s1/subagents/workflows/wf_00000000-002/agent-*.jsonl
 
 env -u WATCHD_DIR -u WATCHD_STATE VOCE_DATA_DIR="$T/data" VOCE_TRANSCRIPTS="$T/project" VOCE_ENV=/dev/null \
   VOCE_BUDGET= VOCE_TEST_STATE="$T/state.json" "$T/bin/voce-watch" test >"$T/stdout" 2>&1 &
@@ -63,7 +65,13 @@ check "a workflow's agent with its result in the journal: done, in its workflow"
 check "a workflow's agent interrupted, no result: neither at work nor done" \
   "$(sub "find:cron") == null and all(.done[]; .desc != \"find:cron\")"
 check "the workflow: its name, how many of its agents ended" \
-  '.flows == [{id: "wf_00000000-001", name: "log-sweep", ended: 1}]'
+  '.flows | map(select(.id == "wf_00000000-001")) == [{id: "wf_00000000-001", name: "log-sweep", ended: 1}]'
+check "a workflow's agent that went on after a /clear: shown, since it began, with what it does now" \
+  "$(sub "find:smart") | .flow == \"wf_00000000-002\" and .phase == \"Find\" and .tool == \"Read\" and .start == 1767264000"
+check "a workflow's agent that ended after a /clear: done, in its workflow" \
+  "$(sub "find:raid") == null and any(.done[]; .desc == \"find:raid\" and .flow == \"wf_00000000-002\")"
+check "a workflow that went on after a /clear: once, its name, how many of its agents ended" \
+  '.flows | map(select(.id == "wf_00000000-002")) == [{id: "wf_00000000-002", name: "disk-sweep", ended: 1}]'
 check "a plain subagent names no workflow" "$(sub "waiting on its command") | has(\"flow\") | not"
 check "the session: its last call a past one, with when it was made; waiting on its command, by its description, and on its workflow, by name" \
   '.tool == "Read" and .tat == 1767261603 and .run == null and .busy == false and .bg == 2 and .waits == ["Build the image", "log-sweep"]'
