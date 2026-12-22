@@ -36,8 +36,12 @@ def tone(seconds=1.0, rate=24000):
     with wave.open(b, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
         w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 440 * i / rate))) for i in range(int(seconds * rate))))
-    return subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "-", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-"],
-                          input=b.getvalue(), stdout=subprocess.PIPE, check=True).stdout
+    # to a file, as voce-say does: into a pipe ffmpeg cannot go back to write the header that says how much to trim (1.0 s played 1.06)
+    with tempfile.TemporaryDirectory() as d:
+        mp3 = os.path.join(d, "r.mp3")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "-", "-c:a", "libmp3lame", "-b:a", "48k", mp3], input=b.getvalue(), check=True)
+        with open(mp3, "rb") as f:
+            return f.read()
 
 
 made = []
