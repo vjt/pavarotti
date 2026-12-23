@@ -323,6 +323,9 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   avatar.jpg, icon-*.png   the Home-screen icon
 ```
 
+The server writes each of its files whole, on the disk before it takes the old one's name. One that it finds broken at
+its start all the same is set aside as `<name>.broken-<time>`, said in its log, and it starts without what was in it.
+
 Files, images, the logs and the messages set aside (`inbox/.bad-*`) are never removed: only a person knows when they are
 no longer wanted. All of them may be removed by hand at any time, with the server and the watcher running: a message
 whose file is gone stays, and its file answers 404. What each agent takes: `du -sh <data>/*/files <data>/*/images`.

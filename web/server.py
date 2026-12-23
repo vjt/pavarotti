@@ -684,10 +684,31 @@ def for_viewer(state):
     return {**{k: state[k] for k in VIEWER_KEYS if k in state}, **({"stopped": {**stop, "held": {}}} if stop else {})}
 
 
+def kept(path, none):
+    """What the server keeps as JSON at `path`, of the type of `none`: the answer when there is no such file. One that is
+    not that (cut short with the power, or by hand) is set aside, the log says so, and the server goes on without."""
+    data = read_file(path)
+    if data is None:
+        return none
+    try:
+        obj = json.loads(data)
+        if type(obj) is type(none):
+            return obj
+    except ValueError:
+        pass
+    aside = f"{path}.broken-{time.strftime('%Y%m%dT%H%M%S')}"
+    os.rename(path, aside)
+    log(f"{path}: not what was kept there, {len(data)} bytes, set aside as {os.path.basename(aside)}")
+    return none
+
+
 def write_atomic(path, data):
+    """The file, whole: on the disk before it takes the old one's name (without that, a power cut may leave it empty)."""
     tmp = os.path.join(os.path.dirname(path), f".tmp-{os.path.basename(path)}")
     with open(tmp, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode())
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -725,7 +746,7 @@ class Hub:
         write_atomic(self.speaking_file, "[]")
         if stale:
             self._quiet()
-        self.choices = {k: json.loads(read_file(os.path.join(data, f"{k}.json")) or b"{}") for k in CHOICES}
+        self.choices = {k: kept(os.path.join(data, f"{k}.json"), {}) for k in CHOICES}
         self.waiting = {}  # inbox path → (message id, whose; None for the id of a piece of a spoken one)
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         # «ascolta»: reply id → its voice asked of the watcher and not made yet, {done: an Event, t0: monotonic() of the
@@ -747,21 +768,13 @@ class Hub:
         # the dialogs open in the session's terminal (claude-watchdog's, through voce-say), id → dialog, oldest first, kept
         # in dialogs.json (a restarted server still shows them): for the admins' pages; the ones pushed
         self.dialogs_file = os.path.join(data, "dialogs.json")
-        try:
-            kept = [d for d in map(dialog_of, json.loads(read_file(self.dialogs_file) or b"[]")) if d]
-        except (ValueError, TypeError):
-            kept = []
-        self.dialogs = {d["id"]: d for d in kept}
+        self.dialogs = {d["id"]: d for d in map(dialog_of, kept(self.dialogs_file, [])) if d}
         self.dialog_pushed = set()
         self.requests = {}  # the requests for claude-watchdog asked from a page, req → {kind, id?}, until their outcome
         self.stop_pushed = False  # the stop's notification went out: the state without it replaces it
         self.push_file = os.path.join(data, "push.json")
-        self.subs = [s for s in json.loads(read_file(self.push_file) or b"[]") if push_service(s["endpoint"])]
-        try:
-            with open(self.history_file, encoding="utf-8") as f:
-                self.history = json.load(f)
-        except FileNotFoundError:
-            self.history = []
+        self.subs = [s for s in kept(self.push_file, []) if push_service(s["endpoint"])]
+        self.history = kept(self.history_file, [])
         self.last = next((e["time"] for e in reversed(self.history) if e["who"] == "claude"), None)  # newest reply
         threading.Thread(target=self._watch_inbox, daemon=True).start()
 
@@ -1320,7 +1333,7 @@ class Agents:
         self.list, self.users, self.stamp, self.checked = [], [], None, 0.0
         self.hubs = {}
         # read.json: person → {agent: the time of its newest reply that person has seen}, on any of their pages
-        self.read = json.loads(read_file(os.path.join(data, "read.json")) or b"{}")
+        self.read = kept(os.path.join(data, "read.json"), {})
         self.get(None)
         log(f"agents: {', '.join(a['id'] for a in self.list) or 'none'}; users: {len(self.users)}")
 

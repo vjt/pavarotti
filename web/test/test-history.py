@@ -101,6 +101,38 @@ o.reply("nuova", None)
 check("a history from before is read as it is, nothing lost", [e["text"] for e in o.snapshot()] == [str(i) for i in range(KEEP)] + ["nuova"])
 
 
+# ---- a file cut short (the power went): set aside, and the agent's page opens
+def broken(name, content):
+    """A hub, or the server's list of agents, on a folder where `name` is broken: (it, or what it raised; what is set aside)."""
+    d = os.path.join(tmp, f"broken-{name}-{len(content)}")
+    os.makedirs(d)
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(content)
+    try:
+        h = srvmod.Agents(d, KEEP) if name == "read.json" else srvmod.Hub(d, KEEP)
+    except Exception as e:
+        return repr(e), []
+    return h, [open(os.path.join(d, n), "rb").read() for n in os.listdir(d) if n.startswith(f"{name}.broken-")]
+
+
+for name in ("history.json", "push.json", "speak.json", "notify.json", "dialogs.json", "read.json"):
+    for content in (b"", b'[{"id": "0000', b"\0" * 64, b"null"):
+        h, aside = broken(name, content)
+        if isinstance(h, str) or aside != [content]:
+            check(f"{name}, {content[:16]!r}: starts, the file set aside", False, (h, aside))
+            break
+    else:
+        check(f"{name} empty, cut, zeroed or null: starts, the file set aside", True)
+h, _ = broken("history.json", b"[")
+h.say(alice, "dopo")
+check("… and the history goes on from there", [e["text"] for e in json.load(open(h.history_file))] == ["dopo"])
+synced, real = [], os.fsync
+os.fsync = lambda fd: (synced.append(os.readlink(f"/proc/self/fd/{fd}")), real(fd))
+h.say(alice, "ancora")
+os.fsync = real
+check("what is saved is on the disk before it takes the name", any(p.endswith("/.tmp-history.json") for p in synced), synced)
+
+
 # ---- api/history, compressed for who asks it
 def history(**headers):
     c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
