@@ -5,7 +5,7 @@
 # writes down its arguments (it hangs while stub/hang is there), on throwaway data. Fake people (alice admin, bob
 # publisher, carol viewer), a fake claude-tgbot consumer dir with a pending permission request.
 # usage: python3 test-lanes.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
-import glob, hashlib, importlib.util, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import fcntl, glob, hashlib, importlib.util, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
@@ -166,9 +166,16 @@ check("… after which the line names the HEIC, and no half JPEG is left", line_
       and not glob.glob(os.path.join(data, "notes", "images", f"*{e['image'][:-5]}*.jpg")), (line_of(e["id"]), os.listdir(os.path.join(data, "notes", "images"))))
 
 # ---- somebody's audio in transcription: it is theirs to wait for
+hooks = []
+
+
 def perm(pid):
+    f = open(os.path.join(consumer, "perm", f"{pid}.json"), "w")
     json.dump({"tool": "Bash", "at": time.time(), "agent": "proj", "what": "make", "desc": "", "rules": [], "kind": "dialog",
-               "until": int(time.time() + 300)}, open(os.path.join(consumer, "perm", f"{pid}.json"), "w"))
+               "until": int(time.time() + 300)}, f)
+    f.flush()
+    fcntl.flock(f, fcntl.LOCK_EX)  # its hook waits
+    hooks.append(f)
     hub.set_perms({"pending": [{"id": pid, "tool": "Bash", "agent": "proj", "what": "make", "desc": "", "rules": [], "kind": "dialog",
                                 "at": int(time.time()), "until": int(time.time() + 300)}], "done": []})
 

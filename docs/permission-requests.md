@@ -17,16 +17,17 @@ Name, per agent, the consumer dir of its hooks (the one with `perm/`, the hook's
 bin/voce-agent perm <agent> /path/to/consumer      # - for none
 ```
 
-The agent's watcher picks it up within a second. The hooks need claude-tgbot with the extended `perm/` files (its
-`permission.py` docstring: the pending file carries what the DM shows, an answer may carry `via` and `rules`, `<id>.done`
-records how a request ended).
+The agent's watcher picks it up within a second. The hooks need a claude-tgbot whose hooks hold their request with `flock`
+while they wait (its `permfiles.py` says what each file of `perm/` is): with an older one the page shows no request.
 
 ## On the page
 
 Each request the hook waits on is a card over the buttons, yellow-edged:
 
 - «🔐 <tool> · chiede» (the dialog) or «· fuori dalle regole» (the gate), and until when the hook waits;
-- what is asked, as the DM shows it: the command, the path, the address, or the input; the command's description;
+- what is asked, whole: the command, a path and what is written there, the address, or the input; the command's
+  description. Longer than its box, it scrolls, and a line says how long it is. Of one longer than 20000 characters the
+  card says how much is missing, and only «❌ no» can be given here: nobody says yes to what they were not shown;
 - «sempre =», the rule «always» would store, whole, one block per rule, with «modifica»: it turns the block into the
   rule editor of [the settings sheet](permissions.md), in place (as wide as the block, growing with the text). An edited
   rule is checked with Claude Code's grammar (claude-tgbot's `ccrules.py`, through the server): an error turns «salva»
@@ -51,14 +52,15 @@ does not count in the app icon's badge.
 The server in docker has no access to the hooks' files. The agent's own watcher, `bin/voce-watch`, on the host as the
 session's user, does both halves with `bin/voce-perm`:
 
-1. `voce-perm list` reads `<consumer>/perm/`: the requests a hook waits on (`<id>.json` with `until`) and how the last
-   ones ended (`<id>.done`, the last hour). The watcher posts them when a file there changes (checked every second), and
-   once a minute. Nothing is shown before the hook has sent its DMs (no `until` yet).
+1. `voce-perm list` reads `<consumer>/perm/`: the requests a hook waits on (`<id>.json`, held by its hook) and how the
+   last ones ended (`<id>.done`, the last hour). The watcher posts them when a file there changes (checked every second),
+   and once a minute: the request of a hook that was killed goes within the minute.
 2. A tap posts `api/perm {id, choice, rules?}`: the server takes it only from an admin, only for a request it has as
    pending (409 otherwise), and leaves it in the agent's inbox.
 3. `voce-perm answer` writes `<consumer>/perm/<id>.answer` as the Telegram bridge does, `{choice, by, chat: 0}`, plus
-   `via: "pavarotti"` and the edited `rules`, only if `<id>.json` is still pending and no answer is there yet; edited
-   rules are checked again with Claude Code's grammar. The hook reads it as it reads a tap: the DMs say «(vjt, on
+   `via: "pavarotti"` and the edited `rules`, only if a hook still holds `<id>.json`; the file is linked into place, so
+   the first answer stands, wherever it was given, and a later one is told which it was. Edited rules are checked again
+   with Claude Code's grammar. The hook reads it as it reads a tap: the DMs say «(vjt, on
    pavarotti)», the agent's reason «said yes on pavarotti», and «always» stores the edited rules. Requests not from an
    admin, or older than 2 minutes, are refused.
 4. The hook writes `<id>.done`; the watcher posts it, and the card says how it ended.
@@ -73,7 +75,7 @@ the rules stored (edited or proposed). Never the command or the input.
 
 ## Limits
 
-- A request is shown up to a second after the hook sends its DMs. An answer waits behind no message, whoever's: the
+- A request is shown up to a second after the hook asks. An answer waits behind no message, whoever's: the
   watcher writes it as it comes.
 - The page shows a request only while the hook waits (`TELEGRAM_PERM_WAIT`, default 300 s): after that the pane
   decides, as before.

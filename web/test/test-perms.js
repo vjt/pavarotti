@@ -130,6 +130,16 @@ function open(role, o = {}) {
   check("no rule proposed: no «sempre», no field", ![...card("5".repeat(16)).querySelectorAll(".ab button")].some((b) => b.textContent === "✅ sempre")
     && !card("5".repeat(16)).querySelector(".arule"));
 
+  // long: the box scrolls (said when it does); more than the page gets: said, and only «no»
+  P.es.emit("perms", { pending: [REQ("6".repeat(16)), REQ("7".repeat(16), { what: "x".repeat(20000), more: 12345 })] });
+  const whole = card("6".repeat(16)), cutc = card("7".repeat(16)), pre = whole.querySelector("pre");
+  check("it fits: nothing said", whole.querySelector(".al").hidden && whole.querySelectorAll(".ab button").length === 3);
+  Object.defineProperty(pre, "scrollHeight", { value: 900 }); Object.defineProperty(pre, "clientHeight", { value: 120 });
+  P.es.emit("perms", { pending: [REQ("6".repeat(16)), REQ("7".repeat(16), { what: "x".repeat(20000), more: 12345 })] });
+  check("longer than its box: how long, and to scroll", !whole.querySelector(".al").hidden && /^20 caratteri: scorri/.test(whole.querySelector(".al").textContent), whole.querySelector(".al").textContent);
+  check("longer than the page gets: how much is missing, only «no»", !cutc.querySelector(".al").hidden && /mancano 12345 caratteri/.test(cutc.querySelector(".al").textContent)
+    && [...cutc.querySelectorAll(".ab button")].map((b) => b.textContent).join() === "❌ no");
+
   // the agents' list: the lock and its count
   $("title").click();
   check("the agents' list: 🔐2 on the other agent", [...$("pop").querySelectorAll(".agent .lock")].map((i) => i.textContent).join() === "🔐2");

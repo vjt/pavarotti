@@ -2888,6 +2888,7 @@ function showAsks(list) {
   const box = $("asks");
   box.replaceChildren(...[...asks.cards.values()].map((c) => c.el));
   box.hidden = !asks.cards.size;
+  for (const c of asks.cards.values()) c.long.hidden = !c.p.more && c.what.scrollHeight <= c.what.clientHeight;
   room("asks");
   showDlgs();
   trace(`perms n=${list.length}`);
@@ -2902,14 +2903,19 @@ function askCard(p) {
   head.append(Object.assign(document.createElement("b"), { textContent: `🔐 ${p.tool}` }),
               Object.assign(document.createElement("span"), { textContent: ` · ${p.kind === "gate" ? "fuori dalle regole" : "chiede"}`
                 + ` · fino alle ${new Date(p.until * 1000).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}` }));
-  el.append(head, Object.assign(document.createElement("pre"), { className: "aw", textContent: p.what }));
+  c.what = Object.assign(document.createElement("pre"), { className: "aw", textContent: p.what });
+  // iOS shows no scrollbar: that there is more under the box's edge is said. More than the page gets: only «no» from here
+  c.long = Object.assign(document.createElement("p"), { className: `al${p.more ? " wrn" : ""}`, hidden: true, textContent: p.more
+    ? `troppo lunga per questa pagina, mancano ${p.more} caratteri: da qui solo «no», intera è su Telegram`
+    : `${p.what.length} caratteri: scorri il riquadro per leggerli tutti` });
+  el.append(head, c.what, c.long);
   if (p.desc) el.append(Object.assign(para(p.desc, true), { className: "ad" }));
   const note = document.createElement("p");
   note.className = "an";
   p.rules.forEach((_, i) => el.append(askRule(c, i)));
   const row = document.createElement("div");
   row.className = "ab";
-  c.btns = [["y", "✅ sì"], ...(p.rules.length ? [["a", "✅ sempre"]] : []), ["n", "❌ no"]].map(([k, label]) => {
+  c.btns = [...(p.more ? [] : [["y", "✅ sì"], ...(p.rules.length ? [["a", "✅ sempre"]] : [])]), ["n", "❌ no"]].map(([k, label]) => {
     const b = pbtn(label, () => askAnswer(c, k), `k${k}`);
     row.append(b);
     return b;

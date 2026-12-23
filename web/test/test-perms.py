@@ -3,7 +3,7 @@
 # consumer, bin/voce-perm, bin/voce-say. The hook is played by this script: it writes the pending files as claude-tgbot's
 # hooks/permission.py does, reads the answers, writes the outcomes. Fake people (alice admin, bob publisher, carol viewer).
 # usage: VOCE_TGBOT=<claude-tgbot dir> python3 test-perms.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
-import hashlib, http.client, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import fcntl, hashlib, http.client, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
@@ -116,20 +116,28 @@ def put(path, obj):
     os.replace(t, path)
 
 
+held = {}  # the requests this script's hook waits on: their descriptors
+
+
 def pending(pid, tool="Bash", what="git push origin main", rules=("Bash(git push *)",), waiting=True):
     obj = {"tool": tool, "at": time.time()}
     if waiting:
         obj.update(agent="proj", what=what, desc="push the branch", rules=list(rules), kind="dialog", until=int(time.time() + 300))
-    put(os.path.join(perm, f"{pid}.json"), obj)
+    t = os.path.join(perm, f".{pid}.json")
+    held[pid] = open(t, "w")
+    held[pid].write(json.dumps(obj))
+    held[pid].flush()
+    if waiting:
+        fcntl.flock(held[pid], fcntl.LOCK_EX)
+    os.rename(t, os.path.join(perm, f"{pid}.json"))
 
 
 def hook_ends(pid, choice, by, where, rules=None):
-    """As the hook does when it is answered: the answer read and removed, the pending removed, the outcome written."""
-    for ext in (".json", ".answer"):
-        try:
-            os.unlink(os.path.join(perm, pid + ext))
-        except FileNotFoundError:
-            pass
+    """As the hook does when it is answered: the answer read, or closed with none, the pending removed, the outcome written."""
+    if not os.path.exists(os.path.join(perm, f"{pid}.answer")):
+        put(os.path.join(perm, f"{pid}.answer"), {"choice": None})
+    os.unlink(os.path.join(perm, f"{pid}.json"))
+    held.pop(pid).close()
     put(os.path.join(perm, f"{pid}.done"), {"choice": choice, "by": by, "where": where, "rules": rules, "at": time.time()})
 
 
@@ -248,6 +256,49 @@ srv.agents.hub("notes").choose("notify", "alice", False)
 pending("4" * 16)
 time.sleep(3)
 check("alice's bell off for this agent: no push", len(pushes) == 2, pushes)
+
+# ---- voce-perm alone: a hook that died, two answers at once, a request longer than the page gets
+os.killpg(watch.pid, signal.SIGSTOP)
+VP = [os.path.join(PAV, "bin", "voce-perm")]
+listed = lambda: {p["id"]: p for p in json.loads(subprocess.run([*VP, "list", "--dir", os.path.dirname(perm)], capture_output=True).stdout)["pending"]}
+
+
+def give(pid, choice, by="alice", **kw):
+    return subprocess.Popen([*VP, "answer", "--dir", os.path.dirname(perm), "--data", os.path.join(data, "notes"), "--by", by],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE), json.dumps({"id": pid, "choice": choice, **kw}).encode()
+
+
+def given(*a, **kw):
+    p, body = give(*a, **kw)
+    return json.loads(p.communicate(body)[0])
+
+
+standing = lambda pid: json.load(open(os.path.join(perm, f"{pid}.answer"))) if os.path.exists(os.path.join(perm, f"{pid}.answer")) else None
+P5, P6, P7, P8 = "5" * 16, "6" * 16, "7" * 16, "8" * 16
+pending(P5)
+check("a request its hook holds: listed", P5 in listed())
+held.pop(P5).close()
+r = given(P5, "y")
+check("the hook killed, its file left behind: no longer listed, and an answer is told so, nothing written",
+      P5 not in listed() and not r["ok"] and "no longer pending" in r["error"] and standing(P5) is None, (list(listed()), r))
+pending(P6)
+ps = [give(P6, "yn"[i % 2], by=f"p{i}") for i in range(8)]
+for p, body in ps:
+    p.stdin.write(body)
+    p.stdin.close()
+rs = [json.loads(p.stdout.read()) for p, _ in ps]
+won = [i for i, r in enumerate(rs) if r["ok"]]
+check("eight answers at once: one stands, the others hear which", len(won) == 1 and standing(P6)["by"] == f"p{won[0]}"
+      and all(f"already answered: {'yn'[won[0] % 2]} (p{won[0]})" in r["error"] for r in rs if not r["ok"]), (rs, standing(P6)))
+pending(P7, what="make x; " + "y" * 15000 + "; rm -rf /fixture")
+check("a long request comes whole", listed()[P7]["what"].endswith("; rm -rf /fixture") and "more" not in listed()[P7], len(listed()[P7]["what"]))
+pending(P8, what="z" * 20000 + "; rm -rf /fixture", rules=("Bash(z*)",))
+r = given(P8, "a"), given(P8, "y")
+check("one too long for the page says how much is missing, and takes only a no", listed()[P8].get("more") == 17
+      and all(not x["ok"] and "only «no»" in x["error"] for x in r) and given(P8, "n")["ok"] and standing(P8)["choice"] == "n", (listed()[P8].get("more"), r))
+code, j = req("POST", "api/perms", {"pending": list(listed().values()), "done": []}, token=R)
+check("the server takes the list with them", code == 200 and {p["id"] for p in req("GET", "api/perms", cookie=A)[1]["pending"]} >= {P7, P8}, (code, j))
+os.killpg(watch.pid, signal.SIGCONT)
 
 check("the server's log has none of the requests' words", "git push" not in open(os.path.join(tmp, "srv.log")).read()
       and "fixture" not in open(os.path.join(tmp, "srv.log")).read())

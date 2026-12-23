@@ -156,7 +156,8 @@ Under /a/<id>/:
                                  `perms` {pending} when it changes, `perm-done` {id, tool, choice, by, where, rules} for
                                  one that was pending here and ended (on Telegram, in the pane, here, or nobody); a new
                                  one is pushed to its admins (none with a page open; the bell), tag perm-<id>, and the
-                                 notification replaced when it ends. The count is in `peer` and api/history's `agents`
+                                 notification replaced when it ends; `more` on one: the characters of it left out, only
+                                 a no can be given here. The count is in `peer` and api/history's `agents`
                                  (`perms`), for an admin's page only
     GET  api/perms               an admin's page only: {pending, done}
     POST api/perm  {id, choice: y|a|n, rules?}   an admin's page answers a pending request (rules: the «always» rules,
@@ -363,7 +364,7 @@ MAX_RULES = 500  # rules in one api/rules question
 PERM_ID = re.compile(r"[0-9a-f]{16}")
 PERM_CHOICES = ("y", "a", "n")
 PERM_KEEP = 50  # requests remembered after they ended (to say how), and outcomes kept for a page
-MAX_PERMS_BODY = 256 * 1024
+MAX_PERMS_BODY = 4 * 1024 * 1024  # twenty requests of 20000 characters, which bin/voce-perm keeps to
 # A dialog open in the session's terminal (claude-watchdog's `dialog` event): its id, the hash of its text, goes back to
 # the watchdog in an answer. The dialogs kept, oldest dropped (one that never said it went: a watchdog that died)
 DIALOG_ID = re.compile(r"[A-Za-z0-9_:+=-]{1,128}")
@@ -576,9 +577,10 @@ def perms_ok(m):
         return isinstance(x, list) and len(x) <= 10 and all(text(r, 1000, False) for r in x)
     try:
         return (isinstance(m["pending"], list) and len(m["pending"]) <= 20 and isinstance(m["done"], list) and len(m["done"]) <= 30
-                and all(PERM_ID.fullmatch(p["id"]) and text(p["tool"], 100) and text(p["agent"], 100) and text(p["what"], 1500)
+                and all(PERM_ID.fullmatch(p["id"]) and text(p["tool"], 100) and text(p["agent"], 100) and text(p["what"], 20000)
                         and text(p["desc"], 300) and rules(p["rules"]) and p["kind"] in ("dialog", "gate")
-                        and type(p["at"]) is int and type(p["until"]) is int for p in m["pending"])
+                        and type(p["at"]) is int and type(p["until"]) is int
+                        and (p.get("more") is None or type(p["more"]) is int and p["more"] > 0) for p in m["pending"])
                 and all(PERM_ID.fullmatch(d["id"]) and d["choice"] in (*PERM_CHOICES, None) and (d["by"] is None or text(d["by"], 64))
                         and text(d["where"], 32) and (d["rules"] is None or rules(d["rules"])) and type(d["at"]) is int
                         for d in m["done"]))

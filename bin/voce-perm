@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """voce-perm — a session's permission requests (claude-tgbot's hooks, <consumer>/perm/) for its voce page, as a second
-answerer beside Telegram: bin/voce-watch runs it, on the host, as the session's user. The hooks' format is in
-claude-tgbot's hooks/permission.py: <id>.json pending (with `until` once the hook waits), <id>.answer the answer,
-<id>.done how it ended.
+answerer beside Telegram: bin/voce-watch runs it, on the host, as the session's user. The files are claude-tgbot's:
+<id>.json the request, held with flock by its hook as long as that waits (nobody holds it: the hook is dead, and the
+request has expired), <id>.answer the answer, linked into place by the first who gives one and never written over (choice
+null: the hook closed the request itself), <id>.done how it ended.
 
     voce-perm list --dir <consumer>
-        one JSON line: {pending: [{id, tool, agent, what, desc, rules, kind, at, until}], done: [{id, choice, by, where,
-        rules, at}]}: the requests a hook waits on now, oldest first, and how the last ones ended, newest first
+        one JSON line: {pending: [{id, tool, agent, what, desc, rules, kind, at, until, more?}], done: [{id, choice, by,
+        where, rules, at}]}: the requests a hook waits on now, oldest first, and how the last ones ended, newest first.
+        more: the characters of `what` and of the rules that are left out here, when there are too many
     voce-perm answer --dir <consumer> --data <agent data dir> --by <name>
         stdin {"id", "choice": "y"|"a"|"n", "rules"?: [...]}: writes <consumer>/perm/<id>.answer as the bridge does,
-        {choice, by, chat: 0, via: "pavarotti", rules?}, only for a request still pending and not answered yet, `rules`
+        {choice, by, chat: 0, via: "pavarotti", rules?}, only for a request still pending and not answered yet, and only
+        "n" for one that list does not show whole; `rules`
         only with "a" (the «always» rules edited on the page, each one checked with Claude Code's grammar (claude-tgbot's ccrules.py), as
         bin/voce-settings checks them). One JSON line: {ok: true} or {ok: false, error}. Logged in
         <data>/perms.log: when, who, the request's tool, the choice, the rules.
 """
 import argparse
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -28,6 +32,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ID = re.compile(r"[0-9a-f]{16}")
 VIA = "pavarotti"
 MAX_PENDING, MAX_DONE = 20, 30
+MAX_WHAT, MAX_RULE, MAX_RULES = 20000, 1000, 10  # what the page gets of a request (the server's perms_ok)
 DONE_SHOWN = 3600  # seconds an outcome is listed (the hook sweeps them after an hour)
 
 
@@ -54,7 +59,35 @@ def cut(x, n):
 
 
 def rules_of(x):
-    return [r[:1000] for r in x if isinstance(r, str)][:10] if isinstance(x, list) else []
+    return [r[:MAX_RULE] for r in x if isinstance(r, str)][:MAX_RULES] if isinstance(x, list) else []
+
+
+def left_out(d):
+    """How many characters of what a request asks, and of the rules it would store, the page does not get."""
+    size = lambda x: len(x) if isinstance(x, str) else sum(map(size, x)) if isinstance(x, list) else 0
+    return size(d.get("what")) - len(cut(d.get("what"), MAX_WHAT)) + size(d.get("rules")) - size(rules_of(d.get("rules")))
+
+
+def waiting(perm, pid):
+    """Whether a hook waits for the answer: it holds its request."""
+    try:
+        fd = os.open(os.path.join(perm, f"{pid}.json"), os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def over(perm, pid):
+    """Why a request takes no answer: who gave the one that stands, or that its time is over."""
+    a = read(os.path.join(perm, f"{pid}.answer")) or {}
+    return {"ok": False, "error": f"already answered: {a['choice']} ({cut(a.get('by'), 64) or '?'})" if a.get("choice") in ("y", "a", "n")
+            else "no longer pending: decided elsewhere, or expired"}
 
 
 def listing(perm):
@@ -71,9 +104,10 @@ def listing(perm):
         d = read(os.path.join(perm, n))
         if d is None:
             continue
-        if ext == ".json" and isinstance(d.get("until"), (int, float)):  # the hook waits on it (its DMs are out)
-            pending.append({"id": stem, "tool": cut(d.get("tool"), 100), "agent": cut(d.get("agent"), 100),
-                            "what": cut(d.get("what"), 1500), "desc": cut(d.get("desc"), 300), "rules": rules_of(d.get("rules")),
+        if ext == ".json" and isinstance(d.get("until"), (int, float)) and waiting(perm, stem):
+            more = left_out(d)
+            pending.append({"id": stem, "tool": cut(d.get("tool"), 100), "agent": cut(d.get("agent"), 100), **({"more": more} if more else {}),
+                            "what": cut(d.get("what"), MAX_WHAT), "desc": cut(d.get("desc"), 300), "rules": rules_of(d.get("rules")),
                             "kind": d.get("kind") if d.get("kind") in ("dialog", "gate") else "dialog",
                             "at": int(d.get("at") or 0), "until": int(d["until"])})
         elif ext == ".done" and isinstance(d.get("at"), (int, float)) and now - d["at"] < DONE_SHOWN:
@@ -92,12 +126,12 @@ def answer(perm, data, by, req):
     if choice not in ("y", "a", "n"):
         return {"ok": False, "error": "choice: y, a or n"}
     pending = read(os.path.join(perm, f"{pid}.json"))
-    if pending is None or "until" not in pending:
-        return {"ok": False, "error": "no longer pending: decided elsewhere, or expired"}
-    if os.path.exists(os.path.join(perm, f"{pid}.answer")):
-        return {"ok": False, "error": "already answered"}
+    if pending is None or not waiting(perm, pid) or os.path.exists(os.path.join(perm, f"{pid}.answer")):
+        return over(perm, pid)
+    if choice != "n" and left_out(pending):
+        return {"ok": False, "error": "too long to be shown whole here: only «no»"}
     if rules is not None:
-        if choice != "a" or not (isinstance(rules, list) and 0 < len(rules) <= 10 and all(isinstance(r, str) for r in rules)):
+        if choice != "a" or not (isinstance(rules, list) and 0 < len(rules) <= MAX_RULES and all(isinstance(r, str) for r in rules)):
             return {"ok": False, "error": "rules: only with «always», 1 to 10 rules"}
         vs = settings()
         try:
@@ -105,15 +139,20 @@ def answer(perm, data, by, req):
         except vs.NoGrammar as e:
             return {"ok": False, "error": str(e)}
         bad = [f"{r}: {e}" for r in rules for e in [cc.rule_error(r, "allow")] if e]
-        if any("\n" in r or len(r) > 1000 for r in rules):
+        if any("\n" in r or len(r) > MAX_RULE for r in rules):
             bad.append("a rule on one line, 1000 characters at most")
         if bad:
             return {"ok": False, "error": "invalid rule: " + "; ".join(bad)[:280]}
     ans = {"choice": choice, "by": by, "chat": 0, "via": VIA, **({"rules": rules} if rules else {})}
-    tmp = os.path.join(perm, f".{pid}.voce")
-    with open(tmp, "w", encoding="utf-8") as f:
+    tmp = os.path.join(perm, f".{pid}.{os.getpid()}.voce")
+    with open(tmp, "x", encoding="utf-8") as f:
         json.dump(ans, f, ensure_ascii=False)
-    os.replace(tmp, os.path.join(perm, f"{pid}.answer"))
+    try:
+        os.link(tmp, os.path.join(perm, f"{pid}.answer"))  # the first answer stands
+    except FileExistsError:
+        return over(perm, pid)
+    finally:
+        os.unlink(tmp)
     os.makedirs(data, exist_ok=True)
     with open(os.path.join(data, "perms.log"), "a", encoding="utf-8") as f:
         shown = " + ".join(rules or (pending.get("rules") if choice == "a" else []) or [])

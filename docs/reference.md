@@ -237,7 +237,8 @@ voce-perm answer --dir <consumer> --data <agent data> --by <name> < {"id", "choi
                                                           does (plus via and rules): {ok} or {ok: false, error}
 ```
 
-Only `<id>.answer`, only for a request still pending and not answered; edited rules checked with Claude Code's grammar;
+Only `<id>.answer`, only for a request that a hook still holds (`flock`), the first answer standing; only a no to one that
+`list` cannot show whole (`more`: the characters left out); edited rules checked with Claude Code's grammar;
 a line in `<agent data>/perms.log`. See [permission requests](permission-requests.md).
 
 ## The server
