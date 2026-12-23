@@ -1319,11 +1319,14 @@ class Agents:
                 # a file from before users: an agent's own token opens that agent alone
                 users = data.get("users", []) + [{"id": a["id"], "token_sha256": a["token_sha256"], "agents": [a["id"]]}
                                                  for a in agents if "token_sha256" in a]
+                for u in users:  # one written by hand and misspelt is nobody's, not another one's
+                    if u.get("role", "publisher") not in ROLES:
+                        log(f"agents.json: user {u.get('id')!r} opens nothing, no such role: {u['role']!r}")
                 self.users = [{"id": u["id"], "token_sha256": u["token_sha256"], "agents": [x for x in u["agents"] if x in ids],
                                "name": u["name"] if isinstance(u.get("name"), str) and USER_NAME.fullmatch(u["name"]) else u["id"],
-                               "role": u["role"] if u.get("role") in ROLES else "publisher",
+                               "role": u.get("role", "publisher"),  # none: a file from before roles
                                "icon": u["icon"] if isinstance(u.get("icon"), str) and ICON_HASH.fullmatch(u["icon"]) else None}
-                              for u in users if isinstance(u["token_sha256"], str)
+                              for u in users if u.get("role", "publisher") in ROLES and isinstance(u["token_sha256"], str)
                               and re.fullmatch(r"[0-9a-f]{64}", u["token_sha256"]) and isinstance(u["agents"], list)]
                 self.list, self.stamp = agents, stamp
         except FileNotFoundError:

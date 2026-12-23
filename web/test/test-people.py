@@ -276,6 +276,16 @@ check("the button: carol's cookies, and back to the link", visit("POST", f"/a/no
       == (303, [f"voce={C}", f"voce_notes={C}"]) and opens(visit("GET", f"/a/notes/?t={C}", {"voce": C, "voce_notes": C}), C))
 check("the button on another site's page: refused", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": "http://other.localhost", **form})[:2] == (403, []))
 
+# ---- a role that is none
+write_users([{**u, "role": "Viewer"} if u["id"] == "carol" else {k: v for k, v in u.items() if k != "role"} if u["id"] == "bob" else u for u in PEOPLE])
+time.sleep(2.1)
+me = lambda c: (lambda r: r[1]["me"]["role"] if r[0] == 200 else r[0])(req("GET", "api/history", cookie=c))
+check("a misspelt role opens nothing, everyone else goes on; without a role, a publisher as ever",
+      [me(c) for c in (A, B, C, D)] == ["admin", "publisher", 401, "admin"], [me(c) for c in (A, B, C, D)])
+check("… and the log says whose and which", any("carol" in x and "'Viewer'" in x for x in srvlog))
+write_users(PEOPLE)
+time.sleep(2.1)
+
 # ---- the session's state: what it works at is not for a viewer
 state = {"used": 1000, "window": 200000, "model": "opus", "busy": True, "work": {"what": "Bash make backup", "since": 1}, "bg": 1,
          "waits": ["ssh backup"], "models": ["opus"], "stopped": {"held": {"voce": 1, "diary": 2}, "since": 5, "ids": ["0" * 8]}}
