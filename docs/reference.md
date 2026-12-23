@@ -290,8 +290,10 @@ vapid.pem          the Web Push key
 icons/             users' own Home-screen icons, <hash>-180/192/512.png (voce-agent user icon), kept
 read.json          {name: {agent: time}}: the newest reply of each agent each person has seen (api/read, the unread dot)
 <agent>/
-  history.json     the last VOCE_HISTORY messages: a reloaded page shows them, voce-say --pending reads them. A
-                   message read by the session has `seen`, the time; a spoken one is `open` until the watcher handed
+  history.json     the messages, which a reloaded page shows and voce-say --pending reads. Each person has a part of
+                   their own: of their messages and the replies to them the last VOCE_HISTORY, and as many again of
+                   their messages that no reply answered yet; the replies to nobody have one too. So nobody's
+                   messages push somebody else's out, nor one's own talk a question that waits. A message read by the session has `seen`, the time; a spoken one is `open` until the watcher handed
                    it on, and has `noticed`, the time, once the session read its SPEAKING line
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
   speaking.json    the names of the people who speak now (api/speaking), for voce-watch; [] when the server starts

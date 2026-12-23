@@ -194,7 +194,8 @@ NAT, which some VPNs hand out: not routed on the Internet either).
 
 Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
 VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
-VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent, 100), VOCE_DOMAIN (the VAPID `sub`).
+VOCE_CERT serves plain HTTP), VOCE_HISTORY (entries kept per agent and person, 100: Hub._save), VOCE_DOMAIN (the VAPID
+`sub`).
 
 Files and images, from either side, are never deleted, and go back only to the agent's cookie or the reply
 token. Their content never runs on this origin, which is the agent's session: stored under a name of ours,
@@ -206,6 +207,7 @@ Web Push needs http_ece, cryptography and py_vapid (the image has them); without
 key is made once, $VOCE_DATA/vapid.pem (600).
 """
 import base64
+import gzip
 import hashlib
 import hmac
 import html
@@ -886,8 +888,24 @@ class Hub:
             self.peeks.discard(q)
             self.admin_peeks.discard(q)
 
+    @staticmethod
+    def waits(e):
+        """A message its person waits an answer to: not one that nothing was understood of."""
+        return e["who"] == "user" and not e.get("answered") and bool(e.get("text") or e.get("image") or e.get("file") or e.get("open"))
+
     def _save(self):
-        self.history = self.history[-self.keep:]
+        # what stays: of each person, the newest `keep` of what is over (their messages and the replies to them) and the
+        # newest `keep` of what waits for an answer; of the replies to nobody, the newest `keep`; and a question as long as
+        # its answer. So a person's part goes only for newer things of the same person, and a question that waits not for
+        # what was said after it, however much
+        n, stay, asked = {}, [], set()
+        for e in reversed(self.history):
+            part = (e.get("from") if e["who"] == "user" else e.get("to"), self.waits(e))
+            n[part] = n.get(part, 0) + 1
+            if n[part] <= self.keep or e["id"] in asked:
+                stay.append(e)
+                asked.add(e.get("re"))
+        self.history = stay[::-1]
         write_atomic(self.history_file, json.dumps(self.history, ensure_ascii=False, indent=0))
         kept = {e["id"] + ".mp3" for e in self.history if e["who"] == "claude"}
         for name in os.listdir(self.voice_dir):  # a reply's audio goes with it (spoken live, or made for «ascolta»)
@@ -1107,6 +1125,8 @@ class Hub:
             answered = []
             # a reply to one message answers it; one without `re` answers them all, but one still being said (open)
             for e in self.history:
+                if re and e["id"] == re:
+                    entry["to"] = e.get("from")  # whose part of the history it is in (_save)
                 if e["who"] == "user" and not e.get("answered") and (e["id"] == re if re else not e.get("open")):
                     e["answered"] = True
                     answered.append(e["id"])
@@ -1747,9 +1767,12 @@ class Handler(BaseHTTPRequestHandler):
                        "notify": h.chose("notify", me["from"]), "read": self.server.agents.read.get(me["from"], {}).get(a["id"]),
                        **({"perms": len(h.perms or []), "dialogs": len(h.dialogs)} if me["role"] == "admin" else {})}
                       for a, h in hubs]
-            return self.send(200, {"agent": {"id": agent["id"], "title": agent["title"]},
-                                   "state": hub.state, "entries": hub.snapshot(), "agents": agents,
-                                   "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}})
+            body = json.dumps({"agent": {"id": agent["id"], "title": agent["title"]},
+                               "state": hub.state, "entries": hub.snapshot(), "agents": agents,
+                               "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}}, ensure_ascii=False).encode()
+            if "gzip" in self.headers.get("Accept-Encoding", ""):  # a third of the bytes, for a phone on the move
+                return self.send(200, gzip.compress(body, 1), headers=[("Content-Encoding", "gzip")])
+            return self.send(200, body)
         if rest == "api/settings":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")

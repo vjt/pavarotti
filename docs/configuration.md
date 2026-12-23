@@ -42,7 +42,7 @@ call, such as `STT_LANG`, which `voce-watch` sets.
 | `VOCE_TGBOT` | the claude-tgbot checkout, mounted read-only at `/tgbot`: its `ccrules.py` gives Claude Code's verdict on a permission rule (`api/rules`). Required: docker compose stops without it |
 
 `server.py` also reads `VOCE_PORT` (443), `VOCE_CERT` and `VOCE_KEY` (the acme.sh files; an empty
-`VOCE_CERT` serves plain HTTP), `VOCE_HISTORY` (messages kept per agent, 100) and `VOCE_DATA` (`/data`
+`VOCE_CERT` serves plain HTTP), `VOCE_HISTORY` (messages kept per agent and person, 100: [reference](reference.md#the-server)) and `VOCE_DATA` (`/data`
 inside the container). `docker-compose.yml` passes only the variables in the table above.
 
 ## The host side
