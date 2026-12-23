@@ -10,15 +10,17 @@ V=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 [ -f "$V/voice.env" ] && . "$V/voice.env"
 : "${TG_TOKEN_FILE:?TG_TOKEN_FILE not set}"
 api="${TG_API:-https://api.telegram.org}"; tok=$(<"$TG_TOKEN_FILE")
+# curl on an address with the token in it: given on stdin, since every user of the machine reads a command line
+tg() { local url=$1; shift; curl -fsS -K - "$@" <<<"url = \"$url\""; }
 case "${1:-}" in
   get)
-    path=$(curl -fsS "$api/bot$tok/getFile?file_id=$2" | jq -er .result.file_path)
+    path=$(tg "$api/bot$tok/getFile" -G --data-urlencode "file_id=$2" | jq -er .result.file_path)
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     if [[ $path == /* ]]; then cp "$path" "$tmp/voice.oga"
-    else curl -fsS -o "$tmp/voice.oga" "$api/file/bot$tok/$path"; fi
+    else tg "$api/file/bot$tok/$path" -o "$tmp/voice.oga"; fi
     "$V/bin/stt" "$tmp/voice.oga" ;;
   send)
-    curl -fsS -F "chat_id=$2" -F "voice=@$3" "$api/bot$tok/sendVoice" \
+    tg "$api/bot$tok/sendVoice" --form-string "chat_id=$2" -F "voice=@$3" \
       | jq -er '"sent id=\(.result.message_id)"' ;;
   *) sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The host's small tools: a remote that stops answering is given up. A fake ssh in front of the real one; no network.
+# The host's small tools: a remote that stops answering is given up, the bot's token is on no command line.
+# Fake ssh and curl in front of the real ones; no network. Needs jq.
 # usage: test/tools.sh [<pavarotti dir>]   (default: the one this file is in)
 set -uo pipefail
 R=$(readlink -f "${1:-$(dirname "$0")/..}")
@@ -14,12 +15,30 @@ cat > "$T/bin/ssh" <<'E'
 printf '%s\n' "$*" > "$TOOLS_T/ssh.args"
 echo words
 E
+cat > "$T/bin/curl" <<'E'
+#!/usr/bin/env bash
+# what is on the command line, and the config on stdin; answers as Telegram does, or writes the -o file
+printf '%s\n' "$*" >> "$TOOLS_T/curl.args"
+for ((i = 1; i <= $#; i++)); do [[ ${!i} == -K ]] && cat >> "$TOOLS_T/curl.config"; [[ ${!i} == -o ]] && { j=$((i + 1)); echo audio > "${!j}"; exit; }; done
+echo '{"ok": true, "result": {"file_path": "voice/file_1.oga", "message_id": 7}}'
+E
 chmod +x "$T/bin/"*
 export TOOLS_T=$T PATH=$T/bin:$PATH
 
 out=$(. "$R/bin/remote.sh"; remote_up() { :; }; VOICE_REMOTE=me@example VOICE_REMOTE_DIR=/opt/x remote stt </dev/null)
 [[ $out == words ]]; check "remote: runs the command there" $?
 [[ $(<"$T/ssh.args") == *"ServerAliveInterval=5"*"ServerAliveCountMax=3"* ]]; check "remote: a machine that stops answering is given up" $? "$(<"$T/ssh.args")"
+
+# tg-voice, with a stub of stt beside it
+mkdir -p "$T/v/bin"
+cp "$R/bin/tg-voice" "$T/v/bin/"
+printf '#!/bin/bash\necho "heard: $(<"$1")"\n' > "$T/v/bin/stt"; chmod +x "$T/v/bin/stt"
+echo "123:SECRET" > "$T/token"
+export TG_TOKEN_FILE=$T/token TG_API=http://127.0.0.1:9
+[[ $("$T/v/bin/tg-voice" get "FILE id&1") == "heard: audio" ]]; check "tg-voice get: the note, transcribed" $?
+[[ $("$T/v/bin/tg-voice" send 42 "$T/token") == "sent id=7" ]]; check "tg-voice send: sent" $?
+! grep -q SECRET "$T/curl.args"; check "the token is on no command line" $? "$(<"$T/curl.args")"
+[[ $(grep -c 'url = "http://127.0.0.1:9/.*bot123:SECRET/' "$T/curl.config" 2>/dev/null) == 3 ]]; check "… and in each of the three addresses" $? "$(cat "$T/curl.config" 2>/dev/null)"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))
