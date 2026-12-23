@@ -83,10 +83,10 @@ def req(method, path, body=None, cookie=None, token=None, headers=None, raw=None
 class Page:
     """A page in front: its event stream. over: the server ended it, as a whole answer."""
 
-    def __init__(self, cookie, agent="notes"):
+    def __init__(self, cookie, agent="notes", headers=None):
         self.ev, self.over = [], False
         self.c = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
-        self.c.request("GET", f"/a/{agent}/api/events", headers={"Cookie": f"voce_{agent}={cookie}"})
+        self.c.request("GET", f"/a/{agent}/api/events", headers={"Cookie": f"voce_{agent}={cookie}", **(headers or {})})
         self.r = self.c.getresponse()
         self.status = self.r.status
         if self.status == 200:
@@ -212,6 +212,40 @@ for i in range(12):
 check("twelve devices of bob's: his newest eight", [s["endpoint"].rsplit("/", 1)[1] for s in devices() if s["owner"] == "bob"]
       == [f"bob{i}" for i in range(4, 12)], devices())
 check("… and everybody else's still get the replies", pushed("otto") == ["alice"] + ["bob"] * 8 + ["carol", "dave"], pushes)
+
+# ---- a page of another origin on the same site: the browser sends alice's cookie with what it asks
+here = f"http://127.0.0.1:{port}"
+form = {"Content-Type": "application/x-www-form-urlencoded"}
+pdf = {"Content-Type": "application/pdf"}
+posts = {"api/clear": (b"", form), "api/file?name=x.pdf&text=ordine": (b"%PDF-1.4", pdf), "api/image": (b"\x89PNG\r\n\x1a\n", {"Content-Type": "image/png"}),
+         "api/audio": (b"RIFF", {"Content-Type": "audio/wav"}), "api/say": (b'{"text": "x"}', {"Content-Type": "application/json"})}
+src = open(os.path.join(PAV, "web", "server.py")).read()
+for m in srvmod.re.findall(r'path == "(api/[a-z-]+)"', src[src.index("def do_POST"):]):
+    posts.setdefault(m, (b"{}", {"Content-Type": "application/json"}))
+before = sorted(os.listdir(hub.inbox)), len(hub.snapshot())
+for origin in ("http://127.0.0.1:1", "http://other.localhost", "null"):
+    got = {p: req("POST", p, raw=raw, cookie=A, headers={**h, "Origin": origin})[0] for p, (raw, h) in posts.items()}
+    check(f"asked for by a page of {origin}: every POST refused, {len(posts)} of them", set(got.values()) == {403}, got)
+    p = Page(A, headers={"Origin": origin})
+    check("… and an event stream", p.status == 403)
+    p.close()
+check("nothing of it in the inbox or in the history", (sorted(os.listdir(hub.inbox)), len(hub.snapshot())) == before, os.listdir(hub.inbox))
+check("each refusal in the log, with both addresses", sum("refused" in x and "other.localhost" in x and f"127.0.0.1:{port}" in x for x in srvlog) == len(posts) + 1)
+check("from the page itself: done", [req("POST", "api/say", {"text": t}, cookie=A, headers=h)[0] for t, h in (("a", {"Origin": here}), ("b", {}))] == [202, 202])
+p = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+p.request("GET", "/a/notes/", headers={"Cookie": f"voce_notes={A}", "Origin": "http://other.localhost", "Sec-Fetch-Site": "cross-site"})
+check("a link to the page, from anywhere: opens", p.getresponse().status == 200)
+
+
+class Tls:  # says it is there, and hands the plain socket back
+    context = lambda self: self
+    wrap_socket = lambda self, sock, server_side: sock
+
+
+srv.tls = Tls()
+check("served over HTTPS: a plain HTTP page of the same name is another origin", req("POST", "api/say", {"text": "c"}, cookie=A, headers={"Origin": here})[0] == 403
+      and req("POST", "api/say", {"text": "d"}, cookie=A, headers={"Origin": here.replace("http:", "https:")})[0] == 202)
+srv.tls = None
 
 srv.shutdown()
 print(f"{ok}/{ok + fail}")

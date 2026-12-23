@@ -254,6 +254,9 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - Every page route under `/a/<id>/` (history, events, sending, speaking, files, voices, push, clear, model, read, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
+  - A POST, or an event stream, asked for by a page of another origin gets 403, whatever cookie comes with it: the
+    `Origin` that the browser writes must be the address the page is served at. `SameSite=Strict` alone lets through
+    another port of the same host, and other names of the same domain. A program sends no `Origin`.
   - What is already open ends with the link: when `agents.json` changes, the event stream of a page whose user was
     revoked, or has another role, name or list of agents, is closed within seconds (the page asks again, and gets what
     it may see now, or 401); a push subscription is dropped when the link that posted it no longer opens the agent.
@@ -279,8 +282,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
 - **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
   32 MB for a reply's voice, 500 MB for a file. A file goes to disk as it arrives, and back out as it is read,
-  1 MB at a time: never whole in memory. Of each
-  person, at most 16 open pages and 8 push subscriptions per agent: one more ends their oldest, and nobody else's.
+  1 MB at a time: never whole in memory. Of each person, at most 16 open pages and 8 push subscriptions per
+  agent: one more ends their oldest, and nobody else's.
 
 The data directory:
 

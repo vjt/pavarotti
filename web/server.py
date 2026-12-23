@@ -190,7 +190,8 @@ a page's auth wants one of those two cookies, of a user whose list has <id>: che
 never only in the page. The reply side wants `Authorization: Bearer
 <VOCE_REPLY_TOKEN>` (one for every agent: the sessions run on the host) from an address in
 VOCE_REPLY_FROM. Every request must come from a private address, or from 100.64.0.0/10 (carrier-grade
-NAT, which some VPNs hand out: not routed on the Internet either).
+NAT, which some VPNs hand out: not routed on the Internet either). A POST, or an event stream, that another
+origin's page asked for is refused, cookie or not (Handler.route).
 
 Environment: VOCE_REPLY_TOKEN (required), VOCE_REPLY_FROM (comma separated, default loopback),
 VOCE_DATA (/data), VOCE_PORT (443), VOCE_CERT / VOCE_KEY (/acme/live/fullchain.pem, key.pem; an empty
@@ -1697,7 +1698,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(404, "not found")
         if not m[2]:
             return self.redirect(f"/a/{agent['id']}/", url.query)
+        # what changes something (a stream too: while it is open its person gets no push) only from a page of ours. The
+        # cookie alone does not say so: SameSite lets through another port of this host, and its sister names
+        if (self.command == "POST" or m[2] == "/api/events") and not self.own():
+            log(f"{self.client_address[0]} {agent['id']} refused {self.command} {m[2]}: Origin {self.headers['Origin']!r}, Host {self.headers['Host']!r}")
+            return self.fail(403, "another origin")
         return agent, self.server.agents.hub(agent["id"]), m[2][1:]
+
+    def own(self):
+        """Not sent by a page of another origin: the browser writes in `Origin` whose page asks (null: one with none, as a
+        file served from here in its sandbox). A program sends none. Plain HTTP here may have HTTPS in front of it."""
+        return self.headers.get("Origin") in (None, *(f"{scheme}://{self.headers.get('Host')}" for scheme in
+                                                      (("https",) if self.server.tls else ("https", "http"))))
 
     def redirect(self, to, query):
         self.send(302, b"", "text/plain", [("Location", to + (f"?{query}" if query else ""))])
