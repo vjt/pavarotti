@@ -191,6 +191,28 @@ hub.subscribe({"endpoint": "https://web.push.apple.com/old", "keys": {}, "owner"
 hub.subscribe({"endpoint": "https://web.push.apple.com/old2", "keys": {}, "owner": "eve"})
 check("one kept before its link was: by its owner's name", pushed("sei") == ["alice", "bob", "carol", "dave"] and len(devices()) == 4, pushes)
 
+# ---- many pages and many devices of one person: his own oldest go, nobody else's
+write_users(PEOPLE)
+time.sleep(2.1)
+alice = Page(A)
+bobs = [Page(B) for _ in range(20)]
+check("twenty pages of bob's: each opens", [p.status for p in bobs] == [200] * 20, [p.status for p in bobs])
+check("… and his four oldest end", until(lambda: [p.over for p in bobs] == [True] * 4 + [False] * 16), [p.over for p in bobs])
+late = Page(D)
+req("POST", "api/reply", {"text": "sette"}, token=R)
+check("alice's goes on, dave's opens: both get the reply", alice.status == late.status == 200
+      and until(lambda: [[e["text"] for e in p.got("msg")] for p in (alice, late)] == [["sette"]] * 2), (alice.ev, late.status))
+for p in (alice, late, *bobs):
+    p.close()
+until(lambda: not hub.pages)
+for who, tok in (("alice", A), ("carol", C), ("dave", D)):
+    subscribe(tok, who)
+for i in range(12):
+    subscribe(B, f"bob{i}")
+check("twelve devices of bob's: his newest eight", [s["endpoint"].rsplit("/", 1)[1] for s in devices() if s["owner"] == "bob"]
+      == [f"bob{i}" for i in range(4, 12)], devices())
+check("… and everybody else's still get the replies", pushed("otto") == ["alice"] + ["bob"] * 8 + ["carol", "dave"], pushes)
+
 srv.shutdown()
 print(f"{ok}/{ok + fail}")
 if not fail:

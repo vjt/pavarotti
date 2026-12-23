@@ -279,7 +279,8 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   `nosniff` and `Content-Security-Policy: sandbox`, so nothing uploaded runs on the page's origin.
 - **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
   32 MB for a reply's voice, 500 MB for a file. A file goes to disk as it arrives, and back out as it is read,
-  1 MB at a time: never whole in memory. At most 16 open pages and 8 push subscriptions per agent.
+  1 MB at a time: never whole in memory. Of each
+  person, at most 16 open pages and 8 push subscriptions per agent: one more ends their oldest, and nobody else's.
 
 The data directory:
 

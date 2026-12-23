@@ -323,8 +323,8 @@ WATCH_STATES = ("up", "restarting", "dead")
 CGNAT = ipaddress.ip_network("100.64.0.0/10")  # not is_private, not routed on the Internet either
 MAX_SAY = 4000
 MAX_REPLY = 50000
-MAX_PAGES = 16  # open event streams: each holds a thread
-MAX_SUBS = 8    # push subscriptions per agent: one per device, the oldest goes
+MAX_PAGES = 16  # open event streams per agent and person, each a thread: the oldest ends
+MAX_SUBS = 8    # push subscriptions per agent and person: one per device, the oldest goes
 PUSH_TEXT = 500  # a reply's characters in its notification
 # a person's choices, per agent, each kept in <agent>/<choice>.json {name: bool}, on by default: the replies spoken (the
 # speaker), the replies pushed (the bell)
@@ -1143,7 +1143,8 @@ class Hub:
         """A device's push subscription, kept (replacing its older one, whoever posted that) or dropped."""
         with self.lock:
             self.subs = [s for s in self.subs if s["endpoint"] != sub["endpoint"]] + ([sub] if keep else [])
-            self.subs = self.subs[-MAX_SUBS:]
+            for s in [s for s in self.subs if s.get("owner") == sub.get("owner")][:-MAX_SUBS]:
+                self.subs.remove(s)
             write_atomic(self.push_file, json.dumps(self.subs))
 
     def push_to(self, here, people):
@@ -1167,9 +1168,10 @@ class Hub:
             return list(self.history)
 
     def join(self, name, admin=False, page=None):
+        """A new event stream of `name`'s; b"" in a stream's queue is its end."""
         with self.lock:
-            if len(self.pages) >= MAX_PAGES:
-                return None
+            for old in [s for s, who in self.present.items() if who == name][:1 - MAX_PAGES]:
+                old.put(b"")
             q = queue.Queue()
             self.pages.add(q)
             self.present[q] = name
@@ -2240,8 +2242,6 @@ class Handler(BaseHTTPRequestHandler):
         page = parse_qs(urlsplit(self.path).query).get("p", [""])[0]
         admin = users[0]["role"] == "admin"
         q = hub.join(users[0]["name"], admin=admin, page=page if REQ_ID.fullmatch(page) else None)
-        if q is None:
-            return self.fail(503, "too many pages")
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
         others = [self.server.agents.hub(a["id"]) for a in self.opens(agent) if a["id"] != agent["id"]]
         for h in others:  # an admin of this agent: of the others, peeks with the permission count where it is an admin too
@@ -2266,8 +2266,7 @@ class Handler(BaseHTTPRequestHandler):
                 except queue.Empty:
                     data = None
                 if self.users(agent) != users:
-                    self.chunk(b"")  # the end, said: the page asks again
-                    break
+                    data = b""
                 if data is None:
                     # The page sends nothing after its request: something to read is its close (it went to the
                     # background), seen within a second, so that a reply then goes as a push.
@@ -2279,6 +2278,8 @@ class Handler(BaseHTTPRequestHandler):
                     data = b": ping\n\n"  # keeps the stream open, and finds a page that went away
                 idle = 0
                 self.chunk(data)
+                if not data:  # the end, said: the page asks again
+                    break
         except OSError:
             pass
         finally:
