@@ -3074,8 +3074,9 @@ function showHalt(s) {
     return trace("stop off");
   }
   const held = Object.entries(s.held || {}).filter(([, n]) => n > 0), n = held.reduce((x, [, k]) => x + k, 0);
-  $("halttext").textContent = `Sessione fermata con Esc · ${plural(n, "messaggio", "messaggi")} in attesa`
-    + (held.length ? ` (${held.map(([w, k]) => `${k} ${w}`).join(", ")})` : "");
+  // how many, by watch: a viewer's page is not told
+  $("halttext").textContent = "Sessione fermata con Esc"
+    + (n ? ` · ${plural(n, "messaggio", "messaggi")} in attesa (${held.map(([w, k]) => `${k} ${w}`).join(", ")})` : "");
   $("halttext").title = `dalle ${hhmm(s.since)}`;
   $("unstop").hidden = !isAdmin();
   $("unstop").disabled = Boolean(halt.req);

@@ -111,7 +111,10 @@ bin/voce-agent user agents bob notes claude                                 # la
 
 **Roles**, as claude-tgbot's: **admin** and **publisher** act; a **viewer** only talks, and the session decides
 what that is worth (no instructions from a viewer, for one). The role rides on every message to the session
-(`ROLE=`). The page of a viewer cannot clear the session or switch its model: the server answers 403.
+(`ROLE=`). The page of a viewer cannot clear the session or switch its model: the server answers 403. Of the session's
+state a viewer's page gets how full the context is, the model, and whether it works or was stopped; an admin's and a
+publisher's get the rest too: what it runs and waits on, its subagents and their tasks, its schedule, the budget. The
+conversation is everyone's: whoever opens an agent reads all of it.
 
 A file from before users (a `token_sha256` on each agent) still works: each agent's own token opens that agent
 alone. `voce-agent` turns those into users of the same id at its first change to the file.

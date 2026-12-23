@@ -331,6 +331,7 @@ ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
 STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "flows",
               "models", "budget", "watchd", "stopped")
+VIEWER_KEYS = ("used", "window", "model", "busy")  # what a viewer's page gets of it, and the stop
 # Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
 # push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
 MAX_STATE = 16384
@@ -655,6 +656,15 @@ def read_file(path):
         return None
 
 
+def for_viewer(state):
+    """The session's state as a viewer gets it: how full, which model, whether it works, whether it was stopped and which
+    messages wait; not at what, with whom, nor the names of its watches."""
+    if not state:
+        return None
+    stop = state.get("stopped")
+    return {**{k: state[k] for k in VIEWER_KEYS if k in state}, **({"stopped": {**stop, "held": {}}} if stop else {})}
+
+
 def write_atomic(path, data):
     tmp = os.path.join(os.path.dirname(path), f".tmp-{os.path.basename(path)}")
     with open(tmp, "wb") as f:
@@ -707,7 +717,7 @@ class Hub:
         # for the admins' pages only, the event streams in `admins`
         self.settings = None
         self.settings_done = []
-        self.admins = set()
+        self.admins, self.viewers = set(), set()  # their event streams, among `pages`
         # its permission requests (claude-tgbot's perm/), from the watcher: pending now (None before it posted), the ones
         # seen pending (id → the request: to say how one ended), how they ended (for a page), the ones pushed
         self.perms = None
@@ -736,10 +746,10 @@ class Hub:
         self.last = next((e["time"] for e in reversed(self.history) if e["who"] == "claude"), None)  # newest reply
         threading.Thread(target=self._watch_inbox, daemon=True).start()
 
-    def _broadcast(self, event, obj, admins=False):
-        """An event to the agent's open pages; `admins`: to the pages of its admins only."""
+    def _broadcast(self, event, obj, to=None):
+        """An event to the agent's open pages, or to those in `to`: its admins', its viewers'."""
         data = f"event: {event}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
-        for q in self.admins if admins else self.pages:
+        for q in self.pages if to is None else to:
             q.put(data)
 
     def tell(self, name, event, obj):
@@ -764,13 +774,13 @@ class Hub:
             changed = cur is None or self.settings_meta(cur) != self.settings_meta(m) or cur["backups"] != m["backups"]
             self.settings = m
             if changed:
-                self._broadcast("settings", self.settings_meta(m), admins=True)
+                self._broadcast("settings", self.settings_meta(m), self.admins)
             return len(self.admins)
 
     def set_settings_done(self, r):
         with self.lock:
             self.settings_done = (self.settings_done + [r])[-SETTINGS_DONE:]
-            self._broadcast("settings-done", r, admins=True)
+            self._broadcast("settings-done", r, self.admins)
             return len(self.admins)
 
     def set_perms(self, m):
@@ -791,11 +801,11 @@ class Hub:
             changed = self.perms is None or [p["id"] for p in self.perms] != list(now)
             self.perms = m["pending"]
             if changed:
-                self._broadcast("perms", {"pending": self.perms}, admins=True)
+                self._broadcast("perms", {"pending": self.perms}, self.admins)
                 self._tell_peeks()
             for e in ended:
                 self.perm_done = (self.perm_done + [e])[-PERM_KEEP:]
-                self._broadcast("perm-done", e, admins=True)
+                self._broadcast("perm-done", e, self.admins)
             return new, ended
 
     def perm_ask(self, sender, body):
@@ -809,7 +819,7 @@ class Hub:
 
     def perm_answered(self, r):
         with self.lock:
-            self._broadcast("perm-answer", r, admins=True)
+            self._broadcast("perm-answer", r, self.admins)
             return len(self.admins)
 
     def ask(self, sender, kind, body):
@@ -831,7 +841,7 @@ class Hub:
         dialog's id). A dialog answered, or no longer on screen (stale), is dropped: returned, for its notification."""
         with self.lock:
             res = {**r, **self.requests.pop(r["req"], {"kind": None})}
-            self._broadcast("request-done", res, admins=True)  # first: the card says how, then it goes
+            self._broadcast("request-done", res, self.admins)  # first: the card says how, then it goes
             gone = self._drop_dialog(res["id"]) if res["kind"] == "dialog" and (r["ok"] or r.get("why") == "stale") else None
             return res, gone
 
@@ -858,7 +868,7 @@ class Hub:
 
     def _dialogs_changed(self):
         write_atomic(self.dialogs_file, json.dumps(list(self.dialogs.values()), ensure_ascii=False))
-        self._broadcast("dialogs", {"dialogs": list(self.dialogs.values())}, admins=True)
+        self._broadcast("dialogs", {"dialogs": list(self.dialogs.values())}, self.admins)
         self._tell_peeks()
 
     def settings_ask(self, sender, body):
@@ -1125,7 +1135,8 @@ class Hub:
         with self.lock:
             was, now_ = bool((self.state or {}).get("stopped")), bool(state.get("stopped"))
             self.state = state
-            self._broadcast("agent", state)
+            self._broadcast("agent", state, self.pages - self.viewers)
+            self._broadcast("agent", for_viewer(state), self.viewers)
             self._tell_peeks()
             return len(self.pages), "stopped" if now_ and not was else "restored" if was and not now_ else None
 
@@ -1183,7 +1194,7 @@ class Hub:
         with self.lock:
             return list(self.history)
 
-    def join(self, name, admin=False, page=None):
+    def join(self, name, role, page=None):
         """A new event stream of `name`'s; b"" in a stream's queue is its end."""
         with self.lock:
             for old in [s for s, who in self.present.items() if who == name][:1 - MAX_PAGES]:
@@ -1193,10 +1204,12 @@ class Hub:
             self.present[q] = name
             if page:
                 self.page_ids[q] = page
+            if role == "viewer":
+                self.viewers.add(q)
             if self.state:
-                q.put(f"event: agent\ndata: {json.dumps(self.state)}\n\n".encode())
+                q.put(f"event: agent\ndata: {json.dumps(for_viewer(self.state) if role == 'viewer' else self.state)}\n\n".encode())
             q.put(f"event: speaking\ndata: {json.dumps(self._speakers(), ensure_ascii=False)}\n\n".encode())
-            if admin:
+            if role == "admin":
                 self.admins.add(q)
                 if self.settings:
                     q.put(f"event: settings\ndata: {json.dumps(self.settings_meta(self.settings))}\n\n".encode())
@@ -1209,6 +1222,7 @@ class Hub:
         with self.lock:
             self.pages.discard(q)
             self.admins.discard(q)
+            self.viewers.discard(q)
             self._speak(q, False)
             self.page_ids.pop(q, None)
             self.present.pop(q, None)
@@ -1810,7 +1824,7 @@ class Handler(BaseHTTPRequestHandler):
                        **({"perms": len(h.perms or []), "dialogs": len(h.dialogs)} if me["role"] == "admin" else {})}
                       for a, h in hubs]
             body = json.dumps({"agent": {"id": agent["id"], "title": agent["title"]},
-                               "state": hub.state, "entries": hub.snapshot(), "agents": agents,
+                               "state": for_viewer(hub.state) if me and me["role"] == "viewer" else hub.state, "entries": hub.snapshot(), "agents": agents,
                                "me": me and {"name": me["from"], "role": me["role"], "speak": me["speak"]}}, ensure_ascii=False).encode()
             if "gzip" in self.headers.get("Accept-Encoding", ""):  # a third of the bytes, for a phone on the move
                 return self.send(200, gzip.compress(body, 1), headers=[("Content-Encoding", "gzip")])
@@ -2292,7 +2306,7 @@ class Handler(BaseHTTPRequestHandler):
         users = self.users(agent)
         page = parse_qs(urlsplit(self.path).query).get("p", [""])[0]
         admin = users[0]["role"] == "admin"
-        q = hub.join(users[0]["name"], admin=admin, page=page if REQ_ID.fullmatch(page) else None)
+        q = hub.join(users[0]["name"], users[0]["role"], page if REQ_ID.fullmatch(page) else None)
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
         others = [self.server.agents.hub(a["id"]) for a in self.opens(agent) if a["id"] != agent["id"]]
         for h in others:  # an admin of this agent: of the others, peeks with the permission count where it is an admin too

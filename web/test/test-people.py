@@ -276,6 +276,25 @@ check("the button: carol's cookies, and back to the link", visit("POST", f"/a/no
       == (303, [f"voce={C}", f"voce_notes={C}"]) and opens(visit("GET", f"/a/notes/?t={C}", {"voce": C, "voce_notes": C}), C))
 check("the button on another site's page: refused", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": "http://other.localhost", **form})[:2] == (403, []))
 
+# ---- the session's state: what it works at is not for a viewer
+state = {"used": 1000, "window": 200000, "model": "opus", "busy": True, "work": {"what": "Bash make backup", "since": 1}, "bg": 1,
+         "waits": ["ssh backup"], "models": ["opus"], "stopped": {"held": {"voce": 1, "diary": 2}, "since": 5, "ids": ["0" * 8]}}
+bob, carol, dave = Page(B), Page(C), Page(D)
+code = req("POST", "api/state", state, token=R)
+check("a state goes to every page", code[0] == 200 and until(lambda: bob.got("agent") and carol.got("agent") and dave.got("agent")), code)
+least = {"used": 1000, "window": 200000, "model": "opus", "busy": True, "stopped": {"held": {}, "since": 5, "ids": ["0" * 8]}}
+check("an admin's and a publisher's get it whole", bob.got("agent")[-1] == dave.got("agent")[-1] == state, bob.got("agent"))
+check("a viewer's: how full, the model, that it works, that it was stopped", carol.got("agent")[-1] == least, carol.got("agent"))
+again = Page(C)
+check("… the same on opening, and in the history", until(lambda: again.got("agent")) == [least]
+      and req("GET", "api/history", cookie=C)[1]["state"] == least, again.ev)
+check("the history has it whole for a publisher and for the session's side", req("GET", "api/history", cookie=B)[1]["state"] == state
+      and req("GET", "api/history", token=R)[1]["state"] == state)
+check("not stopped, no word of it", req("POST", "api/state", {**state, "stopped": None}, token=R)[0] == 200
+      and until(lambda: carol.got("agent")[-1] == {k: least[k] for k in ("used", "window", "model", "busy")}), carol.got("agent"))
+for p in (bob, carol, dave, again):
+    p.close()
+
 # ---- more than the session takes, and more than the disk holds
 for n in os.listdir(hub.inbox):
     os.unlink(os.path.join(hub.inbox, n))

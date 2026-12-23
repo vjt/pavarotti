@@ -76,6 +76,9 @@ const small = (P, id) => P.w.document.querySelector(`.msg[data-id="${id}"] small
   check("one held, one watch: «1 messaggio», both messages held", $("halttext").textContent === "Sessione fermata con Esc · 1 messaggio in attesa (1 voce)"
     && small(P, "0000bbbb") === " · in attesa", $("halttext").textContent);
 
+  P.es.emit("agent", STATE({ stopped: STOP({ held: {}, ids: ["0000aaaa", "0000bbbb"] }) }));
+  check("how many not told (a viewer's page): only that it was stopped", $("halttext").textContent === "Sessione fermata con Esc", $("halttext").textContent);
+
   // «Ripristina»: asked, refused (busy), asked again, done
   $("unstop").click();
   await sleep(10);
