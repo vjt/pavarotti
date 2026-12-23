@@ -254,6 +254,9 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   - Every page route under `/a/<id>/` (history, events, sending, speaking, files, voices, push, clear, model, read, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
+  - What is already open ends with the link: when `agents.json` changes, the event stream of a page whose user was
+    revoked, or has another role, name or list of agents, is closed within seconds (the page asks again, and gets what
+    it may see now, or 401); a push subscription is dropped when the link that posted it no longer opens the agent.
   - `api/settings` (the session's `.claude/settings.local.json`, read and saved), `api/rules` (Claude Code's verdict on
     rules, from claude-tgbot's `ccrules.py`, mounted read-only: 503 without it), `api/perms`, `api/perm` (its
     permission requests), `api/unstop` («Ripristina») and `api/dialog-answer` (a dialog's option) want, on top of that,
@@ -295,7 +298,8 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   held.jsonl       voce-watch's: the pieces of spoken messages transcribed and not handed to the session yet
   voice/           each reply's MP3, spoken live or made for «ascolta», removed when the reply leaves the history
   images/ files/   everything sent either way, kept
-  push.json        push subscriptions, one per device, each with its owner (the person whose link posted it)
+  push.json        push subscriptions, one per device, each with its owner (the person whose link posted it) and `link`
+                   (the hash of that link's token): dropped when the link no longer opens the agent
   speak.json       each person's choice: this agent's replies spoken or not
   notify.json      each person's choice: this agent's replies as notifications or not (the bell)
   stt.log          voce-watch's log

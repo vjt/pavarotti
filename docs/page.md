@@ -255,9 +255,9 @@ user only.
 device's subscription with its owner, the person whose link posted it. The page posts it again at every start. A reply
 is pushed to a device unless its owner has a voce page open, showing any agent, on any device (a page has its event
 stream open only while it is in front), or has silenced that agent with its bell. People are independent: one person
-with the app open, or with an agent silenced, changes nothing for another. A subscription stored before owners existed
-has none, and is pushed to as before (while no page shows its agent) until its page starts again and posts it. The log
-has one line per reply, `push <agent>: <owner> <send|here|off|front>, …` (`?` for no owner), then one per device tried.
+with the app open, or with an agent silenced, changes nothing for another. A subscription lives as long as the link that
+posted it: revoked, or no longer opening the agent, its devices get nothing more. The log has one line per reply,
+`push <agent>: <owner> <send|here|off>, …`, then one per device tried.
 - The title is the agent's title, and the body is the reply's first 500 characters (`📎 <name>` for a
   file).
 - It is encrypted for the device (RFC 8291) and signed with VAPID (RFC 8292), with a TTL of a day.

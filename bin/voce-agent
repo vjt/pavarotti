@@ -23,7 +23,8 @@ credential: no login. Several links may carry one name (one person, several apps
                                      as `icon` does, <data>/icons/<hash>-180/-192/-512.png (<hash>: of the
                                      image's bytes), which the page and its manifest name for that user's link.
                                      - drops it, back to the agent's (the files stay). Reinstall the app.
-    voce-agent user revoke <user>    its link stops working
+    voce-agent user revoke <user>    its link stops working: its open pages lose their event stream within seconds, and its
+                                     devices get no more notifications
     voce-agent revoke <id>           the agent is gone, from every user too (a user left with none goes): its
                                      data stays
     voce-agent watchdog <id> <inst>  the page's «azzera» clears the session through

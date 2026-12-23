@@ -49,7 +49,8 @@ Under /a/<id>/:
                                  the pages `status` {id, state: "letto", seen}. speaking: the messages whose SPEAKING
                                  line it read (the watcher's: their person speaks on) → `noticed`, the time, and
                                  `status` {id, noticed}: the page's 👀 on a message still open
-    GET  api/events?p=<page>     Server-Sent Events to the agent's open pages: messages and their state;
+    GET  api/events?p=<page>     Server-Sent Events to the agent's open pages, until their link is revoked or
+                                 changes role, name or agents (agents.json): messages and their state;
                                  and `peer` {id, busy, bg, subs, wait, last} for each other agent the user
                                  opens: whether its session works, its background work, how many subagents
                                  work and wait, the time of its newest reply (the page's unread dot, with api/read).
@@ -162,13 +163,12 @@ Under /a/<id>/:
     POST api/perm-answer  {req, ok, error?}   reply side: how writing that answer went → the admins' pages
     GET  api/push                {key}: the VAPID public key, for the page's PushManager.subscribe
     POST api/push   {endpoint, keys: {p256dh, auth}}   page: its push subscription (one per device),
-                                 kept in push.json with its owner, the person of the request. A reply is
+                                 kept in push.json with its owner, the person of the request, and the link it
+                                 came with (its token's hash), as long as that link opens the agent. A reply is
                                  pushed, {title, body, agent}, to each device of a person who has no voce
                                  page open, on any agent and any device (an event stream: a page closes its
                                  own when hidden), and wants this agent's notifications (api/notify); the
-                                 service worker shows it. A device posted before owners existed has none, and
-                                 is pushed to as before them, while no page shows this agent, until the
-                                 page posts it again (it does at every start). 404/410 drops it
+                                 service worker shows it. The page posts it again at every start. 404/410 drops it
     icon-180.png icon-192.png icon-512.png   the agent's Home-screen icon, if $VOCE_DATA/<id>/ has them
                                  (bin/voce-agent icon): index.html and the manifest name them only then
     icons/<hash>-180.png -192 -512   a user's own Home-screen icon, $VOCE_DATA/icons/ (bin/voce-agent user icon),
@@ -1126,13 +1126,21 @@ class Hub:
             self.subs = self.subs[-MAX_SUBS:]
             write_atomic(self.push_file, json.dumps(self.subs))
 
-    def push_to(self, here):
+    def push_to(self, here, people):
         """Each push subscription and whether a reply goes to it now: "send"; "here", its person has a voce page open (on
-        any agent: `here`, their names); "off", its person turned this agent's notifications off; "front", for one with no
-        owner (posted before owners), a page shows this agent, as the rule was then."""
+        any agent: `here`, their names); "off", its person turned this agent's notifications off. A subscription lives as
+        long as the link that posted it: when that is no longer one of `people`, who open this agent now, it is dropped
+        here. One from before the link was kept with it goes by its owner's name, until the page posts it again."""
+        owner = {u["token_sha256"]: u["name"] for u in people}
         with self.lock:
-            return [(s, ("here" if s["owner"] in here else "send" if self.choices["notify"].get(s["owner"], True) else "off")
-                     if s.get("owner") else "front" if self.pages else "send") for s in self.subs]
+            live = [{**s, "owner": owner[s["link"]]} if "link" in s else s for s in self.subs
+                    if (s["link"] in owner if "link" in s else s.get("owner") in owner.values())]
+            if live != self.subs:
+                log(f"push {self.id}: {len(self.subs) - len(live)} subscriptions of links gone, dropped")
+                self.subs = live
+                write_atomic(self.push_file, json.dumps(self.subs))
+            return [(s, "here" if s["owner"] in here else "send" if self.choices["notify"].get(s["owner"], True) else "off")
+                    for s in self.subs]
 
     def snapshot(self):
         with self.lock:
@@ -1282,6 +1290,12 @@ class Agents:
             self._load()
             return next((u for u in self.users if hmac.compare_digest(h, u["token_sha256"])), None)
 
+    def people(self, aid):
+        """The users who open agent `aid` now."""
+        with self.lock:
+            self._load()
+            return [u for u in self.users if aid in u["agents"]]
+
     def first(self):
         with self.lock:
             self._load()
@@ -1334,14 +1348,15 @@ class Push:
         self.key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
         self.sub = sub
 
-    def send(self, hub, title, text, here, owners=None, tag=None):
-        """A reply of the hub's agent to the devices Hub.push_to says (here: the people with a voce page open). Each
-        device's verdict goes to the log, by its owner (? for none). owners: only these people's devices (a permission
-        request, a dialog: the admins); tag: the notification's, which a later push with the same one replaces."""
-        subs = [(s, v) for s, v in hub.push_to(here) if owners is None or s.get("owner") in owners]
+    def send(self, hub, title, text, here, people, tag=None, admins=False):
+        """A reply of the hub's agent to the devices Hub.push_to says (here: the people with a voce page open; people: who
+        opens the agent). Each device's verdict goes to the log, by its owner. admins: only their devices (a permission
+        request, a dialog); tag: the notification's, which a later push with the same one replaces."""
+        to = {u["name"] for u in people if not admins or u["role"] == "admin"}
+        subs = [(s, v) for s, v in hub.push_to(here, people) if s["owner"] in to]
         if not subs:
             return
-        log(f"push {hub.id}{f' {tag}' if tag else ''}: " + ", ".join(f"{s.get('owner') or '?'} {v}" for s, v in subs))
+        log(f"push {hub.id}{f' {tag}' if tag else ''}: " + ", ".join(f"{s['owner']} {v}" for s, v in subs))
         go = [s for s, v in subs if v == "send"]
         if go:
             body = {"title": title, "body": text if len(text) <= PUSH_TEXT else text[:PUSH_TEXT - 1] + "…",
@@ -1484,10 +1499,6 @@ class Handler(BaseHTTPRequestHandler):
     def cookie_ok(self, agent):
         return bool(self.users(agent))
 
-    def admin_names(self, agent):
-        """The names of the people who are admins of this agent: who gets its permission requests pushed."""
-        return {u["name"] for u in self.server.agents.users if agent["id"] in u["agents"] and u["role"] == "admin"}
-
     def admin_ok(self, agent):
         """An admin's page: the user of the page's own cookie (else of voce), as sender() takes it, is an admin."""
         u = self.users(agent)
@@ -1501,12 +1512,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def wanted(self, agent, hub):
         """Whether a reply of this agent is to be spoken (Hub.wanted), over the people whose list has it."""
-        return hub.wanted({u["name"] for u in self.server.agents.users if agent["id"] in u["agents"]})
+        return hub.wanted({u["name"] for u in self.server.agents.people(agent["id"])})
 
-    def notify(self, agent, hub, text):
-        """A reply as a notification, on the devices Push.send picks: never to a person with a voce page open."""
+    def notify(self, agent, hub, text, tag=None, admins=False):
+        """A notification of the agent, a reply's or another, to its people or its `admins` only, on the devices Push.send
+        picks: never to a person with a voce page open."""
         if self.server.push:
-            self.server.push.send(hub, agent["title"], text, self.server.agents.here())
+            agents = self.server.agents
+            self.server.push.send(hub, agent["title"], text, agents.here(), agents.people(agent["id"]), tag, admins)
 
     @staticmethod
     def dialog_what(d):
@@ -1517,9 +1530,7 @@ class Handler(BaseHTTPRequestHandler):
         """A dialog gone: its notification, if one was pushed, says so (the same tag replaces it)."""
         if d["id"] in hub.dialog_pushed:
             hub.dialog_pushed.discard(d["id"])
-            if self.server.push:
-                self.server.push.send(hub, agent["title"], f"❓ {self.dialog_what(d)}: {how}", self.server.agents.here(),
-                                      self.admin_names(agent), f"dialog-{d['id']}")
+            self.notify(agent, hub, f"❓ {self.dialog_what(d)}: {how}", f"dialog-{d['id']}", admins=True)
 
     def stop_changed(self, agent, hub, stop, stopped):
         """The session stopped with Esc (the first state that says so): pushed to its people, as a reply is, the lines
@@ -1531,11 +1542,10 @@ class Handler(BaseHTTPRequestHandler):
         n, tag = sum(held.values()), f"stop-{agent['id']}"
         if stop == "stopped":
             hub.stop_pushed = True
-            self.server.push.send(hub, agent["title"], f"⏸ sessione fermata con Esc: {n} {'messaggio' if n == 1 else 'messaggi'} in attesa",
-                                  self.server.agents.here(), tag=tag)
+            self.notify(agent, hub, f"⏸ sessione fermata con Esc: {n} {'messaggio' if n == 1 else 'messaggi'} in attesa", tag)
         elif hub.stop_pushed:
             hub.stop_pushed = False
-            self.server.push.send(hub, agent["title"], "▶ sessione ripristinata", self.server.agents.here(), tag=tag)
+            self.notify(agent, hub, "▶ sessione ripristinata", tag)
 
     def opens(self, agent):
         """The agents this request's users open, this one included, in agents.json's order: the page's switcher, and
@@ -1832,9 +1842,9 @@ class Handler(BaseHTTPRequestHandler):
             sub = subscription(obj)
             if not sub:
                 return self.fail(400, err or "endpoint, keys")
-            who = self.sender(agent)["from"]
-            hub.subscribe({**sub, "owner": who})
-            log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname} {who}")
+            who = self.users(agent)[0]
+            hub.subscribe({**sub, "owner": who["name"], "link": who["token_sha256"]})
+            log(f"{self.client_address[0]} {agent['id']} push subscription {urlsplit(sub['endpoint']).hostname} {who['name']}")
             return self.send(200, {"push": True})
         if path in ("api/clear", "api/model") and self.cookie_ok(agent) and self.sender(agent)["role"] == "viewer":
             return self.fail(403, "a viewer")
@@ -2040,11 +2050,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, err or "pending, done")
             new, ended = hub.set_perms({"pending": obj["pending"], "done": obj["done"]})
             if self.server.push:
-                owners, here = self.admin_names(agent), self.server.agents.here()
                 for p in new:
                     what = " ".join(p["what"].split())
-                    self.server.push.send(hub, agent["title"], f"🔐 {p['tool']}: {what}" if what else f"🔐 {p['tool']}", here, owners,
-                                          f"perm-{p['id']}")
+                    self.notify(agent, hub, f"🔐 {p['tool']}: {what}" if what else f"🔐 {p['tool']}", f"perm-{p['id']}", admins=True)
                     hub.perm_pushed.add(p["id"])
                 for e in ended:  # its notification, if one was pushed, says how it ended (the same tag replaces it)
                     if e["id"] in hub.perm_pushed:
@@ -2052,8 +2060,7 @@ class Handler(BaseHTTPRequestHandler):
                         who = ", ".join(x for x in (e.get("by"), e["where"]) if x)
                         verdict = {"y": "sì", "a": "sempre", "n": "no"}.get(e["choice"], "nessuna risposta" if e["where"] == "timeout"
                                                                                        else "deciso nel pane")
-                        self.server.push.send(hub, agent["title"], f"🔐 {e['tool']}: {verdict}{f' ({who})' if who else ''}", here,
-                                              owners, f"perm-{e['id']}")
+                        self.notify(agent, hub, f"🔐 {e['tool']}: {verdict}{f' ({who})' if who else ''}", f"perm-{e['id']}", admins=True)
             for e in ended:
                 log(f"{self.client_address[0]} {agent['id']} perm {e['id']} ended: {e['choice'] or '-'} {e['where']}")
             return self.send(200, {"pages": len(hub.admins), "new": len(new), "ended": len(ended)})
@@ -2067,8 +2074,7 @@ class Handler(BaseHTTPRequestHandler):
             pushed = new and self.server.push and not hub.perms
             if pushed:
                 hub.dialog_pushed.add(d["id"])
-                self.server.push.send(hub, agent["title"], f"❓ {self.dialog_what(d)}", self.server.agents.here(),
-                                      self.admin_names(agent), f"dialog-{d['id']}")
+                self.notify(agent, hub, f"❓ {self.dialog_what(d)}", f"dialog-{d['id']}", admins=True)
             log(f"{self.client_address[0]} {agent['id']} dialog {d['id'][:16]} {'new' if new else 'again'}"
                 f" options={len(d['options'])}{' pushed' if pushed else ''}")
             return self.send(200, {"pages": len(hub.admins), "new": new})
@@ -2205,15 +2211,18 @@ class Handler(BaseHTTPRequestHandler):
                         **({"icons": icons} if icons else {})}, "application/manifest+json")
 
     def events(self, agent, hub):
+        """The page's event stream, for as long as its link opens this agent as it did when the stream began: revoked, or
+        with another role, name or list of agents, it ends, and the page that asks again gets what it may see now."""
+        users = self.users(agent)
         page = parse_qs(urlsplit(self.path).query).get("p", [""])[0]
-        q = hub.join(self.sender(agent)["from"], admin=self.admin_ok(agent), page=page if REQ_ID.fullmatch(page) else None)
+        admin = users[0]["role"] == "admin"
+        q = hub.join(users[0]["name"], admin=admin, page=page if REQ_ID.fullmatch(page) else None)
         if q is None:
             return self.fail(503, "too many pages")
         # the user's other agents: their `peer` comes on this stream too, and this page does not count as theirs
         others = [self.server.agents.hub(a["id"]) for a in self.opens(agent) if a["id"] != agent["id"]]
-        admin = self.admin_ok(agent)
         for h in others:  # an admin of this agent: of the others, peeks with the permission count where it is an admin too
-            h.peek(q, admin and any(u["role"] == "admin" and h.id in u["agents"] for u in self.users(agent)))
+            h.peek(q, admin and any(u["role"] == "admin" and h.id in u["agents"] for u in users))
         hub.mark("wake", WAKE_EVERY)
         self.close_connection = True
         t0 = time.monotonic()
@@ -2232,6 +2241,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     data = q.get(timeout=1)
                 except queue.Empty:
+                    data = None
+                if self.users(agent) != users:
+                    self.chunk(b"")  # the end, said: the page asks again
+                    break
+                if data is None:
                     # The page sends nothing after its request: something to read is its close (it went to the
                     # background), seen within a second, so that a reply then goes as a push.
                     if select.select([self.connection], [], [], 0)[0]:

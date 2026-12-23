@@ -1,0 +1,200 @@
+# What each person of an agent gets, and what one of them can do to the others: a link revoked or given another role with
+# its page open and its phone subscribed.
+# web/server.py in this process (plain HTTP on localhost) with a push that only writes down whom it would go to, and
+# bin/voce-agent on its data: throwaway, with fake people (alice and dave admins, bob publisher, carol viewer).
+# usage: python3 test-people.py <pavarotti dir>
+import base64, hashlib, http.client, importlib.util, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
+
+PAV = os.path.abspath(sys.argv[1])
+A, B, C, D, R = "a" * 40, "b" * 40, "c" * 40, "d" * 40, "r" * 40
+ok = fail = 0
+
+
+def check(name, cond, extra=""):
+    global ok, fail
+    ok += bool(cond)
+    fail += not cond
+    print(f"{'ok  ' if cond else 'FAIL'} {name}{'' if cond else '  ' + str(extra)[:600]}", flush=True)
+
+
+tmp = tempfile.mkdtemp(prefix="voce-people-")
+data = os.path.join(tmp, "data")
+os.makedirs(os.path.join(data, "notes"))
+sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+PEOPLE = [{"id": u, "name": u, "role": r, "token_sha256": sha(t), "agents": ["notes", "other"]}
+          for u, r, t in (("alice", "admin", A), ("bob", "publisher", B), ("carol", "viewer", C), ("dave", "admin", D))]
+
+
+def write_users(users):
+    path = os.path.join(data, "agents.json")
+    json.dump({"agents": [{"id": "notes", "title": "Notes"}, {"id": "other", "title": "Other"}], "users": users}, open(path + ".new", "w"))
+    os.replace(path + ".new", path)
+
+
+def voce_agent(*args):
+    subprocess.run([sys.executable, os.path.join(PAV, "bin", "voce-agent"), "--data", data, *args], check=True, capture_output=True)
+
+
+write_users(PEOPLE)
+sys.dont_write_bytecode = True  # no __pycache__ beside server.py
+spec = importlib.util.spec_from_file_location("voce_server", os.path.join(PAV, "web", "server.py"))
+srvmod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srvmod)
+srvlog = []
+srvmod.log = srvlog.append
+pushes = []
+
+
+class FakePush(srvmod.Push):
+    def __init__(self):
+        self.key = "k"
+
+    def _send(self, hub, subs, body):
+        for s in subs:
+            pushes.append((s["owner"], json.loads(body)["body"]))
+
+
+srv = srvmod.Server(("127.0.0.1", 0), srvmod.Handler)
+srv.reply_token, srv.reply_from = R, {srvmod.ipaddress.ip_address("127.0.0.1")}
+srv.agents = srvmod.Agents(data, 100)
+srv.push, srv.tls = FakePush(), None
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+hub = srv.agents.hub("notes")
+
+
+def req(method, path, body=None, cookie=None, token=None, headers=None, raw=None, agent="notes"):
+    h = {"Cookie": f"voce_{agent}={cookie}"} if cookie else {"Authorization": f"Bearer {token}"} if token else {}
+    if body is not None:
+        h["Content-Type"] = "application/json"
+        raw = json.dumps(body).encode()
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    c.request(method, f"/a/{agent}/{path}", raw, {**h, **(headers or {})})
+    r = c.getresponse()
+    text = r.read()
+    c.close()
+    try:
+        return r.status, json.loads(text or b"null")
+    except ValueError:
+        return r.status, text.decode()
+
+
+class Page:
+    """A page in front: its event stream. over: the server ended it, as a whole answer."""
+
+    def __init__(self, cookie, agent="notes"):
+        self.ev, self.over = [], False
+        self.c = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+        self.c.request("GET", f"/a/{agent}/api/events", headers={"Cookie": f"voce_{agent}={cookie}"})
+        self.r = self.c.getresponse()
+        self.status = self.r.status
+        if self.status == 200:
+            threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        ev = None
+        try:
+            for line in self.r:
+                line = line.decode().strip()
+                if line.startswith("event: "):
+                    ev = line[7:]
+                elif line.startswith("data: ") and ev:
+                    self.ev.append((ev, json.loads(line[6:])))
+                    ev = None
+            self.over = True
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass
+
+    def got(self, event):
+        return [d for e, d in self.ev if e == event]
+
+    def close(self):
+        try:
+            self.c.sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
+
+
+def until(cond, t=10.0):
+    end = time.monotonic() + t
+    while time.monotonic() < end:
+        v = cond()
+        if v:
+            return v
+        time.sleep(0.05)
+    return cond()
+
+
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def subscribe(cookie, name, host="web.push.apple.com", agent="notes"):
+    return req("POST", "api/push", {"endpoint": f"https://{host}/{name}", "keys": {"p256dh": b64(b"\4" * 65), "auth": b64(b"\1" * 16)}},
+               cookie=cookie, agent=agent)[0]
+
+
+def pushed(text, **kw):
+    """The people a reply with these words is pushed to."""
+    pushes.clear()
+    code, r = req("POST", "api/reply", {"text": text, **kw}, token=R)
+    assert code == 200, (code, r)
+    time.sleep(0.3)
+    return sorted(o for o, t in pushes if t == text)
+
+
+perm = {"tool": "Bash", "agent": "proj", "what": "make", "desc": "", "rules": [], "kind": "dialog", "at": 1, "until": 2 ** 31}
+ask = lambda *ids: req("POST", "api/perms", {"pending": [{**perm, "id": i} for i in ids], "done": []}, token=R)
+devices = lambda: json.load(open(os.path.join(data, "notes", "push.json")))
+
+# ---- a link revoked, its page open and its phone subscribed
+for who, tok in (("alice", A), ("bob", B), ("carol", C), ("dave", D)):
+    subscribe(tok, who)
+check("nobody has a page open: a reply is pushed to all four", pushed("uno") == ["alice", "bob", "carol", "dave"], pushes)
+alice, bob, dave = Page(A), Page(B), Page(D)
+ask("1" * 16)
+check("an admin's page has the permission request, a publisher's not", until(lambda: dave.got("perms")[-1:] == [{"pending": [{**perm, "id": "1" * 16}]}])
+      and not bob.got("perms"), dave.ev)
+voce_agent("user", "revoke", "bob")
+voce_agent("user", "role", "dave", "viewer")
+check("bob revoked: his page's stream ends by itself", until(lambda: bob.over, 6), bob.over)
+check("… and asking again gets 401", Page(B).status == 401)
+check("dave now a viewer: his stream ends too", until(lambda: dave.over, 6), dave.over)
+check("alice's goes on", not alice.over)
+n, m = len(bob.ev), len(dave.ev)
+again = Page(D)
+check("dave's page asks again: 200", again.status == 200)
+ask("1" * 16, "2" * 16)
+req("POST", "api/reply", {"text": "due"}, token=R)
+until(lambda: again.got("msg"))
+check("a viewer's stream: the reply, no permission request, no dialog", [e["text"] for e in again.got("msg")] == ["due"]
+      and not again.got("perms") and not again.got("dialogs"), again.ev)
+check("nothing more came to the two old streams", (len(bob.ev), len(dave.ev)) == (n, m), (bob.ev[n:], dave.ev[m:]))
+check("alice's has it all", until(lambda: [e["text"] for e in alice.got("msg")] == ["due"] and len(alice.got("perms")[-1]["pending"]) == 2), alice.ev)
+for p in (alice, again):
+    p.close()
+until(lambda: not hub.pages)
+check("pages closed: a reply is pushed, to bob no more", pushed("tre") == ["alice", "carol", "dave"], pushes)
+check("… and his subscription is gone from the disk", sorted(s["owner"] for s in devices()) == ["alice", "carol", "dave"], devices())
+pushes.clear()
+ask("3" * 16)
+time.sleep(0.3)
+check("a permission request is pushed to the admin who is left", [o for o, _ in pushes] == ["alice"], pushes)
+
+# ---- the same person with a new link: the phone that had the old one is another's
+write_users([{**u, "token_sha256": sha("n" * 40)} if u["id"] == "carol" else {**u, "role": "admin"} if u["id"] == "dave" else u for u in PEOPLE])
+time.sleep(2.1)
+check("a new link for carol: the subscription of the old one is over", pushed("quattro") == ["alice", "dave"], pushes)
+subscribe("n" * 40, "carol")
+check("… and the one its page posts counts", pushed("cinque") == ["alice", "carol", "dave"], pushes)
+hub.subscribe({"endpoint": "https://web.push.apple.com/old", "keys": {}, "owner": "bob"})
+hub.subscribe({"endpoint": "https://web.push.apple.com/old2", "keys": {}, "owner": "eve"})
+check("one kept before its link was: by its owner's name", pushed("sei") == ["alice", "bob", "carol", "dave"] and len(devices()) == 4, pushes)
+
+srv.shutdown()
+print(f"{ok}/{ok + fail}")
+if not fail:
+    shutil.rmtree(tmp)
+else:
+    print("kept", tmp)
+sys.exit(1 if fail else 0)
