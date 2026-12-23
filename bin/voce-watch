@@ -36,7 +36,8 @@
 #                                    removed): ONE line `IMG <id> <absolute path> "<caption as a JSON string>"`,
 #                                    the caption "" when none was typed. The session reads it (Read) from that
 #                                    path. HEIC becomes a JPEG next to it, and the line names the JPEG: Read
-#                                    does not open HEIC (a failed conversion names the HEIC).
+#                                    does not open HEIC (a conversion that failed, or took CONVERT_MAX s, names
+#                                    the HEIC).
 #   {id, time, text, file: "<name>", filename, size}  any other file (a PDF, a document, a video, …), <name> in
 #                                    <agent>/files/ where it stays: ONE line `FILE <id> <absolute path> "<caption as
 #                                    a JSON string>"`. <name> is the server's (time-id.ext, the extension from the
@@ -143,6 +144,7 @@ STOPPED='refused: the session was stopped'
 WATCHDOG=${VOCE_WATCHDOG:-claude-watchdog}
 LAST_CLEAR=0
 SETTINGS_EVERY=1
+CONVERT_MAX=60
 LAST_MODEL=0
 MODEL_EVERY=10
 MODEL_RE='^[A-Za-z0-9][]A-Za-z0-9._[-]{0,55}$'  # claude-tgbot's MODEL_NAME: it is typed into a terminal
@@ -388,6 +390,15 @@ held_bad() {
   tell "VOCE-WATCH-ERROR $1, kept as .bad-held.jsonl"
 }
 
+# The JPEG of a HEIC, next to it: its path, or the HEIC's when it could not be made. ImageMagick is told what the file is
+# (heic:): left to look for itself it picks the decoder by the content, and hands what claims to be PostScript or SVG to
+# other programs. A part of a JPEG never takes the name.
+jpeg_of() {
+  local heic=$1 jpg=${1%.heic}.jpg part=${1%/*}/.tmp-${1##*/}
+  if timeout -k 5 "$CONVERT_MAX" magick "heic:$heic" -quality 90 "jpg:$part" 2>/dev/null && mv -f -- "$part" "$jpg"; then echo "$jpg"
+  else rm -f -- "$part"; echo "$heic"; fi
+}
+
 # An image (IMG, in images/) or any other file (FILE, in files/): the line names where it stays, only the .json goes.
 kept_msg() {
   local f=$1 kind=$2 tag name p line
@@ -398,7 +409,7 @@ kept_msg() {
     bad "$f" "$kind message without its $kind"
     return
   fi
-  if [[ $p == *.heic ]] && magick "$p" -quality 90 "${p%.heic}.jpg" 2>/dev/null; then p=${p%.heic}.jpg; fi
+  [[ $p == *.heic ]] && p=$(jpeg_of "$p")
   if line=$(jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null); then
     release "$(jq -r '.from // ""' "$f")"
     tell "$line"

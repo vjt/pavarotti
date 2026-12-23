@@ -379,14 +379,12 @@ def image_kind(b):
 
 def file_ext(name, data):
     """A kept file's extension: from its first bytes for an image or a PDF, else from its name, sanitized, and never
-    one that is served inline (a .pdf that is not one is a .bin)."""
-    kind = image_kind(data)
-    if kind in INLINE:
+    one of those (a .heic or a .pdf that is not one is a .bin): the host converts, and the page shows, by it."""
+    kind = image_kind(data) or ("pdf" if data[:5] == b"%PDF-" else None)
+    if kind:
         return kind
-    if data[:5] == b"%PDF-":
-        return "pdf"
     ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
-    return ext if re.fullmatch(r"[a-z0-9]{1,10}", ext) and ext not in INLINE else "bin"
+    return ext if re.fullmatch(r"[a-z0-9]{1,10}", ext) and ext not in IMAGES and ext not in INLINE else "bin"
 
 
 def file_label(name):

@@ -174,7 +174,7 @@ def send_file(env, path, caption, re_id):
     with tempfile.TemporaryDirectory() as d:
         if head[4:8] == b"ftyp" and head[8:12] in HEIC:
             jpg = os.path.join(d, "f.jpg")
-            if subprocess.run(["magick", path, "-quality", "90", jpg], capture_output=True).returncode == 0:
+            if subprocess.run(["magick", f"heic:{path}", "-quality", "90", jpg], capture_output=True).returncode == 0:
                 path, name = jpg, os.path.splitext(name)[0] + ".jpg"
         q = urllib.parse.urlencode({"name": name, "text": caption, **({"re": re_id} if re_id else {}),
                                     **{f"tts_{k}": v for k, v in tts_env().items()}})
