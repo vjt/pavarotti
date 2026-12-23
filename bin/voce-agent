@@ -48,6 +48,7 @@ Data dir: --data, else $VOCE_DATA_DIR, else web/data next to bin/. VOCE_URL from
 ~/.config/voce/env).
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -163,6 +164,8 @@ def main():
     if a.cmd in ("add", "user") and a.name is not None and not re.fullmatch(NAME, a.name):
         sys.exit("voce-agent: name: letters, digits, . _ -, up to 32")
     path = os.path.join(a.data, "agents.json")
+    if a.cmd != "list":  # one change at a time, from the reading to the writing: held until this process ends
+        fcntl.flock(os.open(a.data, os.O_RDONLY | os.O_DIRECTORY), fcntl.LOCK_EX)
     agents, users = load(path)
 
     if a.cmd == "icon":

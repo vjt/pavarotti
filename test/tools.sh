@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The host's small tools: a remote that stops answering is given up, the bot's token is on no command line.
-# Fake ssh and curl in front of the real ones; no network. Needs jq.
+# The host's small tools: a remote that stops answering is given up, the bot's token is on no command line, two changes to
+# agents.json at once both stay. Fake ssh and curl in front of the real ones; no network. Needs jq and python3.
 # usage: test/tools.sh [<pavarotti dir>]   (default: the one this file is in)
 set -uo pipefail
 R=$(readlink -f "${1:-$(dirname "$0")/..}")
@@ -39,6 +39,14 @@ export TG_TOKEN_FILE=$T/token TG_API=http://127.0.0.1:9
 [[ $("$T/v/bin/tg-voice" send 42 "$T/token") == "sent id=7" ]]; check "tg-voice send: sent" $?
 ! grep -q SECRET "$T/curl.args"; check "the token is on no command line" $? "$(<"$T/curl.args")"
 [[ $(grep -c 'url = "http://127.0.0.1:9/.*bot123:SECRET/' "$T/curl.config" 2>/dev/null) == 3 ]]; check "… and in each of the three addresses" $? "$(cat "$T/curl.config" 2>/dev/null)"
+
+# voce-agent: twelve people added at once
+echo "VOCE_URL=https://voce.example" > "$T/env"
+va() { "$R/bin/voce-agent" --data "$T/data" --env "$T/env" "$@"; }
+va add notes Notes >/dev/null
+for i in {1..12}; do va user add "p$i" notes >/dev/null & done; wait
+n=$(va list | grep -c '^user p')
+[[ $n == 12 ]]; check "twelve changes to agents.json at once: all there" $? "$n"
 
 echo "$pass passed, $fail failed"
 (( fail == 0 ))
