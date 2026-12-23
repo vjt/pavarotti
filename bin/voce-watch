@@ -20,7 +20,9 @@
 #                                    transcribes the WAV (the remote when it answers, here otherwise), `voce-say
 #                                    --heard` adds the words to the message on the page, both files removed, and
 #                                    the words wait in held.jsonl (release below): the session gets it whole, ONE
-#                                    MSG line, once that person no longer speaks (speaking.json, the server's:
+#                                    MSG line, with HEARD=1 before its words (a transcription of what a microphone
+#                                    took: maybe not that word, maybe not that person; a typed one has no such
+#                                    mark), once that person no longer speaks (speaking.json, the server's:
 #                                    its page hears a sentence, or is sending one) and no other piece of theirs
 #                                    waits here. `voce-say --said` tells the server first: what that person says
 #                                    next is another message. With --speaking, the first words of a message that is
@@ -392,7 +394,7 @@ release() {
     grep -hs '' "$INBOX"/*.json | jq -enR --arg w "$who" 'any(inputs | fromjson?; .audio == true and (.from // "") == $w)' >/dev/null 2>&1 && return 0
   fi
   line=$(jq -rs "$WHO"' (last + {text: (map(.text | select(. != "")) | join(" ")), re: (map(.re | strings) | first)})
-    | if .text == "" then "-" else "MSG \(.id | tostring)\(who) \(.text | tojson)" end' <<<"$mine" 2>/dev/null)
+    | if .text == "" then "-" else "MSG \(.id | tostring)\(who) HEARD=1 \(.text | tojson)" end' <<<"$mine" 2>/dev/null)
   id=$(jq -rs 'last | .id | tostring' <<<"$mine" 2>/dev/null)
   [[ -n $line ]] || { held_bad "unreadable held messages"; return; }
   "${SAY[@]}" --said "$id" </dev/null >/dev/null 2>&1

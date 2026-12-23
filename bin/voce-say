@@ -11,7 +11,7 @@
                                      saves; 500 MB at most. Prints `sent id=<id> pages=<n> file=<name>`,
                                      then the caption is spoken as above. --re and --no-voice apply
     voce-say --pending               the messages still without a reply, oldest first, one
-                                     `MSG <id> FROM=<name> ROLE=<role> SPEAK=0|1 "<text>"`, `IMG <id> FROM=… <path>
+                                     `MSG <id> FROM=<name> ROLE=<role> SPEAK=0|1 [HEARD=1] "<text>"`, `IMG <id> FROM=… <path>
                                      "<caption>"` or `FILE …` line each (the watcher's format, FROM/ROLE only on
                                      messages that have them); a spoken one counts once the watcher handed it on
                                      (not while its person still says it), and not when nothing was understood
@@ -260,7 +260,7 @@ def main():
                 jpg = p.removesuffix(".heic") + ".jpg"
                 print(f"{kept[0]} {e['id']}{who} {jpg if p.endswith('.heic') and os.path.exists(jpg) else p} {caption}")
             elif e.get("text"):
-                print(f"MSG {e['id']}{who} {caption}")
+                print(f"MSG {e['id']}{who}{' HEARD=1' if e.get('audio') else ''} {caption}")
         return
 
     # a file's caption may be empty: run from a terminal, there is none to wait for

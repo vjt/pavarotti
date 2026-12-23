@@ -157,8 +157,9 @@ def heard(mid, n=1):
     time.sleep(0.6)
 
 
-def line(kind, mid, who, text=None, extra=""):
-    """A line of the watcher's: MSG with its words, SPEAKING without."""
+def line(kind, mid, who, text=None, extra="", typed=False):
+    """A line of the watcher's: MSG with its words, marked as heard unless typed, SPEAKING without."""
+    extra += "" if typed or text is None else " HEARD=1"
     who = {"alice": "FROM=alice ROLE=admin", "bob": "FROM=bob ROLE=publisher"}[who]
     return f"{kind} {mid} {who} SPEAK=1{extra}" + ("" if text is None else f" {json.dumps(text)}")
 
@@ -289,7 +290,10 @@ a9 = audio("detto", A)
 heard(a9)
 t1 = req("POST", "api/say", {"text": "scritto"}, cookie=A)[1]["id"]
 check("she types while speaking: what she said first, then what she typed", a9 != n1 and until(lambda: lines()[12:]
-      == [line("SPEAKING", a9, "alice"), line("MSG", a9, "alice", "detto"), line("MSG", t1, "alice", "scritto")]), lines())
+      == [line("SPEAKING", a9, "alice"), line("MSG", a9, "alice", "detto"), line("MSG", t1, "alice", "scritto", typed=True)]), lines())
+p = say("--pending")
+check("--pending: the same lines, the spoken one marked, the typed one not", {line("MSG", a9, "alice", "detto"), line("MSG", t1, "alice", "scritto", typed=True)}
+      <= set(p.stdout.splitlines()), p.stdout)
 alice.speak(False)
 time.sleep(1)
 
@@ -312,7 +316,7 @@ open(held, "w").write(json.dumps({"id": "0000abcd", "from": "bob", "role": "publ
 watch = subprocess.Popen(["bash", os.path.join(pav, "bin", "voce-watch"), "notes"], stdout=open(wout_path, "a"),
                          stderr=open(werr_path, "a"), start_new_session=True,
                          env=dict(env, VOCE_DATA_DIR=data, VOCE_ENV=envf, STUB_DIR=stub, STT_LANG="it"))
-check("a watcher that starts with words held: handed on", until(lambda: lines()[15:] == ['MSG 0000abcd FROM=bob ROLE=publisher SPEAK=0 "rimasto"']), lines())
+check("a watcher that starts with words held: handed on", until(lambda: lines()[15:] == ['MSG 0000abcd FROM=bob ROLE=publisher SPEAK=0 HEARD=1 "rimasto"']), lines())
 
 # ---- the logs
 check("handed.ids: one id a line handed on, none for a SPEAKING line", open(os.path.join(data, "notes", "handed.ids")).read().split()

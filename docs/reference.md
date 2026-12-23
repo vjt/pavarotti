@@ -70,8 +70,8 @@ conversion of a picture (a minute at most), holds only its own sender. An admin'
 markers, are in no lane: done as they come. Its stdout is the session's prompt, and it prints only these lines:
 
 ```
-MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text>"   typed, or spoken and transcribed (a JSON string: never a raw
-                                        newline)
+MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text>"   typed (a JSON string: never a raw newline)
+MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 HEARD=1 "<text>"   spoken, and transcribed
 IMG <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   an image, kept in <data>/<agent>/images/ (a HEIC
                                         as its JPEG)
 FILE <id> FROM=<name> ROLE=<role> <absolute path> "<caption>"   any other file, kept in <data>/<agent>/files/
@@ -83,12 +83,15 @@ VOCE-WATCH-ERROR <what>                 something the session should know (a fil
 
 `FROM` and `ROLE` are the sender's, from its token (`voce-agent user`), `SPEAK` whether the sender wants the replies
 spoken (the speaker button: with 0 nothing is synthesized for that person), `RE=<id>` (only on a reply) the message it
-answers: `voce-say --show <id>` prints that one. A name has no space, quote or `=`, so a
+answers: `voce-say --show <id>` prints that one. `HEARD=1` says that the words are a transcription of what a microphone
+took in: a word may be another one, and a voice in the room, or a television, another person's than `FROM`'s. A session
+that acts on its messages may want to ask before something that cannot be undone. A name has no space, quote or `=`, so a
 line splits at spaces up to the first `"`, and the JSON string runs to its end. A message written before users had
 names has none of these fields, as the lines were before. IMG and FILE carry them too, before the path. For example:
 
 ```
-MSG 3f2a91c0 FROM=alice ROLE=admin SPEAK=1 "che tempo fa domani?"
+MSG 3f2a91c0 FROM=alice ROLE=admin SPEAK=1 HEARD=1 "che tempo fa domani?"
+MSG 5d10b7e4 FROM=alice ROLE=admin SPEAK=1 "e dopodomani?"
 IMG 8b7e0d12 FROM=bob ROLE=publisher SPEAK=0 /srv/pavarotti/web/data/notes/images/20261205T210144243-8b7e0d12.png "guarda"
 ```
 

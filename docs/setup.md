@@ -127,8 +127,10 @@ markdown):
 A file: voce-say --agent claude --file <path> <<< "caption". Lost track: voce-say --agent claude --pending.
 A line `SPEAKING <id> FROM=<name> ROLE=<role>` says <name> is still speaking: the MSG with the words follows.
 Do not answer it.
+HEARD=1 on a MSG line: spoken, and transcribed. The words may be wrong, and may be somebody else's near the phone: ask
+before acting on one that deletes, sends, pays or cannot be undone.
 ```
-(the last two lines only for a watch run as `voce-watch <agent> --speaking`).
+(the two lines on `SPEAKING` only for a watch run as `voce-watch <agent> --speaking`).
 
 Optional, per agent:
 
