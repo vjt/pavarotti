@@ -41,6 +41,17 @@ os.chmod(LOCAL, 0o640)
 open(SHARED, "w").write('{"permissions": {"allow": ["Bash"]}}\n')
 SHARED_BYTES = open(SHARED, "rb").read()
 
+
+def listens(port):
+    """Until the server just started takes connections."""
+    for _ in range(300):
+        try:
+            return socket.create_connection(("127.0.0.1", port), 1).close()
+        except OSError:
+            time.sleep(0.1)
+    sys.exit(f"no server on :{port} after 30 s")
+
+
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
 srvlog = open(os.path.join(tmp, "srv.log"), "w")
 srv = subprocess.Popen([sys.executable, os.path.join(PAV, "web", "server.py")], stderr=srvlog,
@@ -48,7 +59,7 @@ srv = subprocess.Popen([sys.executable, os.path.join(PAV, "web", "server.py")], 
 envf = os.path.join(tmp, "env")
 open(envf, "w").write(f"VOCE_URL=http://127.0.0.1:{port}\nVOCE_REPLY_TOKEN={R}\n")
 URL = f"http://127.0.0.1:{port}/a/notes/"
-time.sleep(1.2)
+listens(port)
 
 
 def req(method, path, body=None, cookie=None, token=None, ctype="application/json", agent="notes"):
@@ -333,7 +344,7 @@ log2 = open(os.path.join(tmp, "srv2.log"), "w")
 env2 = {k: v for k, v in os.environ.items() if k != "VOCE_TGBOT"}
 srv2 = subprocess.Popen([sys.executable, os.path.join(PAV, "web", "server.py")], stderr=log2,
                         env=dict(env2, VOCE_REPLY_TOKEN=R, VOCE_DATA=data, VOCE_PORT=str(port2), VOCE_CERT=""))
-time.sleep(1.2)
+listens(port2)
 r2 = urllib.request.Request(f"http://127.0.0.1:{port2}/a/notes/api/rules", data=json.dumps({"kind": "allow", "rules": ["Bash"]}).encode(),
                             method="POST", headers={"Cookie": f"voce_notes={A}", "Content-Type": "application/json"})
 try:
