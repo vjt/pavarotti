@@ -173,6 +173,7 @@ check("unstop while not stopped: 409", req("POST", "api/unstop", {}, cookie=A)[0
 
 # ---- two messages handed on, then claude-watchd refuses them: stopped
 m1 = req("POST", "api/say", {"text": "uno"}, cookie=A)[1]["id"]
+until(lambda: len(open(wout_path).read().splitlines()) == 1)  # each person's go in a lane of their own
 m2 = req("POST", "api/say", {"text": "due"}, cookie=B)[1]["id"]
 until(lambda: len(open(wout_path).read().splitlines()) == 2)
 check("handed.ids: the two messages' ids, in order", open(os.path.join(data, "notes", "handed.ids")).read().split() == [m1, m2])

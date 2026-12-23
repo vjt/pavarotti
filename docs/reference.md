@@ -64,7 +64,10 @@ bot's project as `.claude/skills/voice/`.
 ## `bin/voce-watch <agent>`
 
 `voce-watch` watches `<data>/<agent>/inbox` with inotify. It handles the files already there first, oldest
-first. Its stdout is the session's prompt, and it prints only these lines:
+first. Each person has a lane, a process of the watcher's: what they say, type and send, and the clear and the change of
+model they ask for, go one after the other in it, in their order. Nobody waits for somebody else's: a transcription, or the
+conversion of a picture (a minute at most), holds only its own sender. An admin's answers and saves, and the other
+markers, are in no lane: done as they come. Its stdout is the session's prompt, and it prints only these lines:
 
 ```
 MSG <id> FROM=<name> ROLE=<role> SPEAK=1|0 "<text>"   typed, or spoken and transcribed (a JSON string: never a raw

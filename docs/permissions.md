@@ -94,8 +94,8 @@ matched it, about 3 seconds later, «rule from project local settings»; removed
 ## Limits
 
 - The file is at most 128 KB.
-- A save waits behind the watcher's queue: a transcription in progress (2 s with the remote, about 12 s on a Pi) delays
-  it. After 30 s the page says the request is still waiting; the watcher drops it after 2 minutes.
+- A save waits behind no message, whoever's: the watcher does it as it comes. After 30 s without an outcome (no watcher)
+  the page says the request is still waiting; the watcher drops it after 2 minutes.
 - An agent whose watcher is older than this feature, or does not run, shows «il watcher della sessione non ha mandato
   il file», and the server refuses saves for it (503): an older watcher would hand the request to the session as a
   message.

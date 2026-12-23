@@ -276,7 +276,7 @@ REPLAY_PATH = re.compile(r"api/replay/([0-9a-f]{8})")
 # under a minute: a phone's browser, or a proxy, may give up on an answer that long in coming)
 REPLAY_POLL = 25
 # a request still in the inbox after this long: no watcher takes it (none runs, or one from before «ascolta», which skips
-# .replay files). The watcher takes its files in order, and its slowest, a transcription, takes seconds
+# .replay files). A watcher takes it as it comes, behind nobody's message
 REPLAY_TAKE = 60
 # taken and still not made: voce-say gives bin/tts 300 s, then tries its post for 20
 REPLAY_MAX = 360
@@ -1069,15 +1069,15 @@ class Hub:
                 self._save()
             return len(self.pages)
 
-    def mark(self, kind, every, value=True):
-        """A {<kind>: value, time} file in the inbox, for the watcher; False if the last one is younger
-        than `every` seconds."""
+    def mark(self, kind, every, value=True, by=None):
+        """A {<kind>: value, time, from?} file in the inbox, for the watcher (`by`: who asked, whose earlier messages go
+        first); False if the last one is younger than `every` seconds."""
         with self.lock:
             last = self.marks.get(kind)
             if last is not None and time.monotonic() - last < every:
                 return False
             self.marks[kind] = time.monotonic()
-            write_atomic(self._name(f"{kind}.json"), json.dumps({kind: value, "time": now()}))
+            write_atomic(self._name(f"{kind}.json"), json.dumps({kind: value, "time": now(), **({"from": by} if by else {})}))
             return True
 
     def model_done(self, result):
@@ -1841,7 +1841,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "api/clear":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
-            if not hub.mark("clear", CLEAR_EVERY):
+            if not hub.mark("clear", CLEAR_EVERY, by=self.sender(agent)["from"]):
                 return self.fail(429, "cleared less than a minute ago")
             log(f"{self.client_address[0]} {agent['id']} clear asked")
             return self.send(202, {"clear": True})
@@ -1852,7 +1852,7 @@ class Handler(BaseHTTPRequestHandler):
             name = obj.get("name") if obj else None
             if not name or name not in ((hub.state or {}).get("models") or []):  # none from an older watcher
                 return self.fail(400, err or "name: not one of the session's models")
-            if not hub.mark("model", MODEL_EVERY, name):
+            if not hub.mark("model", MODEL_EVERY, name, self.sender(agent)["from"]):
                 return self.fail(429, "model asked a moment ago")
             log(f"{self.client_address[0]} {agent['id']} model {name} asked")
             return self.send(202, {"model": name})

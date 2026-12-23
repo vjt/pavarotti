@@ -149,6 +149,98 @@ if real:
     p = subprocess.run(["timeout", "10", real, f"heic:{src}", f"jpg:{tmp}/out.jpg"], capture_output=True)
     check("the real one, told so, refuses a PostScript at once", p.returncode not in (0, 124), p)
 
+# ---- a picture that never ends converting: its sender's own messages wait, for as long as the limit
+e = sent("foto.heic", HEIC, C, "api/image")
+check("a HEIC: the line names its JPEG", until(lambda: line_of(e["id"])).endswith(f"{e['image'][:-5]}.jpg \"guarda\""), lines())
+open(stub_file("hang"), "w").close()
+e = sent("foto.heic", HEIC, C, "api/image")
+until(lambda: len(open(stub_file("magick.log")).read().splitlines()) == 3)
+a = typed("intanto", A)
+check("a conversion that hangs holds nobody else's message", until(lambda: line_of(a), 3), lines())
+c = typed("e io?", C)
+time.sleep(0.5)
+check("… its sender's next one waits: one person's words stay in order", not line_of(c), lines())
+check("… and it has an end", until(lambda: line_of(c)), lines())
+os.unlink(stub_file("hang"))
+check("… after which the line names the HEIC, and no half JPEG is left", line_of(e["id"]).endswith(f"{e['image']} \"guarda\"")
+      and not glob.glob(os.path.join(data, "notes", "images", f"*{e['image'][:-5]}*.jpg")), (line_of(e["id"]), os.listdir(os.path.join(data, "notes", "images"))))
+
+# ---- somebody's audio in transcription: it is theirs to wait for
+def perm(pid):
+    json.dump({"tool": "Bash", "at": time.time(), "agent": "proj", "what": "make", "desc": "", "rules": [], "kind": "dialog",
+               "until": int(time.time() + 300)}, open(os.path.join(consumer, "perm", f"{pid}.json"), "w"))
+    hub.set_perms({"pending": [{"id": pid, "tool": "Bash", "agent": "proj", "what": "make", "desc": "", "rules": [], "kind": "dialog",
+                                "at": int(time.time()), "until": int(time.time() + 300)}], "done": []})
+
+
+hold("uno")
+c1 = said("uno", C)
+c2 = typed("due", C)
+c3 = typed("tre", C)
+time.sleep(0.5)
+a1 = typed("scritto da alice", A)
+check("what an admin writes goes while a viewer's audio is transcribed", until(lambda: line_of(a1), 5), lines())
+a2 = said("detto", A)
+check("… what an admin says too", until(lambda: line_of(a2), 5), lines())
+perm("1" * 16)
+t0 = time.monotonic()
+code, r = req("api/perm", A, {"id": "1" * 16, "choice": "y"})
+answer = os.path.join(consumer, "perm", "1" * 16 + ".answer")
+check("… and an admin's tap on a permission is written", code == 202 and until(lambda: os.path.exists(answer), 5), (code, r))
+check("the viewer's own messages wait for it, in their order", not any(line_of(m) for m in (c1, c2, c3)), lines())
+let_go("uno")
+until(lambda: line_of(c3))
+order = [x.split()[1] for x in lines()]
+check("… and go in the order they were sent", c3 in order and [i for i in order if i in (c1, c2, c3)] == [c1, c2, c3], lines())
+
+# ---- a clear and a change of model stay behind what their person said before them
+hub.state = {"used": 1, "window": 2, "model": "claude-x-1", "busy": False, "models": ["opus"]}
+sttlog = lambda: open(os.path.join(data, "notes", "stt.log")).read()
+hold("quattro")
+b1 = said("quattro", B)
+check("a clear asked: 202", req("api/clear", B)[0] == 202)
+time.sleep(1)
+check("a clear waits for its person's words before it", "clear:" not in sttlog(), sttlog())
+let_go("quattro")
+check("… then goes", until(lambda: line_of(b1)) and until(lambda: "clear: no watchdog for notes" in sttlog()), sttlog())
+
+# ---- several people at once: every line whole, one id in handed.ids for each, in the same order
+n = len(lines())
+long = "parola " * 500
+threads = [threading.Thread(target=lambda c=c, w=w: [typed(f"{w} {i} {long}", c) for i in range(10)])
+           for c, w in ((A, "alice"), (B, "bob"), (C, "carol"))]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+until(lambda: len(lines()) >= n + 30, 30)
+mine = [re.fullmatch(r'MSG ([0-9a-f]{8}) FROM=(\w+) ROLE=\w+ SPEAK=1 (".*")', x) for x in lines()[n:]]
+check("30 long messages of three people: 30 whole lines", len(mine) == 30 and all(m and json.loads(m[3]) for m in mine),
+      [x[:60] for x in lines()[n:]])
+check("each person's in order", all([json.loads(m[3]).split()[1] for m in mine if m and m[2] == w] == [str(i) for i in range(10)]
+                                    for w in ("alice", "bob", "carol")))
+ids = open(os.path.join(data, "notes", "handed.ids")).read().split()
+check("handed.ids: the ids of the lines, in the lines' order", ids == [x.split()[1] for x in lines()], (len(ids), len(lines())))
+
+# ---- the watcher stopped: nothing of it goes on
+hold("cinque")
+b2 = said("cinque", B)
+until(lambda: glob.glob(os.path.join(inbox, "*.wav")))
+time.sleep(0.5)
+n = len(lines())
+watch.terminate()
+try:
+    code = watch.wait(5)
+except subprocess.TimeoutExpired:
+    code = None
+check("the watcher ends at once when it is told to, a transcription running", code == 143, code)
+let_go("cinque")
+time.sleep(1.5)
+check("… and hands nothing on after its end", len(lines()) == n and glob.glob(os.path.join(inbox, "*.wav")), lines()[n:])
+os.killpg(watch.pid, signal.SIGKILL) if code is None else None
+watch = watcher()
+check("the next one starts from there, once", until(lambda: line_of(b2)) and len(lines()) == n + 1, lines()[n:])
+
 os.killpg(watch.pid, signal.SIGTERM)
 watch.wait(5)
 check("the watcher said nothing on stderr", os.path.getsize(os.path.join(tmp, "watch.err")) == 0, open(os.path.join(tmp, "watch.err")).read())

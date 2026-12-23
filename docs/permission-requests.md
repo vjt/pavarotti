@@ -73,8 +73,8 @@ the rules stored (edited or proposed). Never the command or the input.
 
 ## Limits
 
-- A request is shown up to a second after the hook sends its DMs, and an answer waits behind the watcher's queue (a
-  transcription in progress: up to about 12 s on a Pi).
+- A request is shown up to a second after the hook sends its DMs. An answer waits behind no message, whoever's: the
+  watcher writes it as it comes.
 - The page shows a request only while the hook waits (`TELEGRAM_PERM_WAIT`, default 300 s): after that the pane
   decides, as before.
 - A request whose hook sent no DM (no admin, Telegram unreachable) is not waited on, so it is not shown: the pane

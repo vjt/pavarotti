@@ -116,6 +116,9 @@
 # once, so those it holds are the last held[$WATCHD] of them. The page shows «ricevuto» when the .json is gone, on a
 # spoken message when it went (--said). Files already there at start go first, oldest first (names sort by time). A file
 # that does not parse is renamed .bad-<name> and reported; so is an audio message whose transcription failed.
+# Each person's messages (what they say, type, send, and their clear and model) go one after the other in a lane of that
+# person's (lane below), so nobody waits for the transcription of somebody else's audio. The rest is done by the main
+# loop, at once: an admin's answers and saves above all, which are refused when they come late.
 #
 # Reply: bin/voce-say --agent <agent> --re <id> <<< "text"; a file: bin/voce-say --agent <agent> --file <path> <<< "caption"
 # (an image is shown on the page, anything else is a card). Lost track: bin/voce-say --agent <agent> --pending.
@@ -182,15 +185,18 @@ if [[ -f $HANDED ]] && (( $(wc -l < "$HANDED") > 1000 )); then
 fi
 
 log() { printf '%s %s\n' "$(date -Is)" "$*" >> "$LOG"; }
+# <command>: alone among the lanes, for what they share (the session's lines with handed.ids, held.jsonl). The lock is on
+# handed.ids, which is not replaced from here on. Never one inside the other.
+alone() { flock 9; "$@"; } 9>>"$HANDED"
 # A line for the session (stdout: every line goes through here), and its message's id in handed.ids, - for a line that is
 # no message's (VOCE-WATCH-ERROR).
 tell() {
   local kind id rest
-  printf '%s\n' "$1"
   read -r kind id rest <<<"$1"
   [[ $kind =~ ^(MSG|IMG|FILE)$ && $id =~ ^[0-9a-f]{8}$ ]] || id=-
-  printf '%s\n' "$id" >> "$HANDED"
+  alone tell_both "$1" "$id"
 }
+tell_both() { printf '%s\n' "$1"; printf '%s\n' "$2" >> "$HANDED"; }
 # Background work a transcript (the session's or a subagent's) started and has not seen end: how many. Measured on
 # Claude Code's transcripts: a start is a tool result that begins with the harness's own words (the same words quoted
 # elsewhere do not count); an end is that task's <task-notification>, whatever its status (completed, failed, killed,
@@ -301,7 +307,7 @@ bad() {
 text_msg() {
   local f=$1 line
   if line=$(jq -er "$WHO"' "MSG \(.id | tostring)\(who) \(.text | tojson)"' "$f" 2>/dev/null); then
-    release "$(jq -r '.from // ""' "$f")"
+    release "$who" now
     tell "$line"
     rm -f -- "$f"
   else
@@ -310,7 +316,7 @@ text_msg() {
 }
 
 audio_msg() {
-  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms who first=
+  local f=$1 wav=${1%.json}.wav id err raw text noise where rc t0 ms heard audio_ms first=
   id=$(jq -er '.id | tostring' "$f" 2>/dev/null) || { bad "$f" "unreadable message"; return; }
   [[ -f $wav ]] || { bad "$f" "audio message without its .wav"; return; }
   audio_ms=$(( ($(stat -c %s "$wav") - 44) / 32 ))   # 16 kHz, 16-bit, mono
@@ -323,7 +329,7 @@ audio_msg() {
     log "id=$id stt FAILED rc=$rc where=${where:-?} stt_ms=$ms audio_ms=$audio_ms: $(tail -n2 "$err" | tr '\n' ' ')"
     rm -f -- "$err"
     "${SAY[@]}" --heard "$id" </dev/null >/dev/null 2>&1
-    jq -c '. + {text: ""}' "$f" >> "$HELD"  # no words of it; its message goes, or ends, as any other (release)
+    hold "$f" ""  # no words of it; its message goes, or ends, as any other (release)
     bad "$f" "transcription failed (rc=$rc) for"
     return
   fi
@@ -339,52 +345,54 @@ audio_msg() {
        elif $s and $s[0] >= $s[1] and $s[0] <= $max then "kept" else "true" end) as $v
     | "\($v) speech=\(.speech // "-") voiced=\(.voiced // "-")"' "$f")
   [[ $noise == true* ]] && text=
-  who=$(jq -r '.from // ""' "$f")
   [[ -n $SPEAK_LINES && -n $text ]] && ! held "$who" 'and .text != ""' && first=$(jq -er "$WHO"' "SPEAKING \(.id | tostring)\(who)"' "$f" 2>/dev/null)
-  jq -c --arg t "$text" '. + {text: $t}' "$f" >> "$HELD"
+  hold "$f" "$text"
   heard=$("${SAY[@]}" --heard "$id" <<<"$text" 2>&1) || tell "VOCE-WATCH-ERROR page not told the words of $id: ${heard##*: }"
   rm -f -- "$f" "$wav"
   log "id=$id where=$where stt_ms=$ms audio_ms=$audio_ms bytes=${#text} noise=$noise ${heard%% *}"
   # the first words of what that person says, and they do not go now (release: that person speaks on, or more of theirs
   # waits): the session is told so, once a message. One that goes at once, or is only noise, has no such line
   if [[ -n $first ]]; then
-    release
+    release "$who"
     held "$who" && tell "$first"
   fi
 }
 
-# Whether held.jsonl has a piece of person $1 ($2: a further jq condition on it).
-held() { jq -es --arg w "$1" "any(.[]; (.from // \"\") == \$w ${2-})" "$HELD" >/dev/null 2>&1; }
-
 # What was said and not handed on yet: held.jsonl, a line per piece transcribed, its inbox .json with the words as text
-# ("": nothing understood, or not transcribed). Run after every file of the inbox: each person's go to the session as ONE
-# MSG line (the id, role and speak of the last, the words joined, RE of the first that answers a message; no line when
-# nothing of it was understood) unless that person still speaks (speaking.json) or another piece of theirs waits in the
-# inbox. Either ends with a file here (the piece; a .quiet from the server for whoever stops speaking, its own restart
-# included), so nothing held is left behind. The server is told first that the message went (voce-say --said): the pieces
-# that come from then on are another's. $1: a person whose words go now whatever (a typed message of theirs follows: the
-# order kept).
+# ("": nothing understood, or not transcribed). hold <inbox .json> <words>: one more; held <person> [<a further jq
+# condition>]: whether there is any of that person's.
+hold() { alone hold_line "$(jq -c --arg t "$2" '. + {text: $t}' "$1")"; }
+hold_line() { printf '%s\n' "$1" >> "$HELD"; }
+held() { alone jq -es --arg w "$1" "any(.[]; (.from // \"\") == \$w ${2-})" "$HELD" >/dev/null 2>&1; }
+
+# <person> [now]: what that person said goes to the session as ONE MSG line (the id, role and speak of the last piece, the
+# words joined, RE of the first that answers a message; no line when nothing of it was understood) unless they still speak
+# (speaking.json) or another piece of theirs waits in the inbox. Run in their lane after each file of theirs and at each
+# .quiet. Either of the two ends with a file here (the piece; a .quiet from the server for whoever stops speaking, its own
+# restart included), so nothing held is left behind. The server is told first that the message went (voce-say --said): the
+# pieces that come from then on are another's. now: whatever they still say (a typed message of theirs follows: the order
+# kept).
 release() {
-  local who line ids
+  local who=$1 mine line id
   [[ -s $HELD ]] || return 0
-  while IFS= read -r who <&4; do
-    if [[ $who != "${1-$'\n'}" ]]; then
-      jq -e --arg w "$who" 'any(.[]; . == $w)' "$SPEAKING" >/dev/null 2>&1 && continue
-      jq -en --arg w "$who" 'any(inputs; .audio == true and (.from // "") == $w)' "$INBOX"/*.json >/dev/null 2>&1 && continue
-    fi
-    line=$(jq -rs --arg w "$who" "$WHO"' map(select((.from // "") == $w))
-      | (last + {text: (map(.text | select(. != "")) | join(" ")), re: (map(.re | strings) | first)})
-      | if .text == "" then "-" else "MSG \(.id | tostring)\(who) \(.text | tojson)" end' "$HELD" 2>/dev/null)
-    ids=$(jq -r --arg w "$who" 'select((.from // "") == $w) | .id | tostring' "$HELD" 2>/dev/null)
-    [[ -n $line ]] || { held_bad "unreadable held messages"; return; }
-    "${SAY[@]}" --said "${ids##*$'\n'}" </dev/null >/dev/null 2>&1
-    if [[ $line == - ]]; then line=" no words"; else tell "$line"; line=; fi
-    log "said id=${ids##*$'\n'} parts=$(wc -l <<<"$ids")$line"
-    # a line that stays here is handed on again at the next file
-    jq -c --arg w "$who" 'select((.from // "") != $w)' "$HELD" > "$HELD.new" && mv -f -- "$HELD.new" "$HELD" ||
-      { held_bad "held messages not rewritten"; return; }
-  done 4< <(jq -r '.from // ""' "$HELD" 2>/dev/null | awk '!seen[$0]++')
+  mine=$(alone jq -c --arg w "$who" 'select((.from // "") == $w)' "$HELD" 2>/dev/null) || { held_bad "unreadable held messages"; return; }
+  [[ -n $mine ]] || return 0
+  if [[ -z ${2-} ]]; then
+    jq -e --arg w "$who" 'any(.[]; . == $w)' "$SPEAKING" >/dev/null 2>&1 && return 0
+    # grep: the other lanes take their files away meanwhile, and one gone is no error of the rest
+    grep -hs '' "$INBOX"/*.json | jq -enR --arg w "$who" 'any(inputs | fromjson?; .audio == true and (.from // "") == $w)' >/dev/null 2>&1 && return 0
+  fi
+  line=$(jq -rs "$WHO"' (last + {text: (map(.text | select(. != "")) | join(" ")), re: (map(.re | strings) | first)})
+    | if .text == "" then "-" else "MSG \(.id | tostring)\(who) \(.text | tojson)" end' <<<"$mine" 2>/dev/null)
+  id=$(jq -rs 'last | .id | tostring' <<<"$mine" 2>/dev/null)
+  [[ -n $line ]] || { held_bad "unreadable held messages"; return; }
+  "${SAY[@]}" --said "$id" </dev/null >/dev/null 2>&1
+  if [[ $line == - ]]; then line=" no words"; else tell "$line"; line=; fi
+  log "said id=$id parts=$(wc -l <<<"$mine")$line"
+  # a line that stays here is handed on again at the next file
+  alone held_drop "$who" || held_bad "held messages not rewritten"
 }
+held_drop() { jq -c --arg w "$1" 'select((.from // "") != $w)' "$HELD" > "$HELD.new" && mv -f -- "$HELD.new" "$HELD"; }
 held_bad() {
   mv -f -- "$HELD" "$INBOX/.bad-held.jsonl"
   tell "VOCE-WATCH-ERROR $1, kept as .bad-held.jsonl"
@@ -411,7 +419,7 @@ kept_msg() {
   fi
   [[ $p == *.heic ]] && p=$(jpeg_of "$p")
   if line=$(jq -er --arg t "$tag" --arg p "$p" "$WHO"' "\($t) \(.id | tostring)\(who) \($p) \(.text // "" | tojson)"' "$f" 2>/dev/null); then
-    release "$(jq -r '.from // ""' "$f")"
+    release "$who" now
     tell "$line"
     rm -f -- "$f"
   else
@@ -868,35 +876,66 @@ model_switch() {
   fi
 }
 
+# A person's lane: their messages, one after the other in the order they came, in a process of its own that lives as long
+# as this script. Its stdin: `<kind> <file in the inbox>`, or an empty line to look again at what is held (release).
+lane() {  # <person, "" for messages without one>
+  local who=$1 kind name f
+  while read -r kind name; do
+    [[ -d /proc/$WATCHER ]] || exit  # killed outright: the next one takes these files
+    f="$INBOX/$name"
+    if [[ -n $kind && -f $f ]]; then  # a file seen twice is gone the second time
+      case $kind in
+        clear) clear_session "$f" ;;
+        model) model "$f" ;;
+        audio) audio_msg "$f" ;;
+        image|file) kept_msg "$f" "$kind" ;;
+        text) text_msg "$f" ;;
+      esac
+    fi
+    release "$who"
+  done
+}
+declare -A LANES=()  # person (after an x: there may be none) → the lane's stdin
+to_lane() {  # <person> [<kind> <file name>]
+  local fd
+  if [[ -z ${LANES[x$1]-} ]]; then
+    exec {fd}> >(exec 3<&-; lane "$1")
+    LANES[x$1]=$fd LANE_PIDS+=("$!")
+  fi
+  printf '%s\n' "${*:2}" >&"${LANES[x$1]}"
+}
+
 emit() {
-  local f=$1 name kind
+  local f=$1 name kind who
   name=${f##*/}
   [[ $name != .* && -f $f ]] || return 0
-  if [[ $name == *.quiet ]]; then rm -f -- "$f"; return; fi
-  if [[ $name == *.replay ]]; then replay_msg "$f"; return; fi
-  if [[ $name == *.request ]]; then request_msg "$f"; return; fi
-  [[ $name == *.json ]] || return 0
-  kind=$(jq -er 'if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
-                 elif (.settings | type) == "object" then "settings" elif (.perm | type) == "object" then "perm"
-                 elif .audio == true then "audio" elif (.image | type) == "string" then "image"
-                 elif (.file | type) == "string" then "file" else "text" end' "$f" 2>/dev/null)
+  case $name in
+    *.quiet) rm -f -- "$f"; for who in "${!LANES[@]}"; do to_lane "${who#x}"; done; return ;;
+    *.replay) replay_msg "$f"; return ;;
+    *.request) request_msg "$f"; return ;;
+    *.json) ;;
+    *) return 0 ;;
+  esac
+  # what it is, and whose; nothing for one that does not parse
+  { IFS= read -r kind; IFS= read -r who; } < <(jq -r '
+    (if .wake == true then "wake" elif .clear == true then "clear" elif (.model | type) == "string" then "model"
+     elif (.settings | type) == "object" then "settings" elif (.perm | type) == "object" then "perm"
+     elif .audio == true then "audio" elif (.image | type) == "string" then "image"
+     elif (.file | type) == "string" then "file" else "text" end), (.from | strings // "")' "$f" 2>/dev/null)
   case $kind in
     wake) wake "$f" ;;
-    clear) clear_session "$f" ;;
-    model) model "$f" ;;
     settings) settings_msg "$f" ;;
     perm) perm_msg "$f" ;;
-    audio) audio_msg "$f" ;;
-    image|file) kept_msg "$f" "$kind" ;;
-    text) text_msg "$f" ;;
-    *) bad "$f" "unreadable message" ;;
+    "") bad "$f" "unreadable message" ;;
+    *) to_lane "$who" "$kind" "$name" ;;
   esac
 }
 
 WATCHER=$$
-STATE_PID= SETTINGS_PID= INW_CHILD=
-# Children die with the watcher: an orphaned inotifywait lingers until the next inbox event.
-trap 'kill $STATE_PID $SETTINGS_PID $INW_CHILD 2>/dev/null' EXIT
+STATE_PID= SETTINGS_PID= INW_CHILD= LANE_PIDS=()
+# Children die with the watcher: an orphaned inotifywait lingers until the next inbox event, and a lane would hand its
+# message on beside the next watcher. An array: a trap that runs inside `IFS= read` splits no words.
+trap 'kill $STATE_PID $SETTINGS_PID $INW_CHILD "${LANE_PIDS[@]}" 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
 if [[ -n $PROJ && -d $PROJ ]]; then
   state_loop </dev/null >/dev/null 2>&1 &
@@ -917,11 +956,8 @@ INW_CHILD=$INW_PID
 while IFS= read -r l <&3; do
   [[ $l == "Watches established." ]] && break
 done
-for f in "$INBOX"/*.json "$INBOX"/*.replay "$INBOX"/*.request "$INBOX"/*.quiet; do emit "$f"; release; done
-release
-while IFS= read -r name <&3; do
-  emit "$INBOX/$name"
-  release
-done
+for f in "$INBOX"/*.json "$INBOX"/*.replay "$INBOX"/*.request "$INBOX"/*.quiet; do emit "$f"; done
+while IFS= read -r who; do to_lane "$who"; done < <(jq -r '.from // ""' "$HELD" 2>/dev/null | sort -u)  # held from before
+while IFS= read -r name <&3; do emit "$INBOX/$name"; done
 tell "VOCE-WATCH-ERROR inotifywait ended"
 exit 1
