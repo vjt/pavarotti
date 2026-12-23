@@ -56,7 +56,9 @@ the file's hash when it read it, and is told when the file on disk changes:
   (the rules added and removed, per list, and the mode) on the new file, to look at and save.
 
 A save is written only if the file on disk is still the one the page read; otherwise nothing is written and the same
-note shows. There is no blind overwrite.
+note shows. The bridge and the page's save hold the same lock while they read and write (`flock` on the project's
+`.claude` folder), so neither can write over the other. Claude Code and an editor take no lock: for them the file is
+compared once more just before the new one takes its name, which leaves them the time of one system call.
 
 ## Where the write happens, and why there
 

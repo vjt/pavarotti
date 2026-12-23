@@ -3,7 +3,7 @@
 # (alice admin, bob publisher, carol viewer) and fake rules: nothing of a real session.
 # The grammar of the rules is claude-tgbot's ccrules.py, the one implementation: VOCE_TGBOT must name its checkout.
 # usage: VOCE_TGBOT=<claude-tgbot dir> python3 test-settings.py <pavarotti dir>   (needs jq and inotifywait, as voce-watch does)
-import hashlib, http.client, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import fcntl, hashlib, http.client, importlib.machinery, importlib.util, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
 TGBOT = os.environ.get("VOCE_TGBOT")
@@ -257,6 +257,49 @@ out = json.loads(subprocess.run(VS + ["apply", "--dir", os.path.join(d2, "q"), "
                                 input=json.dumps({"base": sha(b"{}\n"), "text": '{"a": 1}'}).encode(), capture_output=True).stdout)
 check("a link in place of the file: shown as a problem, never written through", shown["problem"] and not shown["text"]
       and not out["ok"] and open(victim).read() == "{}\n", (shown["problem"], out))
+# ---- two writers at once: the gate adds a rule while a save is on its way
+dl = os.path.join(d2, "l", ".claude")
+fl = os.path.join(dl, "settings.local.json")
+os.makedirs(dl)
+RULES = lambda *deny: json.dumps({"permissions": {"allow": ["Bash(fixture-a)"], "deny": list(deny)}})
+
+
+def swap(text):
+    open(fl + ".x", "w").write(text)
+    os.replace(fl + ".x", fl)
+
+
+swap(RULES())
+fd = os.open(dl, os.O_RDONLY | os.O_DIRECTORY)  # the gate's part, as claude-tgbot does it
+fcntl.flock(fd, fcntl.LOCK_EX)
+p = subprocess.Popen(VS + ["apply", "--dir", os.path.join(d2, "l"), "--data", os.path.join(d2, "data")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+p.stdin.write(json.dumps({"base": sha(RULES().encode()), "text": '{"model": "opus"}'}).encode())
+p.stdin.close()
+time.sleep(1.5)
+waits = p.poll() is None and open(fl).read() == RULES()
+swap(RULES("Bash(fixture-never)"))
+os.close(fd)
+out = json.loads(p.stdout.read())
+check("a save waits for whoever has the file, then finds it changed: a conflict, the rule stays", waits
+      and out == {"ok": False, "error": "conflict", "hash": sha(RULES("Bash(fixture-never)").encode())} and open(fl).read() == RULES("Bash(fixture-never)"), (waits, out))
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("voce_settings", VS[0])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("voce_settings", loader))
+loader.exec_module(mod)
+real = os.fsync
+
+
+def late(fd):  # Claude Code, which takes no lock, while the new text goes to the disk
+    if "/.settings.local.json.voce-" in os.readlink(f"/proc/self/fd/{fd}"):
+        swap(RULES("Bash(fixture-late)"))
+    real(fd)
+
+
+os.fsync = late
+out = mod.apply(os.path.join(d2, "l"), os.path.join(d2, "data"), "x", {"base": sha(open(fl, "rb").read()), "text": '{"model": "opus"}'})
+os.fsync = real
+check("… and one who takes no lock, up to the rename: the same", out == {"ok": False, "error": "conflict", "hash": sha(RULES("Bash(fixture-late)").encode())}
+      and open(fl).read() == RULES("Bash(fixture-late)") and os.listdir(dl) == ["settings.local.json"], (out, os.listdir(dl)))
 check("settings.json never touched", open(SHARED, "rb").read() == SHARED_BYTES)
 r = subprocess.run(VS + ["check"], input=open(LOCAL, "rb").read(), capture_output=True)
 check("check: the file as written is clean", r.returncode == 0 and not r.stdout, r.stdout)
