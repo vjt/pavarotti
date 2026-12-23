@@ -8,7 +8,9 @@ and no other: one page can switch among them. A user is a person, with a name an
 viewer), and every message the page sends carries them: the token is the only credential.
 Under /a/<id>/:
 
-    /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie)
+    /  app.js  sw.js  voce.webmanifest   the page (?t=<token> once: it becomes the agent's cookie; in a browser
+                                 that has the cookie of another person, or role, a question first, whose button
+                                 POSTs the same address)
     rnnoise.js  rnnoise/*.wasm   the page's noise filter (an AudioWorklet and its WebAssembly)
     pdfjs/pdf.min.mjs  pdfjs/pdf.worker.min.mjs   the page's PDF viewer (PDF.js and its worker), at its first PDF
     POST api/say    {text, re?}  page → one JSON file in the agent's inbox, which a watcher hands to its
@@ -270,6 +272,16 @@ AGENT_PATH = re.compile(rf"/a/({AGENT_ID})(/.*)?")
 # http one would be mixed content)
 CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; media-src 'self' https:; base-uri 'none'; frame-ancestors 'none'")
+# A link opened in a browser that is somebody else's here: whose it stays, asked before the cookie changes hands. No script;
+# with no referrer at all the form's Origin would be null
+OTHER = """<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="referrer" content="same-origin">
+<title>Voce</title><style>body{{background:#111;color:#eee;font:18px system-ui;margin:12vh auto;max-width:24em;padding:0 1em}}
+button,a{{display:block;box-sizing:border-box;width:100%;margin:1em 0;padding:.8em;border:1px solid #555;border-radius:.6em;
+background:#222;color:#eee;font:inherit;text-align:center;text-decoration:none}}</style>
+<p>Qui sei <b>{old}</b> ({old_role}). Il link è di <b>{new}</b> ({new_role}): se lo apri, da questo browser scrivi come <b>{new}</b>.
+<a href="{stay}">Resta {old}</a><form method="post"><button>Apri come {new}</button></form></html>"""
+OTHER_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 MAX_BODY = 64 * 1024
 MAX_AUDIO = 2 * 1024 * 1024  # 30 s of 16 kHz 16-bit mono is under 1 MB
 MAX_VOICE = 32 * 1024 * 1024  # an hour and a half at voce-say's 48 kbit/s
@@ -1505,8 +1517,13 @@ class Handler(BaseHTTPRequestHandler):
         return ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
 
     def users(self, agent):
+        """The users whose tokens this request carries and whose list has this agent. Every page route checks it, on every
+        request."""
+        return [u for u in self.known(agent) if agent["id"] in u["agents"]]
+
+    def known(self, agent):
         """The users whose tokens this request carries, as the page's own cookie voce_<id> or as voce (a user of several
-        agents), and whose list has this agent. Every page route checks it, on every request."""
+        agents)."""
         c = SimpleCookie()
         try:
             c.load(self.headers.get("Cookie", ""))
@@ -1515,7 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
         found = []
         for name in (f"voce_{agent['id']}", "voce"):
             u = self.server.agents.user(c[name].value) if name in c and c[name].value else None
-            if u and agent["id"] in u["agents"]:
+            if u:
                 found.append(u)
         return found
 
@@ -1814,6 +1831,8 @@ class Handler(BaseHTTPRequestHandler):
         if not r:
             return
         agent, hub, path = r
+        if path in ("", "index.html"):
+            return self.page(agent, hub, path)
         if path == "api/say":
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
@@ -2207,9 +2226,19 @@ class Handler(BaseHTTPRequestHandler):
         token = parse_qs(urlsplit(self.path).query).get("t", [""])[0]
         user = self.server.agents.user(token) if token else None
         if user and agent["id"] in user["agents"]:
+            other = next((u for u in self.known(agent) if u["agents"] and (u["name"], u["role"]) != (user["name"], user["role"])), None)
+            if other and self.command != "POST":  # the link of another person: the button there posts it
+                a = agent["id"] if agent["id"] in other["agents"] else other["agents"][0]
+                words = {"old": other["name"], "old_role": other["role"], "new": user["name"], "new_role": user["role"], "stay": f"/a/{a}/"}
+                return self.send(200, OTHER.format(**{k: html.escape(v) for k, v in words.items()}).encode(), "text/html; charset=utf-8",
+                                 [("Content-Security-Policy", OTHER_CSP)], cache="no-store")
             # the page's own agent; and every agent of a user who opens several: the page switches among them
             for cookie, path in [(f"voce_{agent['id']}", f"/a/{agent['id']}/")] + ([("voce", "/a/")] if len(user["agents"]) > 1 else []):
                 headers.append(("Set-Cookie", f"{cookie}={token}; Path={path}; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict"))
+            if self.command == "POST":
+                self.close_connection = True
+                log(f"{self.client_address[0]} {agent['id']} opened as {user['name']}, was {other and other['name']}")
+                return self.send(303, b"", "text/plain", [*headers, ("Location", self.path)])
         else:
             user = (self.users(agent) or [None])[0]
         with open(os.path.join(HERE, name), "rb") as f:

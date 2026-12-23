@@ -247,6 +247,35 @@ check("served over HTTPS: a plain HTTP page of the same name is another origin",
       and req("POST", "api/say", {"text": "d"}, cookie=A, headers={"Origin": here.replace("http:", "https:")})[0] == 202)
 srv.tls = None
 
+# ---- the link of another person, in a browser that is somebody's already
+
+
+def visit(method, path, cookies, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    c.request(method, path, headers={"Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()), **(headers or {})})
+    r = c.getresponse()
+    text = r.read().decode()
+    c.close()
+    return r.status, sorted(v.split(";")[0] for k, v in r.getheaders() if k == "Set-Cookie"), text, r.getheader("Location")
+
+
+write_users([*PEOPLE, {"id": "alice2", "name": "alice", "role": "viewer", "token_sha256": sha("v" * 40), "agents": ["notes"]},
+             {"id": "alice3", "name": "alice", "role": "admin", "token_sha256": sha("w" * 40), "agents": ["notes", "other"]}])
+time.sleep(2.1)
+asks = lambda r: r[0] == 200 and "<form" in r[2] and "app.js" not in r[2] and r[1] == []
+opens = lambda r, t: r[0] == 200 and "app.js" in r[2] and r[1] == [f"voce={t}", f"voce_notes={t}"]
+hers = {"voce": A, "voce_notes": A}
+check("a first link: opens at once", opens(visit("GET", f"/a/notes/?t={A}", {}), A))
+check("her own again, or a new one of hers: at once", opens(visit("GET", f"/a/notes/?t={A}", hers), A) and opens(visit("GET", f"/a/notes/?t={'w' * 40}", hers), "w" * 40))
+check("a link that works no more leaves nothing to ask about", opens(visit("GET", f"/a/notes/?t={A}", {"voce": "x" * 40}), A))
+r = visit("GET", f"/a/notes/?t={C}", hers)
+check("carol's link in alice's browser: asked, no cookie yet", asks(r) and "Apri come carol" in r[2] and "Resta alice" in r[2] and "(viewer)" in r[2], r)
+check("… with the cookie of all her agents alone too", asks(visit("GET", f"/a/notes/?t={C}", {"voce": A})))
+check("the same name with another role: asked", asks(visit("GET", f"/a/notes/?t={'v' * 40}", hers)))
+check("the button: carol's cookies, and back to the link", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": here, **form})[:2]
+      == (303, [f"voce={C}", f"voce_notes={C}"]) and opens(visit("GET", f"/a/notes/?t={C}", {"voce": C, "voce_notes": C}), C))
+check("the button on another site's page: refused", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": "http://other.localhost", **form})[:2] == (403, []))
+
 srv.shutdown()
 print(f"{ok}/{ok + fail}")
 if not fail:

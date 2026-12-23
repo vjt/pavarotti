@@ -250,7 +250,9 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
   which some VPNs hand out; not routed on the Internet either).
   - The page's link `/a/<id>/?t=<token>` carries a user's token. If that user opens agent `<id>`, the server
     sets a cookie `voce_<id>` with `Path=/a/<id>/`, and for a user of several agents a cookie `voce` with
-    `Path=/a/`, which the page's requests to its other agents carry.
+    `Path=/a/`, which the page's requests to its other agents carry. In a browser that has the cookie of another person,
+    or of the same one with another role, the link first asks whose the browser is to be: a message is its cookie's. (Not
+    when a page of another site has the link: the browser then sends no cookie along, and there is nothing to compare.)
   - Every page route under `/a/<id>/` (history, events, sending, speaking, files, voices, push, clear, model, read, trace)
     wants one of those cookies, of a user whose list has `<id>`, on every request. A token of a user who
     does not open an agent gets 401 there, under any cookie name; its history lists only its own agents.
