@@ -1,4 +1,4 @@
-// replies (swipe, double click, ✕, every kind of send carries re, the quote jumps) and ⤴ share. usage: bun test-reply.js <app.js> <index.html>
+// replies (swipe, double click, ✕, every kind of send carries re, the quote jumps), a send refused, and ⤴ share. usage: bun test-reply.js <app.js> <index.html>
 const { page, sleep } = require("./harness.js");
 const [appPath, htmlPath] = process.argv.slice(2);
 let pass = 0, fail = 0;
@@ -13,9 +13,11 @@ const ENTRIES = [
 ];
 const json = (o, status = 200) => ({ ok: status < 300, status, json: async () => o });
 const posts = [];
+let refuse = 0;
 const route = async (url, opt) => {
   if (url === "/a/notes/api/history") return json({ agent: { id: "notes" }, me: { name: "alice", role: "admin", speak: true }, entries: ENTRIES, agents: [] });
   if (/^\/a\/notes\/api\/(say|image|file|audio)/.test(url) && opt && opt.method === "POST") {
+    if (refuse) return json({ error: "x" }, refuse);
     posts.push({ url, body: typeof opt.body === "string" ? JSON.parse(opt.body) : null });
     return json({ entry: { id: `n${posts.length}`, who: "user", time: T, text: "x", from: "alice" } }, 202);
   }
@@ -51,6 +53,14 @@ let P;
   $("type").dispatchEvent(new P.w.Event("submit", { cancelable: true }));
   await sleep(30);
   check("the next message answers nothing", !("re" in posts.at(-1).body));
+  for (const [code, why] of [[429, /troppi messaggi/], [507, /disco del server/]]) {
+    refuse = code;
+    $("text").value = `rifiutato ${code}`;
+    $("type").dispatchEvent(new P.w.Event("submit", { cancelable: true }));
+    await sleep(30);
+    check(`refused with ${code}: why, in words`, why.test($("status").title), $("status").title);
+  }
+  refuse = 0;
   // a file
   bub("r1").dispatchEvent(new P.w.MouseEvent("dblclick", { bubbles: true }));
   const f = new P.w.File(["x"], "a.pdf", { type: "application/pdf" });

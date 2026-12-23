@@ -276,6 +276,28 @@ check("the button: carol's cookies, and back to the link", visit("POST", f"/a/no
       == (303, [f"voce={C}", f"voce_notes={C}"]) and opens(visit("GET", f"/a/notes/?t={C}", {"voce": C, "voce_notes": C}), C))
 check("the button on another site's page: refused", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": "http://other.localhost", **form})[:2] == (403, []))
 
+# ---- more than the session takes, and more than the disk holds
+for n in os.listdir(hub.inbox):
+    os.unlink(os.path.join(hub.inbox, n))
+time.sleep(1.2)
+wav = b"RIFF\x2c\0\0\0WAVE" + b"\0" * 100
+sent = [req("POST", "api/audio", raw=wav, cookie=C, headers={"Content-Type": "audio/wav"})[0] if i % 2
+        else req("POST", "api/say", {"text": str(i)}, cookie=C)[0] for i in range(103)]
+check("nobody takes carol's messages, written and spoken: the hundred and first is refused", sent == [202] * 100 + [429] * 3, sent)
+check("… a file of hers too", req("POST", "api/file?name=x.pdf", raw=b"%PDF-1.4", cookie=C, headers=pdf)[0] == 429)
+check("… and alice's go", req("POST", "api/say", {"text": "x"}, cookie=A)[0] == 202)
+for n in os.listdir(hub.inbox):
+    os.unlink(os.path.join(hub.inbox, n))
+time.sleep(1.2)
+check("taken: hers go again", req("POST", "api/say", {"text": "x"}, cookie=C)[0] == 202)
+real, shutil.disk_usage = shutil.disk_usage, lambda p: type("U", (), {"free": 5000 * 2 ** 20})
+files = len(os.listdir(hub.file_dir))
+check("a disk with room for ten of the largest files left: no more files, the words go",
+      (req("POST", "api/file?name=x.pdf", raw=b"%PDF-1.4", cookie=A, headers=pdf)[0], req("POST", "api/say", {"text": "x"}, cookie=A)[0]) == (507, 202))
+check("… nothing left in the folder", len(os.listdir(hub.file_dir)) == files)
+shutil.disk_usage = real
+check("room again: they go", req("POST", "api/file?name=x.pdf", raw=b"%PDF-1.4", cookie=A, headers=pdf)[0] == 202)
+
 srv.shutdown()
 print(f"{ok}/{ok + fail}")
 if not fail:

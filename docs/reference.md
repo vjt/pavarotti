@@ -285,9 +285,11 @@ endpoint. Everything of an agent is under `/a/<id>/` on the server, and `/` redi
 - **Limits.** 4000 characters for a typed message and 50000 for a reply; 2 MB for an utterance's WAV,
   32 MB for a reply's voice, 500 MB for a file. A file goes to disk as it arrives, and back out as it is read,
   1 MB at a time: never whole in memory. Of each person, at most 16 open pages and 8 push subscriptions per
-  agent: one more ends their oldest, and nobody else's.
+  agent: one more ends their oldest, and nobody else's. A person's messages that the watcher has not taken yet are at
+  most 100 per agent (429, and the page says so). No file is taken that leaves less than 5 GB free on the data's disk
+  (507): the server never removes files, see [the data](#the-data-directory).
 
-The data directory:
+### The data directory
 
 ```
 agents.json        {agents: [{id, title, watchdog?, models?, budget?}], users: [{id, token_sha256, agents, name,
@@ -299,8 +301,9 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   history.json     the messages, which a reloaded page shows and voce-say --pending reads. Each person has a part of
                    their own: of their messages and the replies to them the last VOCE_HISTORY, and as many again of
                    their messages that no reply answered yet; the replies to nobody have one too. So nobody's
-                   messages push somebody else's out, nor one's own talk a question that waits. A message read by the session has `seen`, the time; a spoken one is `open` until the watcher handed
-                   it on, and has `noticed`, the time, once the session read its SPEAKING line
+                   messages push somebody else's out, nor one's own talk a question that waits. A message read by the
+                   session has `seen`, the time; a spoken one is `open` until the watcher handed it on, and has
+                   `noticed`, the time, once the session read its SPEAKING line
   inbox/           messages and markers waiting for voce-watch, written atomically (renamed into place)
   speaking.json    the names of the people who speak now (api/speaking), for voce-watch; [] when the server starts
   held.jsonl       voce-watch's: the pieces of spoken messages transcribed and not handed to the session yet
@@ -318,3 +321,7 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   handed.ids       voce-watch's: each line it handed the session, its message's id or -, the last 1000
   avatar.jpg, icon-*.png   the Home-screen icon
 ```
+
+Files, images, the logs and the messages set aside (`inbox/.bad-*`) are never removed: only a person knows when they are
+no longer wanted. All of them may be removed by hand at any time, with the server and the watcher running: a message
+whose file is gone stays, and its file answers 404. What each agent takes: `du -sh <data>/*/files <data>/*/images`.

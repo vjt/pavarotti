@@ -858,8 +858,8 @@ async function post(path, ctype, body, a = cur.id) {
   const r = await fetch(at(path, a), { method: "POST", headers: { "Content-Type": ctype }, body });
   if (a !== cur.id) throw Object.assign(new Error(`${r.status} after the switch`), { quiet: true, gone: true });
   if (r.status === 401) { unauthorized(); throw Object.assign(new Error("chiave"), { quiet: true }); }
-  if (r.status === 413) throw new Error(TOO_BIG);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const why = { 413: TOO_BIG, 429: "troppi messaggi che la sessione non ha ancora preso", 507: "il disco del server è quasi pieno" };
+  if (!r.ok) throw new Error(why[r.status] || `HTTP ${r.status}`);
   return (await r.json()).entry;
 }
 

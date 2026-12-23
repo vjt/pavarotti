@@ -223,6 +223,7 @@ import queue
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import ssl
@@ -298,6 +299,8 @@ REPLAY_MAX = 360
 # a piper voice (it_IT-paola-medium): bin/tts puts it in a file name and in the remote's command line
 TTS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 MAX_FILE = 500 * 1024 * 1024  # an image or any other file, from either side (an iPhone video of 94.5 MB was refused at 50)
+KEEP_FREE = 10 * MAX_FILE  # files are kept for good, on a disk that others use too: this much of it is not for them
+MAX_WAITING = 100  # messages of one person that the watcher has not taken yet: the next one is refused
 CHUNK = 1024 * 1024  # a kept file goes to disk, and back out, this much at a time: never whole in memory
 SNIFF = 16  # the bytes image_kind and file_ext look at
 IMAGES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp", "heic": "image/heic"}
@@ -694,7 +697,7 @@ class Hub:
         if stale:
             self._quiet()
         self.choices = {k: json.loads(read_file(os.path.join(data, f"{k}.json")) or b"{}") for k in CHOICES}
-        self.waiting = {}  # inbox path → message id
+        self.waiting = {}  # inbox path → (message id, whose; None for the id of a piece of a spoken one)
         self.marks = {}  # kind → time.monotonic() of its last file in the inbox (wake, clear, model)
         # «ascolta»: reply id → its voice asked of the watcher and not made yet, {done: an Event, t0: monotonic() of the
         # request, file: its request in the inbox, error: why it could not be made}
@@ -1052,10 +1055,10 @@ class Hub:
             if wav is not None:
                 write_atomic(base + ".wav", wav)
             write_atomic(base + ".json", json.dumps(msg, ensure_ascii=False))
+            # «ricevuto» once the watcher took it; a spoken one, once it handed it on (said)
+            self.waiting[base + ".json"] = None if wav is not None else mid, sender["from"]
             if saying:
                 return saying
-            if wav is None:  # «ricevuto» once the watcher took it; a spoken one, once it handed it on (said)
-                self.waiting[base + ".json"] = mid
             self.history.append(entry)
             self._save()
             self._broadcast("msg", entry)
@@ -1261,10 +1264,16 @@ class Hub:
         while True:
             time.sleep(0.5)
             with self.lock:
-                for path, mid in list(self.waiting.items()):
+                for path, (mid, _) in list(self.waiting.items()):
                     if not os.path.exists(path):
                         del self.waiting[path]
-                        self._broadcast("status", {"id": mid, "state": "ricevuto"})
+                        if mid:
+                            self._broadcast("status", {"id": mid, "state": "ricevuto"})
+
+    def full(self, name):
+        """As many messages of `name`'s as the inbox may hold are there: nobody takes them, or not as fast as they come."""
+        with self.lock:
+            return sum(who == name for _, who in self.waiting.values()) >= MAX_WAITING
 
 
 class Agents:
@@ -1649,6 +1658,8 @@ class Handler(BaseHTTPRequestHandler):
         n = self.length(ok, cap)
         if n is None:
             return None
+        if shutil.disk_usage(folder).free - n < KEEP_FREE:
+            return self.fail(507, "disk almost full")
         tmp = os.path.join(folder, f".tmp-{secrets.token_hex(8)}")
         head, left = b"", n
         try:
@@ -1833,9 +1844,12 @@ class Handler(BaseHTTPRequestHandler):
         agent, hub, path = r
         if path in ("", "index.html"):
             return self.page(agent, hub, path)
-        if path == "api/say":
+        if path in ("api/say", "api/audio", "api/image", "api/file"):
             if not self.cookie_ok(agent):
                 return self.fail(401, "token")
+            if hub.full(self.sender(agent)["from"]):
+                return self.fail(429, "too many messages waiting")
+        if path == "api/say":
             obj, err = self.body()
             text = obj.get("text") if obj else None
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_SAY:
@@ -1843,8 +1857,6 @@ class Handler(BaseHTTPRequestHandler):
             entry = hub.say(self.sender(agent), tidy(text), reply=hub.quote(obj.get("re")))
             return self.send(202, {"id": entry["id"], "entry": entry})
         if path == "api/audio":
-            if not self.cookie_ok(agent):
-                return self.fail(401, "token")
             wav = self.wav(MAX_AUDIO)
             if wav is None:
                 return
@@ -1867,8 +1879,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(409, "no event stream of this page")
             return self.send(200, {"on": on})
         if path in ("api/image", "api/file"):
-            if not self.cookie_ok(agent):
-                return self.fail(401, "token")
             q = parse_qs(urlsplit(self.path).query)
             text = tidy(q.get("text", [""])[0])
             if len(text) > MAX_SAY:
