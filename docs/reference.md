@@ -310,7 +310,8 @@ read.json          {name: {agent: time}}: the newest reply of each agent each pe
   voice/           each reply's MP3, spoken live or made for «ascolta», removed when the reply leaves the history
   images/ files/   everything sent either way, kept
   push.json        push subscriptions, one per device, each with its owner (the person whose link posted it) and `link`
-                   (the hash of that link's token): dropped when the link no longer opens the agent
+                   (the hash of that link's token): dropped when the link no longer opens the agent. Only addresses of
+                   the browsers' push services are taken (PUSH_HOSTS in server.py), and none is followed elsewhere
   speak.json       each person's choice: this agent's replies spoken or not
   notify.json      each person's choice: this agent's replies as notifications or not (the bell)
   stt.log          voce-watch's log

@@ -343,6 +343,9 @@ MAX_REPLY = 50000
 MAX_PAGES = 16  # open event streams per agent and person, each a thread: the oldest ends
 MAX_SUBS = 8    # push subscriptions per agent and person: one per device, the oldest goes
 PUSH_TEXT = 500  # a reply's characters in its notification
+# The browsers' push services, these hosts and those under them: Safari's, Chrome's (and Android's), Firefox's, Edge's. The
+# page says where to post a notification, and this server can reach what the page's person cannot
+PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "jmt17.google.com", "push.services.mozilla.com", "notify.windows.com")
 # a person's choices, per agent, each kept in <agent>/<choice>.json {name: bool}, on by default: the replies spoken (the
 # speaker), the replies pushed (the bell)
 CHOICES = ("speak", "notify")
@@ -429,11 +432,27 @@ def b64url(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def push_service(endpoint):
+    """Whether this address is one of a browser's push service; the log says which one is not."""
+    url = urlsplit(endpoint)
+    ok = url.scheme == "https" and any(f".{url.hostname}".endswith(f".{h}") for h in PUSH_HOSTS)
+    if not ok:
+        log(f"push: no service known here: {url.scheme} {url.hostname!r}")
+    return ok
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A push service answers where it was asked: its redirect is an answer as any other (HTTPError)."""
+
+    def redirect_request(self, *args):
+        return None
+
+
 def subscription(obj):
     """A PushSubscription's toJSON(), {endpoint, keys: {p256dh, auth}}, checked; None if it is not one."""
     try:
         sub = {"endpoint": obj["endpoint"], "keys": {k: obj["keys"][k] for k in ("p256dh", "auth")}}
-        ok = (sub["endpoint"].startswith("https://") and len(sub["endpoint"]) <= 1024
+        ok = (len(sub["endpoint"]) <= 1024 and push_service(sub["endpoint"])
               and len(b64url(sub["keys"]["p256dh"])) == 65 and len(b64url(sub["keys"]["auth"])) == 16)
     except (KeyError, TypeError, AttributeError, ValueError):
         return None
@@ -737,7 +756,7 @@ class Hub:
         self.requests = {}  # the requests for claude-watchdog asked from a page, req → {kind, id?}, until their outcome
         self.stop_pushed = False  # the stop's notification went out: the state without it replaces it
         self.push_file = os.path.join(data, "push.json")
-        self.subs = json.loads(read_file(self.push_file) or b"[]")
+        self.subs = [s for s in json.loads(read_file(self.push_file) or b"[]") if push_service(s["endpoint"])]
         try:
             with open(self.history_file, encoding="utf-8") as f:
                 self.history = json.load(f)
@@ -1395,6 +1414,8 @@ class Push:
     http_ece), the push service told who sends it (VAPID, RFC 8292, py_vapid). It goes in a thread of its
     own: the reply is out already, and a push service can be slow."""
 
+    opener = urllib.request.build_opener(NoRedirect)
+
     def __init__(self, data, sub):
         path = os.path.join(data, "vapid.pem")
         if not os.path.exists(path):
@@ -1436,7 +1457,7 @@ class Push:
                 req = urllib.request.Request(s["endpoint"], data, {
                     **auth, "TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm",
                     "Content-Type": "application/octet-stream"})
-                with urllib.request.urlopen(req, timeout=15) as r:
+                with self.opener.open(req, timeout=15) as r:
                     code = r.status
             except urllib.error.HTTPError as e:
                 code = e.code

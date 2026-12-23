@@ -3,7 +3,7 @@
 # web/server.py in this process (plain HTTP on localhost) with a push that only writes down whom it would go to, and
 # bin/voce-agent on its data: throwaway, with fake people (alice and dave admins, bob publisher, carol viewer).
 # usage: python3 test-people.py <pavarotti dir>
-import base64, hashlib, http.client, importlib.util, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import base64, hashlib, http.client, http.server, importlib.util, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
 PAV = os.path.abspath(sys.argv[1])
@@ -275,6 +275,43 @@ check("the same name with another role: asked", asks(visit("GET", f"/a/notes/?t=
 check("the button: carol's cookies, and back to the link", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": here, **form})[:2]
       == (303, [f"voce={C}", f"voce_notes={C}"]) and opens(visit("GET", f"/a/notes/?t={C}", {"voce": C, "voce_notes": C}), C))
 check("the button on another site's page: refused", visit("POST", f"/a/notes/?t={C}", hers, {"Origin": "http://other.localhost", **form})[:2] == (403, []))
+
+# ---- a device's push address: a push service's, and no other
+check("the browsers' push services are taken", [subscribe(A, "x", h) for h in ("web.push.apple.com", "fcm.googleapis.com", "jmt17.google.com",
+      "updates.push.services.mozilla.com", "wns2-par02p.notify.windows.com")] == [200] * 5)
+check("an address of anybody else's is not", [subscribe(C, "x", h) for h in ("192.168.1.1", "localhost", "push.apple.com.example.org", "notpush.apple.com.",
+      "evilfcm.googleapis.com", "fcm.googleapis.com@192.168.1.1")] == [400] * 6)
+check("… nor over plain HTTP", req("POST", "api/push", {"endpoint": "http://web.push.apple.com/x", "keys": {"p256dh": b64(b"\4" * 65), "auth": b64(b"\1" * 16)}}, cookie=C)[0] == 400)
+json.dump([{"endpoint": f"https://{h}/x", "keys": {}, "owner": "alice"} for h in ("192.168.1.1", "web.push.apple.com")], open(os.path.join(tmp, "push.json"), "w"))
+check("one kept from before is dropped at the start", [s["endpoint"] for s in srvmod.Hub(tmp, 100).subs] == ["https://web.push.apple.com/x"])
+seen = []
+
+
+class Service(http.server.BaseHTTPRequestHandler):  # a push service that sends its caller elsewhere
+    def do_POST(self):
+        seen.append(("POST", self.path))
+        self.send_response(302)
+        self.send_header("Location", "/inner")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        seen.append(("GET", self.path))
+        self.send_response(200)
+        self.end_headers()
+
+    log_message = lambda self, *a: None
+
+
+svc = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
+threading.Thread(target=svc.serve_forever, daemon=True).start()
+srvmod.http_ece = type("E", (), {"encrypt": staticmethod(lambda *a, **k: b"x")})
+srvmod.ec = type("K", (), {"generate_private_key": staticmethod(lambda c: None), "SECP256R1": staticmethod(lambda: None)})
+real = srvmod.Push.__new__(srvmod.Push)
+real.vapid, real.sub = type("V", (), {"sign": lambda self, claims: {}})(), "x"
+real._send(hub, [{"endpoint": f"http://127.0.0.1:{svc.server_address[1]}/push", "keys": {"p256dh": "", "auth": ""}}], b"x")
+check("where a push service answers «elsewhere», nobody goes", seen == [("POST", "/push")] and srvlog[-1].endswith("302"), (seen, srvlog[-1:]))
+svc.shutdown()
 
 # ---- a role that is none
 write_users([{**u, "role": "Viewer"} if u["id"] == "carol" else {k: v for k, v in u.items() if k != "role"} if u["id"] == "bob" else u for u in PEOPLE])
