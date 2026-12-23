@@ -77,12 +77,33 @@ check "the session: its last call a past one, with when it was made; waiting on 
   '.tool == "Read" and .tat == 1767261603 and .run == null and .busy == false and .bg == 2 and .waits == ["Build the image", "log-sweep"]'
 check "the session and a subagent: the same fields of what they do" \
   "([.tool, .tat, .run, .bg, .waits] | map(type)) == ($(sub "waiting, its last call a message to main") | [.tool, .tat, .run, .bg, .waits] | map(type))"
-if python3 -I -B -c 'import importlib.util, json, sys
+server_takes() {  # <name>: web/server.py takes the state posted, every key of it
+  if python3 -I -B -c 'import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("server", sys.argv[1]); m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 st = json.load(open(sys.argv[2]))
 sys.exit(0 if m.state_ok({k: st[k] for k in m.STATE_KEYS if k in st}) and set(st) <= set(m.STATE_KEYS) else 1)' \
-    "$HERE/../web/server.py" "$T/state.json"; then pass=$((pass + 1)); echo "ok   the server takes it whole: every key kept, checked"
-else fail=$((fail + 1)); echo "FAIL the server takes it whole: every key kept, checked"; fi
+    "$HERE/../web/server.py" "$T/state.json"; then pass=$((pass + 1)); echo "ok   $1"
+  else fail=$((fail + 1)); echo "FAIL $1"; fi
+}
+server_takes "the server takes it whole: every key kept, checked"
+check "there is room for all: none cut" 'has("cut") | not'
+
+# more subagents than the server takes in one state: 60 at work with the longest words, 30 waiting on a command
+was=$(jq -c '[(.subs | map(select(.wait | not)) | length), (.subs | map(select(.wait)) | length), (.done | length)]' "$T/state.json")
+subs="$T/project/s1/subagents"
+for ((i = 0; i < 90; i++)); do
+  id=$(printf 'agent-b%015d' "$i") from=$((i < 60 ? 2 : 3))
+  jq -c --arg d "$(printf '%03d %s' "$i" "$(printf 'è%.0s' {1..110})")" '.description = $d' "$subs/agent-a000000000000000$from.meta.json" > "$subs/$id.meta.json"
+  cp "$subs/agent-a000000000000000$from.jsonl" "$subs/.$id" && mv "$subs/.$id" "$subs/$id.jsonl"
+done
+all() { jq -e --argjson was "$was" '([(.subs | map(select(.wait | not)) | length), (.subs | map(select(.wait)) | length), (.done | length)] as $s
+  | [$s[0] + (.cut.subs // 0), $s[1] + (.cut.wait // 0), $s[2] + (.cut.done // 0)]) == [$was[0] + 60, $was[1] + 30, $was[2]]' "$T/state.json" >/dev/null; }
+for ((i = 0; i < 600; i++)); do all && break; sleep 0.1; done
+check "many more subagents than fit: a part of them, and each of the others counted" \
+  '(.subs | length) >= 20 and .cut.subs > 0 and .cut.wait > 0'
+if all; then pass=$((pass + 1)); echo "ok   … at work, waiting and finished: the right numbers"
+else fail=$((fail + 1)); echo "FAIL … at work, waiting and finished: the right numbers"; jq -c '[$was, (.subs | length), (.done | length), .cut]' --arg was "$was" "$T/state.json"; fi
+server_takes "… and the server takes that too"
 echo "$pass passed, $fail failed"
 (( fail == 0 ))

@@ -96,8 +96,8 @@
 #   oldest three; `wait` on a subagent that is not working (its turn ended: waiting, or idle without any);
 # - from its tmux pane (claude running in $WATCHD_DIR), as claude-tgbot's /status reads it: busy, which wins
 #   over the transcript's, since when and the spinner's text (work);
-# - its subagents, a workflow's agents too, with their workflow (sub_entry and flow_entry below), and the models it
-#   may be switched to;
+# - its subagents, a workflow's agents too, with their workflow (sub_entry and flow_entry below), as many as the server
+#   takes, the rest counted (FIT below), and the models it may be switched to;
 # - its watches and scheduled tasks (watchd_state below), from claude-watchd's state file, when it runs this as a watch;
 # - stopped {held, since, ids} while claude-watchd's prompts are refused because the session was stopped with Esc (its state
 #   file's problems.submit starts with STOPPED below, stop_state): the lines it holds, by watch (its `held`); since when
@@ -287,6 +287,15 @@ activity() {
 # characters each: inside the server's MAX_STATE with the rest).
 ACT='def act: {tool} + (if .tat then {tat} else {} end) + (if .run then {run: true} else {} end)
   + (if (.bg | length) > 0 then {bg: (.bg | length), waits: .bg[:3]} else {} end);'
+# The state as the server takes it (its MAX_STATE, 16384 bytes, 80 of them for the lists and the counts themselves): of the
+# subagents, then of the finished ones, the first that have room; `cut` counts the others: at work, waiting, finished.
+FIT='def room($n): reduce .[] as $x ({n: $n, in: []}; ($x | tojson | utf8bytelength + 1) as $b
+    | if .full or $b > .n then .full = true else .n -= $b | .in += [$x] end);
+  def fit: (.subs // []) as $s | (.done // []) as $d | (del(.subs, .done) | tojson | utf8bytelength + 80) as $rest
+    | ($s | room(16384 - $rest)) as $subs | ($d | room($subs.n)) as $done | $s[($subs.in | length):] as $out
+    | .subs = $subs.in | .done = $done.in
+    | if $subs.full or $done.full then .cut = {subs: ($out | map(select(.wait | not)) | length),
+        wait: ($out | map(select(.wait)) | length), done: (($d | length) - ($done.in | length))} else . end;'
 
 # ` FROM=<name> ROLE=<role>` of a message, for its line: only a name with no space, quote or = and a known role
 WHO='def who: if (.from | type) == "string" and (.from | test("^[^\\s\"=]{1,32}$")) and ((.role | type) == "string")
@@ -675,7 +684,7 @@ state_loop() {
     # posted when it changes, `short` of it: the context by thousands of tokens; since when it works and when
     # a subagent last wrote change on their own, so the latter counts by 15 s
     { read -r full; read -r short; } < <(jq -cn --arg st "$st" --arg sa "$sa" --arg ps "$ps" --arg bu "$bu" --arg wd "$wd" --arg ac "$ac" --arg so "$so" \
-        --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" "$ACT"'
+        --arg ag "$(cat "$AGENTS" 2>/dev/null)" --arg a "$AGENT" --argjson now "$EPOCHSECONDS" "$ACT$FIT"'
       ($ps | fromjson? // null) as $p
       | ($st | fromjson) + ($ac | fromjson? // null | if . then act + {busy} else {} end) + ($sa | fromjson? // {})
       + (if $p then {busy: $p.busy, work: (if $p.busy then {since: ($now - ($p.took // 0)), what: ($p.what // "")}
@@ -685,7 +694,7 @@ state_loop() {
       + ($bu | fromjson? // null | if . then {budget: .} else {} end)
       + ($wd | fromjson? // null | if . then {watchd: .} else {} end)
       + ($so | fromjson? // null | if . then {stopped: .} else {} end)
-      | ., (del(.work.since) | .used = (.used / 1000 | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
+      | fit | ., (del(.work.since) | .used = (.used / 1000 | floor) | .subs |= (. // [] | map(.last |= (. / 15 | floor)))
            | tojson)' 2>/dev/null)
     if [[ -n $full && $short != "$posted" ]]; then
       if "${SAY[@]}" --state <<<"$full" >/dev/null 2>&1; then posted=$short; at=$EPOCHSECONDS; else seen=""; fi

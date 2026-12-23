@@ -77,6 +77,13 @@ const BASE = { used: 1000, window: 200000, model: "claude-opus-5-5" };
         flow && flow.subs.length === 2 && /find:nginx/.test(flow.subs[0]) && /fable · Find · da 10m/.test(flow.subs[0]) && /find:mail/.test(flow.subs[1]), JSON.stringify(flow));
   check("workflow: none of its agents among the plain subagents", plain && plain.head === "subagenti: 1 al lavoro" && plain.subs.length === 1, JSON.stringify(plain));
   check("workflow: its agents count in the header's glyphs", /2/.test($("busy").textContent), $("busy").textContent);
+
+  // more subagents than the watcher had room for: counted in the header with the others, and named as so many more
+  P.es.emit("agent", { ...BASE, busy: true, subs: [SUBS[1]], cut: { subs: 40, wait: 3, done: 1 } });
+  await sleep(1100);
+  check("subagents left out: how many more, by what they do", [...pop.querySelectorAll(":scope > p")].some((p) => p.textContent
+    === "altri subagenti: 40 al lavoro, 3 in attesa, 1 finito"), pop.textContent);
+  check("… and in the header's glyphs", /41/.test($("busy").textContent) && /3/.test($("busy").textContent), $("busy").textContent);
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

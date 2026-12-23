@@ -1692,8 +1692,9 @@ function glyphs(el, g) {
   return el;
 }
 // a state's counts: subagents that work, and that wait (their turn ended) on background work
-const counts = (s) => ({ busy: Boolean(s.busy), bg: s.bg || 0, subs: (s.subs || []).filter((a) => !a.wait).length,
-                         wait: (s.subs || []).filter((a) => a.wait && a.bg).length });
+// (cut: the ones the watcher had no room for in the state)
+const counts = (s) => ({ busy: Boolean(s.busy), bg: s.bg || 0, subs: (s.subs || []).filter((a) => !a.wait).length + (s.cut ? s.cut.subs : 0),
+                         wait: (s.subs || []).filter((a) => a.wait && a.bg).length + (s.cut ? s.cut.wait : 0) });
 
 // "1m" from an epoch in seconds: the host's clock, the phone's, both kept by NTP
 // "13:20", the phone's own time, from an epoch in seconds
@@ -1781,6 +1782,11 @@ function sessionLines(s) {
   for (const f of s.flows || []) {
     const of = (l) => l.filter((a) => a.flow === f.id);
     if (of(subs).length || of(done).length) out.push(subsBlock(`workflow ${f.name}`, of(subs), of(done), f.ended));
+  }
+  if (s.cut) {
+    const { subs: n, wait, done: ended } = s.cut;
+    out.push(para(`altri subagenti: ${[n && `${n} al lavoro`, wait && `${wait} in attesa`, ended && `${ended} ${ended === 1 ? "finito" : "finiti"}`]
+      .filter(Boolean).join(", ")}`, true));
   }
   if (s.budget) out.push(budgetBlock(s.budget));
   return out;

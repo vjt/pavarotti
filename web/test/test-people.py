@@ -337,6 +337,12 @@ check("… the same on opening, and in the history", until(lambda: again.got("ag
       and req("GET", "api/history", cookie=C)[1]["state"] == least, again.ev)
 check("the history has it whole for a publisher and for the session's side", req("GET", "api/history", cookie=B)[1]["state"] == state
       and req("GET", "api/history", token=R)[1]["state"] == state)
+other = Page(A, "other")
+subs = [{"desc": "x", "model": "opus", "start": 1, "tool": "Bash", "last": 2}]
+check("more subagents than the state had room for: counted in what another agent's page gets", req("POST", "api/state", {**state, "subs": subs,
+      "cut": {"subs": 40, "wait": 3, "done": 1}}, token=R)[0] == 200 and until(lambda: any(p["id"] == "notes" and (p["subs"], p["wait"]) == (41, 3) for p in other.got("peer"))), other.ev)
+check("… three numbers, or not a state", req("POST", "api/state", {**state, "cut": {"subs": "40"}}, token=R)[0] == 400)
+other.close()
 check("not stopped, no word of it", req("POST", "api/state", {**state, "stopped": None}, token=R)[0] == 200
       and until(lambda: carol.got("agent")[-1] == {k: least[k] for k in ("used", "window", "model", "busy")}), carol.got("agent"))
 for p in (bob, carol, dave, again):

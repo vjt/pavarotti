@@ -81,12 +81,13 @@ Under /a/<id>/:
                                  those its user opens, this one included (the page's switcher; notify: this person's
                                  choice, api/notify; read: api/read), and `me` {name, role, speak}
     POST api/state  {used, window, model, busy, work?, tool?, tat?, run?, bg?, waits?, subs?, done?, flows?, models?,
-                     budget?, watchd?, stopped?}   reply side:
+                     budget?, watchd?, stopped?, cut?}   reply side:
                                  the session's context fill, model, whether it is working (and since when, at
                                  what), what it does (activity_ok: its last tool call, the background work it
                                  waits on), its running subagents (each with its own, and wait) and just
                                  finished ones, a workflow's agents too (flow, phase; flows
-                                 [{id, name, ended}]: the runs), the models it may be
+                                 [{id, name, ended}]: the runs; cut {subs, wait, done}: how
+                                 many more there was no room for), the models it may be
                                  switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
                                  its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
                                  the pages (event `agent`, and on connect). stopped {held, since, ids}: the session was
@@ -331,7 +332,7 @@ MODEL_RESULTS = ("done", "sent", "busy", "no_agent", "no_box", "typing", "failed
 ROLES = ("admin", "publisher", "viewer")
 USER_NAME = re.compile(r"[\w.-]{1,32}")
 STATE_KEYS = ("used", "window", "model", "busy", "work", "tool", "tat", "run", "bg", "waits", "subs", "done", "flows",
-              "models", "budget", "watchd", "stopped")
+              "models", "budget", "watchd", "stopped", "cut")
 VIEWER_KEYS = ("used", "window", "model", "busy")  # what a viewer's page gets of it, and the stop
 # Bytes of the state, compact UTF-8 JSON (wire): the watchd part has its own half, so a long schedule can never
 # push out the rest. The watcher leaves out the tasks that come last until it fits (`more` counts them).
@@ -660,6 +661,9 @@ def state_ok(st):
                      and (st["budget"].get("chart") is None or chart_ok(st["budget"]["chart"])))
                 and (st.get("watchd") is None or watchd_ok(st["watchd"]))
                 and (st.get("stopped") is None or stopped_ok(st["stopped"]))
+                # the subagents there was no room for: how many at work, waiting, finished
+                and (st.get("cut") is None or set(st["cut"]) == {"subs", "wait", "done"}
+                     and all(type(n) is int and n >= 0 for n in st["cut"].values()))
                 and wire(st) <= MAX_STATE)
     except (KeyError, TypeError, AttributeError):
         return False
@@ -919,9 +923,10 @@ class Hub:
         how many of its subagents work and how many wait on theirs, the time of its newest reply, whether it was stopped
         with Esc."""
         st = self.state or {}
-        subs = [s for s in st.get("subs") or [] if isinstance(s, dict)]
+        subs, cut = [s for s in st.get("subs") or [] if isinstance(s, dict)], st.get("cut") or {"subs": 0, "wait": 0}
         return {"id": self.id, "busy": bool(st.get("busy")), "bg": st.get("bg") or 0,
-                "subs": sum(not s.get("wait") for s in subs), "wait": sum(bool(s.get("wait") and s.get("bg")) for s in subs),
+                "subs": sum(not s.get("wait") for s in subs) + cut["subs"],
+                "wait": sum(bool(s.get("wait") and s.get("bg")) for s in subs) + cut["wait"],
                 "last": self.last, "stopped": bool(st.get("stopped"))}
 
     def _peer_for(self, q, p):

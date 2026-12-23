@@ -142,7 +142,8 @@ The session's state is collected from these places:
   which wins over the transcript's, plus since when and the spinner's text.
 - **The subagents**: Claude Code's `subagents/agent-*.jsonl` of the last 4 hours with their `.meta.json`: shown while
   written in the last 15 minutes, or while they wait on background work; finished ones for 10 minutes; each with
-  its activity (its turn ended: `wait`; its hand-back: finished).
+  its activity (its turn ended: `wait`; its hand-back: finished). The state has as many as fit in the 16 KB that the
+  server takes, the finished ones after the others, and counts the rest (`cut`: at work, waiting, finished).
 - **A workflow's agents** (the Workflow tool): `subagents/workflows/<run id>/agent-*.jsonl`, read the same way, each with
   the run it belongs to (`flow`) and its `phase`; `flows` gives each run's name (its script's file name) and how many of
   its agents ended, from the run's `journal.jsonl`: their meta never says so. One cut off with its run is not shown.

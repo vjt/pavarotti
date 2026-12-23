@@ -223,7 +223,8 @@ user only.
   since when) or idle (💤); the context in tokens behind a dot of the bar's colour, and the model; the subagents, one block each
   (description, then model, start, last tool and when), the running ones and those finished in the last 10
   minutes; each workflow in a block of its own under its name, with how many of its agents work and how many have
-  finished in all, its agents drawn as the subagents, with their phase; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
+  finished in all, its agents drawn as the subagents, with their phase; how many more there are when the watcher could
+  not name them all; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
   hour, against the budget line), the reset under it, then the rest of claude-tgbot's `/bolletta` lines
   (today's share, when the tokens run out at this pace if they do before the reset, Anthropic's status), with
   the age of its sample.
