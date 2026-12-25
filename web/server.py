@@ -88,7 +88,8 @@ Under /a/<id>/:
                                  finished ones, a workflow's agents too (flow, phase; flows
                                  [{id, name, ended}]: the runs; cut {subs, wait, done}: how
                                  many more there was no room for), the models it may be
-                                 switched to, the subscription's budget {at, level, lines, week?, today?, chart?},
+                                 switched to, the subscription's budget {at, level, lines, week?, today?,
+                                 session?, chart?},
                                  its watches and scheduled tasks (watchd {watches, tasks, more}, see watchd_ok) →
                                  the pages (event `agent`, and on connect). stopped {held, since, ids}: the session was
                                  stopped with Esc and claude-watchd holds its lines (stopped_ok): the page's banner, and
@@ -461,6 +462,13 @@ def subscription(obj):
     return sub if ok else None
 
 
+def session_ok(s):
+    """The budget's 5-hour window: its percent, its reset an epoch (null with no window open), its own level."""
+    return (type(s["pct"]) in (int, float) and abs(s["pct"]) <= 1000
+            and (s["reset"] is None or type(s["reset"]) is int and s["reset"] > 0)
+            and type(s["level"]) is int and 0 <= s["level"] <= 3)
+
+
 def chart_ok(c):
     """The budget's week drawn: reset an epoch, hourly the percents of the week's hours so far (null for an hour
     without a sample), line the budget line at the week's start and at the reset."""
@@ -655,9 +663,10 @@ def state_ok(st):
                      and type(st["budget"]["level"]) is int and 0 <= st["budget"]["level"] <= 3
                      and isinstance(st["budget"]["lines"], list)
                      and len(st["budget"]["lines"]) <= 6 and all(isinstance(x, str) for x in st["budget"]["lines"])
-                     # week {pct, line}, today {spent, budget}: numbers, percents of the week (NaN fails the bound)
+                     # week {pct, line, level?}, today {spent, budget}: numbers, percents of the week (NaN fails the bound)
                      and all(type(x) in (int, float) and abs(x) <= 1000
                              for k in ("week", "today") for x in (st["budget"].get(k) or {}).values())
+                     and (st["budget"].get("session") is None or session_ok(st["budget"]["session"]))
                      and (st["budget"].get("chart") is None or chart_ok(st["budget"]["chart"])))
                 and (st.get("watchd") is None or watchd_ok(st["watchd"]))
                 and (st.get("stopped") is None or stopped_ok(st["stopped"]))

@@ -175,10 +175,13 @@
   .meter { display: flex; align-items: center; gap: .25rem; }
   /* what each bar measures, at a glance: 🧠 the context, 🧾 the bill (as Telegram's /bolletta) */
   header i.ico { font-style: normal; font-size: .75rem; line-height: 1; }
-  #day > span { display: block; width: 2.6rem; flex: none; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
-  #daybar { display: block; height: 100%; width: 0; background: var(--on); }
-  #daybar.risk { background: #d9a400; }
-  #daybar.over { background: var(--bad); }
+  #day > span > span { display: block; width: 2.6rem; height: .45rem; border-radius: .25rem; background: var(--line); overflow: hidden; }
+  /* under today's bar, on its line, a thinner one: the 5-hour session, on a plan that has it */
+  #day > span > #ses { height: .25rem; margin-top: .12rem; }
+  #day > span > #ses[hidden] { display: none; }
+  #daybar, #sesbar { display: block; height: 100%; width: 0; background: var(--on); }
+  #daybar.risk, #sesbar.risk { background: #d9a400; }
+  #daybar.over, #sesbar.over { background: var(--bad); }
   #warn.old, #day.old { opacity: .4; }
   header button { font: inherit; font-size: .8rem; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .5rem;
                   background: var(--it); color: var(--fg); touch-action: manipulation; }
@@ -519,8 +522,8 @@
   <button id="notify" type="button" hidden>notifiche</button><button id="session" class="bare" type="button" hidden
     aria-label="stato"><span id="warn"
     hidden>⚠&#xFE0E;</span><span id="meters"><span class="meter"><i class="ico" aria-hidden="true">🧠</i><span id="ctx"><span id="ctxbar"></span></span><span
-    id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span
-    id="daybar"></span></span><small id="daypct"></small></span></span></button><button id="wd" class="bare" type="button" hidden></button>
+    id="pct"></span></span><span class="meter" id="day" hidden><i class="ico" aria-hidden="true">🧾</i><span><span><span
+    id="daybar"></span></span><span id="ses" hidden><span id="sesbar"></span></span></span><small id="daypct"></small></span></span></button><button id="wd" class="bare" type="button" hidden></button>
   <div id="pop" hidden></div></header>
 <!-- the messages, then the bar: the log's last part, carried by its scroll (app.js, room); not read out as they are -->
 <main id="log" aria-live="polite"><footer aria-live="off">

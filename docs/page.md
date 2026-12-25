@@ -226,12 +226,12 @@ user only.
   finished in all, its agents drawn as the subagents, with their phase; how many more there are when the watcher could
   not name them all; and, with `voce-agent budget <id> on`, the subscription's budget: the week drawn (spent, a point an
   hour, against the budget line), the reset under it, then the rest of claude-tgbot's `/bolletta` lines
-  (today's share, when the tokens run out at this pace if they do before the reset, Anthropic's status), with
-  the age of its sample.
+  (today's share, the 5-hour session on a plan that has it, when the tokens run out at this pace if they do before
+  the reset, Anthropic's status), with the age of its sample.
 - **The budget, drawn** (same agents): ⚠ left of the bar when the verdict is at risk (yellow), over or the
   tokens gone (red); under the context bar, 🧾 today's spend against today's budget (the week against
-  its line when there is no sample near midnight), in the verdict's colour; both dim when the sample is over
-  30 minutes old. A tap on it opens the panel too.
+  its line when there is no sample near midnight), and under it a thinner bar, the 5-hour session, on a plan that has
+  one; each in its own verdict's colour, all dim when the sample is over 30 minutes old. A tap on it opens the panel too.
 - **A tap on the model** in the agents list (dotted underline when the agent has a list, and not for a viewer) lists
   the models from `voce-agent models`. `voce-watch` types `/model <name>` into the session's pane only when the
   session is idle and its input box is on screen and empty. The page then says Claude Code's answer, or why nothing

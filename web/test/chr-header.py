@@ -52,7 +52,8 @@ now = int(time.time())
 WATCHD = {"watches": [{"name": f"w{i}", "state": "restarting" if i == 0 else "up", "since": now - 3600, "lines": 3, "restarts": 0}
                       for i in range(6)],
           "tasks": [{"id": f"0000000{i}", "kind": "at", "tz": "UTC", "next": now + 3600, "prompt": "p"} for i in range(3)], "more": 0}
-BUDGET = {"at": now, "level": 1, "lines": ["settimana 41% (linea 38%)"], "today": {"spent": 12, "budget": 20}}
+BUDGET = {"at": now, "level": 1, "lines": ["settimana 41% (linea 38%)"], "today": {"spent": 12, "budget": 20},
+          "session": {"pct": 45, "reset": now + 7200, "level": 0}}
 SUB = lambda i, **o: {"desc": f"s{i}", "model": "claude-opus-5-5", "start": now - 60, "tool": "Bash", "last": now - 5, **o}
 MODELS = ["opus", "sonnet", "haiku"]
 STATES = {

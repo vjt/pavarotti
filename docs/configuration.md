@@ -61,7 +61,7 @@ inside the container). `docker-compose.yml` passes only the variables in the tab
 | `WATCHD_STATE` | `voce-watch` | claude-watchd's state file of the session (claude-watchd 0.6 sets it): its watches and scheduled tasks for the page |
 | `VOCE_CONTEXT_WINDOW` | `voce-watch` | the context window posted with the state, `1000000` (the page shows tokens) |
 | `VOCE_TGBOT` | `voce-settings`, `voce-perm` | the claude-tgbot checkout, whose `ccrules.py` checks the rules before a settings file or an «always» rule is written; from the environment, else a `VOCE_TGBOT=` line in `~/.config/voce/env` (or `VOCE_ENV`'s file). Without it nothing is written, and the page is told why |
-| `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?, chart?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
+| `VOCE_BUDGET` | `voce-watch` | a command printing the subscription's budget as `{at, level, lines, week?, today?, session?, chart?}`, for the agents with `voce-agent budget <id> on`; from the environment, else a `VOCE_BUDGET=` line in the `--env` file. With claude-tgbot's usage report on: `python3 <claude-tgbot>/usage.py <its consumer dir>` |
 
 ## Agents: `bin/voce-agent`
 

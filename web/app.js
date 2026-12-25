@@ -1646,10 +1646,12 @@ function showState(s) {
 // The subscription's budget, for an agent that has it (claude-tgbot's usage.py, through the watcher): ⚠ left of the
 // context bar when the verdict is at risk (yellow), over or the tokens gone (red); under the context bar, a
 // bar of today's spend against today's budget, or of the week's percent against its line when today is not known
-// (an older watcher sends neither). Both dim when the newest sample is older than BUDGET_OLD s.
+// (an older watcher sends neither), and under it, thinner, the 5-hour session's, on a plan that has one and until its
+// reset. Each bar in its own level's colour. All dim when the newest sample is older than BUDGET_OLD s.
 const BUDGET_OLD = 1800;
+const budgetTone = (level) => (!level ? "" : level === 1 ? "risk" : "over");
 function showBudget(b) {
-  const tone = !b || !b.level ? "" : b.level === 1 ? "risk" : "over";
+  const tone = budgetTone(b && b.level);
   const old = Boolean(b) && Date.now() / 1000 - b.at > BUDGET_OLD;
   const [part, n, of] = b && b.today ? ["oggi", b.today.spent, b.today.budget]
     : b && b.week ? ["settimana", b.week.pct, b.week.line] : [];
@@ -1659,9 +1661,13 @@ function showBudget(b) {
   $("day").classList.toggle("old", old);
   if (!part) return;
   $("daybar").style.width = `${of > 0 ? Math.min(100, Math.max(0, (100 * n) / of)) : 100}%`;
-  $("daybar").className = tone;
+  $("daybar").className = b.week && b.week.level !== undefined ? budgetTone(b.week.level) : tone;  // an older usage.py: the verdict's
+  const s = b.session && (b.session.reset === null || b.session.reset > Date.now() / 1000) ? b.session : null;
+  $("ses").hidden = !s;
+  $("sesbar").style.width = `${s ? Math.min(100, Math.max(0, s.pct)) : 0}%`;
+  $("sesbar").className = budgetTone(s && s.level);
   $("daypct").textContent = `${Math.round(n)}/${Math.round(of)}%`;
-  $("day").title = `${part} ${Math.round(n)}% su ${Math.round(of)}%`;
+  $("day").title = `${part} ${Math.round(n)}% su ${Math.round(of)}%${s ? `, sessione 5h ${Math.round(s.pct)}%` : ""}`;
   $("day").setAttribute("aria-label", $("day").title);
 }
 

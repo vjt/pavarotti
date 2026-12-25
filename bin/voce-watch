@@ -607,8 +607,10 @@ budget() {
   [[ -n $BUDGET ]] && jq -e --arg a "$AGENT" 'any(.agents[]?; .id == $a and .budget == true)' "$AGENTS" >/dev/null 2>&1 || return
   timeout 20 bash -c "$BUDGET" 2>/dev/null | jq -c 'select((.at | type) == "number" and (.level | IN(0, 1, 2, 3))
     and (.lines | type) == "array") | {at: (.at | floor), level, lines: [.lines[] | strings | .[:300]][:6]}
-    + ({week: (.week | objects | {pct, line} | select(all(.[]; type == "number")))} // {})
+    + ({week: (.week | objects | {pct, line} + (if .level == null then {} else {level} end) | select(all(.[]; type == "number")))} // {})
     + ({today: (.today | objects | {spent, budget} | select(all(.[]; type == "number")))} // {})
+    + ({session: (.session | objects | {pct, reset, level} | select((.pct | type) == "number" and (.level | IN(0, 1, 2, 3))
+        and (.reset | type | IN("number", "null"))) | .reset |= (if . then floor else . end))} // {})
     + ({chart: (.chart | objects | select((.reset | type) == "number" and (.hourly | type) == "array")
         | {reset: (.reset | floor), hourly: [.hourly[:170][] | numbers // null], line: [.line[:2][]? | numbers]}
         | select(.line | length == 2))} // {})' 2>/dev/null
