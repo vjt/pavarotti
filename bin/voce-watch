@@ -609,8 +609,10 @@ budget() {
     and (.lines | type) == "array") | {at: (.at | floor), level, lines: [.lines[] | strings | .[:300]][:6]}
     + ({week: (.week | objects | {pct, line} + (if .level == null then {} else {level} end) | select(all(.[]; type == "number")))} // {})
     + ({today: (.today | objects | {spent, budget} | select(all(.[]; type == "number")))} // {})
-    + ({session: (.session | objects | {pct, reset, level} | select((.pct | type) == "number" and (.level | IN(0, 1, 2, 3))
-        and (.reset | type | IN("number", "null"))) | .reset |= (if . then floor else . end))} // {})
+    + ({session: ((.session | objects | {pct, reset, level} | select((.pct | type) == "number" and (.level | IN(0, 1, 2, 3))
+        and (.reset | type | IN("number", "null"))) | .reset |= (if . then floor else . end))
+        + ({points: (.session.points | arrays | [.[] | arrays | select(length == 2 and all(.[]; type == "number"))
+             | [(.[0] | floor), .[1]]] | .[-64:])} // {}))} // {})
     + ({chart: (.chart | objects | select((.reset | type) == "number" and (.hourly | type) == "array")
         | {reset: (.reset | floor), hourly: [.hourly[:170][] | numbers // null], line: [.line[:2][]? | numbers]}
         | select(.line | length == 2))} // {})' 2>/dev/null

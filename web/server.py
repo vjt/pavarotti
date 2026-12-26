@@ -463,8 +463,13 @@ def subscription(obj):
 
 
 def session_ok(s):
-    """The budget's 5-hour window: its percent, its reset an epoch (null with no window open), its own level."""
-    return (type(s["pct"]) in (int, float) and abs(s["pct"]) <= 1000
+    """The budget's 5-hour window: its percent, its reset an epoch (null with no window open), its own level, and drawn, the
+    percent at so many seconds from its start (an older usage.py has no points)."""
+    def pct(x):
+        return type(x) in (int, float) and abs(x) <= 1000  # NaN fails the bound
+    points = s.get("points", [])
+    return (pct(s["pct"]) and isinstance(points, list) and len(points) <= 64
+            and all(isinstance(p, list) and len(p) == 2 and type(p[0]) is int and 0 <= p[0] <= 18000 and pct(p[1]) for p in points)
             and (s["reset"] is None or type(s["reset"]) is int and s["reset"] > 0)
             and type(s["level"]) is int and 0 <= s["level"] <= 3)
 

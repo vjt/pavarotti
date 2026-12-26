@@ -25,7 +25,7 @@ cp -r "$HERE/voce-watch/project" "$T/project"  # written now: voce-watch reads t
 touch "$T"/project/s1/subagents/workflows/wf_00000000-002/agent-*.jsonl
 
 echo '{"agents": [{"id": "test", "title": "Test", "budget": true}], "users": []}' > "$T/data/agents.json"
-echo '{"at":1767265000,"level":1,"lines":["settimana 28%"],"week":{"pct":28,"line":29.5,"level":0},"session":{"pct":85,"reset":1767268800,"level":1}}' > "$T/budget.json"
+echo '{"at":1767265000,"level":1,"lines":["settimana 28%"],"week":{"pct":28,"line":29.5,"level":0},"session":{"pct":85,"reset":1767268800,"level":1,"points":[[600,12],[1200,85]]}}' > "$T/budget.json"
 
 env -u WATCHD_DIR -u WATCHD_STATE VOCE_DATA_DIR="$T/data" VOCE_TRANSCRIPTS="$T/project" VOCE_ENV=/dev/null \
   VOCE_BUDGET="cat $T/budget.json" VOCE_TEST_STATE="$T/state.json" "$T/bin/voce-watch" test >"$T/stdout" 2>&1 &
@@ -92,7 +92,7 @@ sys.exit(0 if m.state_ok({k: st[k] for k in m.STATE_KEYS if k in st}) and set(st
 server_takes "the server takes it whole: every key kept, checked"
 check "the budget as VOCE_BUDGET prints it: the week's level, the 5 h session" \
   '.budget == {at: 1767265000, level: 1, lines: ["settimana 28%"], week: {pct: 28, line: 29.5, level: 0},
-               session: {pct: 85, reset: 1767268800, level: 1}}'
+               session: {pct: 85, reset: 1767268800, level: 1, points: [[600, 12], [1200, 85]]}}'
 # an older usage.py: no level in week, no session; a window not open: no reset; a session it cannot read is left out
 filter() {  # <budget JSON>: what voce-watch's budget() makes of it
   VOCE_TEST_BUDGET=$1 bash -c 'BUDGET="printf %s \"\$VOCE_TEST_BUDGET\"" AGENT=test AGENTS=$2
@@ -108,6 +108,9 @@ is "no window open: reset null" "$(filter '{"at":1,"level":0,"lines":[],"session
   '{"at":1,"level":0,"lines":[],"session":{"pct":0,"reset":null,"level":0}}'
 is "a session without its percent: left out" "$(filter '{"at":1,"level":0,"lines":[],"session":{"reset":5,"level":0}}')" \
   '{"at":1,"level":0,"lines":[]}'
+is "the session's points: only pairs of numbers, whole seconds" \
+  "$(filter '{"at":1,"level":0,"lines":[],"session":{"pct":1,"reset":5,"level":0,"points":[[60.7,1.5],["x",1],[1],3]}}')" \
+  '{"at":1,"level":0,"lines":[],"session":{"pct":1,"reset":5,"level":0,"points":[[60,1.5]]}}'
 takes() {  # <name> <yes|no> <session JSON>: whether the server takes a state with it
   if python3 -I -B -c 'import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("server", sys.argv[1]); m = importlib.util.module_from_spec(spec)
@@ -117,6 +120,9 @@ sys.exit(0 if m.state_ok(st) == (sys.argv[3] == "yes") else 1)' "$HERE/../web/se
   else fail=$((fail + 1)); echo "FAIL $1"; fi
 }
 takes "the server: a session with no reset" yes '{"pct":0,"reset":null,"level":0}'
+takes "the server: a session with its points" yes '{"pct":9,"reset":1767268800,"level":0,"points":[[0,0],[17999,9.5]]}'
+takes "the server refuses a point outside the window" no '{"pct":9,"reset":1767268800,"level":0,"points":[[18001,9]]}'
+takes "the server refuses a point that is no pair" no '{"pct":9,"reset":1767268800,"level":0,"points":[[1,2,3]]}'
 takes "the server refuses a reset that is no epoch" no '{"pct":0,"reset":"soon","level":0}'
 takes "the server refuses a level it does not know" no '{"pct":0,"reset":null,"level":9}'
 takes "the server refuses a percent that is no number" no '{"pct":"x","reset":null,"level":0}'

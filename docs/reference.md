@@ -167,7 +167,7 @@ The session's state is collected from these places:
 - **The budget**, for an agent with `voce-agent budget <id> on`: `VOCE_BUDGET`'s output, every 5 minutes.
   The subscription is the account's, the same for every agent. claude-tgbot's `usage.py <consumer dir>`
   reads that bridge's own samples: no second reader of the OAuth token, no extra call to the usage
-  endpoint. It has the week and, on a plan with one, the 5-hour session.
+  endpoint. It has the week and, on a plan with one, the 5-hour session, each with the points of its chart.
 - **The watches and the schedule**: claude-watchd's state file, `WATCHD_STATE`, read again whenever claude-watchd
   renames a new one into place. Each watch's name, state (up, restarting, dead) and since when, the lines it handed on
   and when the last came; each scheduled task, soonest first, with its id, label, at or cron, zone, next time and the

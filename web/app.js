@@ -1834,22 +1834,28 @@ function subBlock(desc, what, done, glyph) {
   return d;
 }
 
-// The subscription's budget, as claude-tgbot's /bolletta words it, from its newest sample (every 10 min). With the
-// week drawn (chart, from usage.py): its numbers over the chart, the reset under it, and the lines after the week's
-// (the first, which the chart replaces): today's, the warning, Anthropic's status.
+// The subscription's budget, as claude-tgbot's /bolletta words it, from its newest sample (every 10 min): its lines,
+// the week's first, then today's, then the 5-hour session's, the warning, Anthropic's status. The week's line and the
+// session's give way to their windows drawn (from usage.py): the numbers over the chart, the reset under it.
 function budgetBlock(b) {
-  const box = document.createElement("section");
-  let lines = b.lines;
-  if (b.chart && b.week) {
-    const key = document.createElement("p");
-    key.className = "key";
+  const box = document.createElement("section"), now = Date.now() / 1000, s = b.session, drawn = [];
+  const key = (name, pct, line) => {
+    const p = document.createElement("p");
+    p.className = "key";
     const k = (cls) => { const i = document.createElement("i"); i.className = `k ${cls}`; return i; };
-    key.append(k("spent"), `settimana ${Math.round(b.week.pct)}% · `, k("ceil"), `linea ${Math.round(b.week.line)}%`);
-    box.append(key);
-    lines = lines.slice(1);
+    p.append(k("spent"), `${name} ${Math.round(pct)}% · `, k("ceil"), `linea ${Math.round(line)}%`);
+    return p;
+  };
+  if (b.chart) {
+    drawn[0] = [b.week ? key("settimana", b.week.pct, b.week.line) : para(b.lines[0]),
+                weekChart(b.chart, b.at), para(`reset ${resetWhen(b.chart.reset)}`, true)];
   }
-  if (b.chart) box.append(weekChart(b.chart, b.at), para(`reset ${resetWhen(b.chart.reset)}`, true));
-  box.append(...lines.map((l) => para(l)), para(`bolletta di ${ago(b.at)} fa`, true));
+  if (s && s.points && s.reset > now) {
+    drawn[b.today ? 2 : 1] = [key("sessione 5h", s.pct, 100 * (1 - (s.reset - now) / SESSION)),
+                              sessionChart(s), para(`reset ${resetWhen(s.reset)}`, true)];
+  }
+  b.lines.forEach((l, i) => box.append(...(drawn[i] || [para(l)])));
+  box.append(para(`bolletta di ${ago(b.at)} fa`, true));
   return box;
 }
 
@@ -1867,65 +1873,84 @@ function resetWhen(t) {
   return `${DAYS[d.getDay()]} ${two(d.getHours())}:${two(d.getMinutes())}, tra ${until(t)}`;
 }
 
-// The week drawn, 0-100%: spent (solid, the newest sample of each hour, the last at `at`) against the budget line
-// (dashed), the phone's midnights marked. The week starts at 0; an hour without a sample (the bridge was down, or
-// had not kept the week) is bridged by a dotted stretch, never drawn as measured.
 function svgEl(tag, attrs, parent) {
   const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
   if (parent) parent.append(e);
   return e;
 }
-function weekChart(c, at) {
-  const HOURS = 168, W = 300, H = 100, L = 2, R = 268, T = 6, B = 84, start = c.reset - HOURS * 3600;
-  const x = (h) => (L + ((R - L) * Math.min(HOURS, Math.max(0, h))) / HOURS).toFixed(1);
+const WEEK = 7 * 86400, SESSION = 5 * 3600, CHART_L = 2, CHART_R = 268;
+// A window of the subscription drawn, start to end (epochs), 0-100%: spent (solid; pts, {t, p, gap}, oldest first, from 0
+// at the start) against its line (dashed; the percent at the start and at the end). gap: nothing was measured since the
+// point before (the bridge was down, or had not kept it), a stretch drawn dotted, never as measured. grid: the epochs
+// with a line of their own; labels: {t, text} under the chart.
+function usageChart({ start, end, line, pts, grid, labels, name }) {
+  const W = 300, H = 100, L = CHART_L, R = CHART_R, T = 6, B = 84;
+  const x = (t) => (L + ((R - L) * Math.min(1, Math.max(0, (t - start) / (end - start))))).toFixed(1);
   const y = (p) => (B - ((B - T) * Math.min(100, Math.max(0, p))) / 100).toFixed(1);
-  const hr = (t) => (t - start) / 3600;
-  const g = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "la settimana: spesa e linea" });
+  const g = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": `${name}: spesa e linea` });
   for (const p of [0, 50, 100]) {
-    svgEl("line", { x1: x(0), x2: x(HOURS), y1: y(p), y2: y(p), class: "grid" }, g);
+    svgEl("line", { x1: x(start), x2: x(end), y1: y(p), y2: y(p), class: "grid" }, g);
     svgEl("text", { x: R + 4, y: Number(y(p)) + 3, class: "lab" }, g).textContent = p ? `${p}%` : "0";
   }
-  const midnights = [], d = new Date(start * 1000);
-  d.setHours(24, 0, 0, 0);  // the first midnight after the start, then one a day (a DST day too)
-  for (; d.getTime() / 1000 < c.reset; d.setDate(d.getDate() + 1)) midnights.push(d.getTime() / 1000);
-  const edges = [start, ...midnights, c.reset];
-  for (let i = 0; i + 1 < edges.length; i++) {
-    if (i) svgEl("line", { x1: x(hr(edges[i])), x2: x(hr(edges[i])), y1: y(100), y2: y(0), class: "grid" }, g);
-    const a = Number(x(hr(edges[i]))), b = Number(x(hr(edges[i + 1])));
-    if (b - a >= 22) {  // a day's name where it fits: not on the week's first and last few hours
-      svgEl("text", { x: ((a + b) / 2).toFixed(1), y: H - 4, class: "lab mid" }, g).textContent = DAYS[new Date(edges[i] * 1000).getDay()];
-    }
-  }
-  // the budget line: an anchored one (usage.py's ceiling) may start below 0 mid-week, from where it crosses 0
-  let [h0, v0] = [0, c.line[0]];
-  const [h1, v1] = [HOURS, c.line[1]];
-  if (v0 < 0 && v1 > v0) [h0, v0] = [(HOURS * -v0) / (v1 - v0), 0];
-  svgEl("line", { x1: x(h0), y1: y(v0), x2: x(h1), y2: y(v1), class: "ceil" }, g);
-  // spent: runs of consecutive hours, the stretches between them dotted
-  const now = hr(at), runs = [];
-  let prev = { h: 0, p: 0, i: -1 }, run = [prev];
-  c.hourly.forEach((p, i) => {
-    if (p === null) return;
-    const pt = { h: Math.min(i + 1, now), p, i };
-    if (i - prev.i > 1) {
+  for (const t of grid) svgEl("line", { x1: x(t), x2: x(t), y1: y(100), y2: y(0), class: "grid" }, g);
+  for (const l of labels) svgEl("text", { x: x(l.t), y: H - 4, class: "lab mid" }, g).textContent = l.text;
+  // the line: an anchored one (usage.py's ceiling) may start below 0 mid-week, from where it crosses 0
+  let [t0, v0] = [start, line[0]];
+  if (v0 < 0 && line[1] > v0) [t0, v0] = [start + ((end - start) * -v0) / (line[1] - v0), 0];
+  svgEl("line", { x1: x(t0), y1: y(v0), x2: x(end), y2: y(line[1]), class: "ceil" }, g);
+  // spent: runs of measured points, the stretches between them dotted
+  const runs = [];
+  let prev = { t: start, p: 0 }, run = [prev];
+  for (const pt of pts) {
+    if (pt.gap) {
       if (run.length > 1) runs.push(run);
-      svgEl("line", { x1: x(prev.h), y1: y(prev.p), x2: x(pt.h), y2: y(pt.p), class: "gap" }, g);
+      svgEl("line", { x1: x(prev.t), y1: y(prev.p), x2: x(pt.t), y2: y(pt.p), class: "gap" }, g);
       run = [pt];
     } else run.push(pt);
     prev = pt;
-  });
+  }
   if (run.length > 1) runs.push(run);
   for (const r of runs) {
-    const pts = r.map((q) => `${x(q.h)},${y(q.p)}`).join(" ");
-    svgEl("polygon", { points: `${x(r[0].h)},${y(0)} ${pts} ${x(r[r.length - 1].h)},${y(0)}`, class: "area" }, g);
-    svgEl("polyline", { points: pts, class: "spent" }, g);
+    const path = r.map((q) => `${x(q.t)},${y(q.p)}`).join(" ");
+    svgEl("polygon", { points: `${x(r[0].t)},${y(0)} ${path} ${x(r[r.length - 1].t)},${y(0)}`, class: "area" }, g);
+    svgEl("polyline", { points: path, class: "spent" }, g);
   }
-  if (prev.i >= 0) {  // now: where the week is, and where the line is
-    svgEl("circle", { cx: x(prev.h), cy: y(c.line[0] + ((c.line[1] - c.line[0]) * prev.h) / HOURS), r: 2.5, class: "dot ceil" }, g);
-    svgEl("circle", { cx: x(prev.h), cy: y(prev.p), r: 3, class: "dot spent" }, g);
+  if (pts.length) {  // now: where the window is, and where the line is
+    svgEl("circle", { cx: x(prev.t), cy: y(line[0] + ((line[1] - line[0]) * (prev.t - start)) / (end - start)), r: 2.5, class: "dot ceil" }, g);
+    svgEl("circle", { cx: x(prev.t), cy: y(prev.p), r: 3, class: "dot spent" }, g);
   }
   return g;
+}
+// the week: the newest sample of each hour (null for an hour without one), the last at `at`; the phone's midnights
+function weekChart(c, at) {
+  const start = c.reset - WEEK, pts = [], grid = [], d = new Date(start * 1000);
+  let last = -1;
+  c.hourly.forEach((p, i) => {
+    if (p === null) return;
+    pts.push({ t: Math.min(start + (i + 1) * 3600, at), p, gap: i - last > 1 });
+    last = i;
+  });
+  d.setHours(24, 0, 0, 0);  // the first midnight after the start, then one a day (a DST day too)
+  for (; d.getTime() / 1000 < c.reset; d.setDate(d.getDate() + 1)) grid.push(d.getTime() / 1000);
+  const edges = [start, ...grid, c.reset], labels = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const [a, b] = [edges[i], edges[i + 1]];
+    if (((CHART_R - CHART_L) * (b - a)) / WEEK >= 22) {  // a day's name where it fits: not on the week's first and last few hours
+      labels.push({ t: (a + b) / 2, text: DAYS[new Date(a * 1000).getDay()] });
+    }
+  }
+  return usageChart({ start, end: c.reset, line: c.line, pts, grid, labels, name: "la settimana" });
+}
+// the 5-hour session: its samples, one every 10 minutes ([seconds from its start, percent]); the phone's hours. Its line is
+// the even pace, which ends the tokens with the window
+function sessionChart(s) {
+  const start = s.reset - SESSION, grid = [], d = new Date(start * 1000);
+  const pts = s.points.map(([sec, p], i, all) => ({ t: start + sec, p, gap: sec - (i ? all[i - 1][0] : 0) > 900 }));
+  d.setMinutes(60, 0, 0);
+  for (; d.getTime() / 1000 < s.reset; d.setHours(d.getHours() + 1)) grid.push(d.getTime() / 1000);
+  const labels = grid.filter((t) => t - start >= 600).map((t) => ({ t, text: `${new Date(t * 1000).getHours()}:00` }));  // not cut by the edge
+  return usageChart({ start, end: s.reset, line: [0, 100], pts, grid, labels, name: "la sessione di 5 ore" });
 }
 
 // ---- the session's watches and scheduled tasks (claude-watchd's, through the watcher: the state's `watchd`)

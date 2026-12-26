@@ -46,6 +46,26 @@ const STATE = (budget) => ({ used: 120000, window: 1000000, model: "claude-opus-
   $("session").click();
   const text = [...P.w.document.querySelectorAll("#pop p")].map((p) => p.textContent);
   check("the panel, the week drawn: the session's line stays", text.includes(LINES[2]) && !text.includes(LINES[0]), JSON.stringify(text));
+  // the 5 h window drawn: begun 1 h 42 m ago, a sample every 10 minutes, two missing
+  const reset = now() + 3 * 3600 + 1080, PTS = [[540, 1], [1140, 3], [1740, 5], [3540, 11], [4140, 13], [6110, 19]];
+  const doc = P.w.document, ses = () => doc.querySelector('#pop svg[aria-label^="la sessione"]'), texts = () => [...doc.querySelectorAll("#pop p")].map((p) => p.textContent);
+  show(BUDGET({ session: SESSION({ reset, points: PTS }), chart: { reset: now() + 4 * 86400, hourly: [1, 2], line: [0, 100] } }));
+  check("the 5 h window drawn, under the week's", doc.querySelectorAll("#pop svg.chart").length === 2 && Boolean(ses()) && doc.querySelectorAll("#pop svg.chart")[1] === ses());
+  check("its numbers over it instead of its line: the percent, and the even pace now",
+    texts().includes("sessione 5h 19% · linea 34%") && !texts().includes(LINES[2]) && texts().includes(LINES[1]), JSON.stringify(texts()));
+  check("today's line between the two", texts().indexOf(LINES[1]) > texts().findIndex((t) => t.startsWith("reset")) && texts().indexOf(LINES[1]) < texts().indexOf("sessione 5h 19% · linea 34%"), JSON.stringify(texts()));
+  const X = (sec) => (2 + (266 * sec) / 18000).toFixed(1), Y = (p) => (84 - (78 * p) / 100).toFixed(1);
+  check("spent: one run up to the hole, one after each", [...ses().querySelectorAll("polyline")].map((l) => l.getAttribute("points")).join("|")
+    === `${[[0, 0], ...PTS.slice(0, 3)].map(([t, p]) => `${X(t)},${Y(p)}`).join(" ")}|${PTS.slice(3, 5).map(([t, p]) => `${X(t)},${Y(p)}`).join(" ")}`,
+    [...ses().querySelectorAll("polyline")].map((l) => l.getAttribute("points")).join("|"));
+  check("the holes dotted", ses().querySelectorAll(".gap").length === 2, ses().querySelectorAll(".gap").length);
+  const hours = [...ses().querySelectorAll("text.mid")].map((t) => t.textContent);
+  check("the phone's hours under it", hours.length >= 4 && hours.every((t) => /^\d+:00$/.test(t)), JSON.stringify(hours));
+  show(BUDGET({ session: SESSION({ reset, points: PTS }) }));
+  check("without the week's: the 5 h one alone, the week's line in words", doc.querySelectorAll("#pop svg.chart").length === 1 && texts().includes(LINES[0]), JSON.stringify(texts()));
+  show(BUDGET({ session: SESSION({ reset: now() - 1, points: PTS }) }));
+  check("a window that has reset since is not drawn", !ses());
+
   show(null);
   check("no budget: hidden", $("day").hidden && $("warn").hidden);
 
