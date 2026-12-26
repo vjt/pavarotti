@@ -29,6 +29,24 @@ out=$(. "$R/bin/remote.sh"; remote_up() { :; }; VOICE_REMOTE=me@example VOICE_RE
 [[ $out == words ]]; check "remote: runs the command there" $?
 [[ $(<"$T/ssh.args") == *"ServerAliveInterval=5"*"ServerAliveCountMax=3"* ]]; check "remote: a machine that stops answering is given up" $? "$(<"$T/ssh.args")"
 
+# stt here: docker, whisper-cli and ffmpeg are fakes, the script inside is the real one
+cat > "$T/bin/docker" <<'E'
+#!/usr/bin/env bash
+while [[ $1 != bash ]]; do shift; done; exec "$@"
+E
+cat > "$T/bin/whisper-cli" <<'E'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$TOOLS_T/whisper.args"
+[[ -e $TOOLS_T/whisper.fails ]] && exit 3
+printf '\n[00:00:00.000 --> 00:00:29.120]   Five. The cat sleeps.\n[00:00:29.120 --> 00:01:02.660]   Six. [Music] Stop the base.\n'
+E
+printf '#!/bin/bash\n' > "$T/bin/ffmpeg"; chmod +x "$T/bin/"*; echo x > "$T/a.ogg"
+out=$(STT_LOCAL=1 DOCKER=docker STT_LANG=it "$R/bin/stt" "$T/a.ogg" 2>/dev/null)
+[[ $out == "Five. The cat sleeps. Six. [Music] Stop the base." ]]; check "stt: one line, without the times" $? "$out"
+[[ " $(<"$T/whisper.args") " != *" -nt "* && $(<"$T/whisper.args") == *"-mc 0"* ]]; check "stt: whisper decodes with its timestamps, each window by itself" $? "$(<"$T/whisper.args")"
+touch "$T/whisper.fails"; STT_LOCAL=1 DOCKER=docker STT_LANG=it "$R/bin/stt" "$T/a.ogg" > /dev/null 2>&1; [[ $? != 0 ]]; check "stt: a whisper that fails is a failure" $?
+rm "$T/whisper.fails"
+
 # tg-voice, with a stub of stt beside it
 mkdir -p "$T/v/bin"
 cp "$R/bin/tg-voice" "$T/v/bin/"
